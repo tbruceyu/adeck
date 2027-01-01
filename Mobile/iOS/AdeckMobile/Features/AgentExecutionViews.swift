@@ -34,7 +34,8 @@ struct CodexThreadEntryRow: View, Equatable {
         case .userPrompt(let text):
             CodexUserPromptBubble(
                 text: text,
-                onOpenImagePaths: onOpenImagePaths
+                onOpenImagePaths: onOpenImagePaths,
+                onOpenFilePath: onOpenFile
             )
 
         case .optimisticUserPrompt(let id, let text, let attachmentCount, let state, let canSteer):
@@ -45,6 +46,7 @@ struct CodexThreadEntryRow: View, Equatable {
                     isSending: state == .sending,
                     attachmentCount: attachmentCount,
                     onOpenImagePaths: onOpenImagePaths,
+                    onOpenFilePath: onOpenFile,
                     onTapAttachmentCount: onOpenOptimisticAttachments.map { handler in
                         { handler(id) }
                     }
@@ -160,11 +162,12 @@ struct CodexThreadEntryRow: View, Equatable {
     }
 }
 
-/// Extracts composer-injected local image attachment lines from user prompt text
-/// (matching Desktop's `AgentComposerPromptAttachmentExtractor`) so iOS Agent and
-/// Bot user bubbles show tappable image chips that open in the in-place lightbox.
+/// Extracts composer-injected local attachment lines (`Attached image:`,
+/// `Attached video:`, `Attached file:`) from user prompt text so iOS Agent and
+/// Bot user bubbles show tappable chips opening either the image lightbox or
+/// the remote video/file previewer.
 enum CodexUserPromptImageExtractor {
-    private static let linePrefixes: [String] = [
+    private static let imagePrefixes: [String] = [
         "attached annotated image:",
         "attached annotated image：",
         "attached image:",
@@ -175,45 +178,90 @@ enum CodexUserPromptImageExtractor {
         "附加图片：",
     ]
 
+    private static let videoPrefixes: [String] = [
+        "attached video:",
+        "attached video：",
+        "附加视频:",
+        "附加视频：",
+    ]
+
+    private static let filePrefixes: [String] = [
+        "attached file:",
+        "attached file：",
+        "附加文件:",
+        "附加文件：",
+    ]
+
+    struct ExtractedAttachment: Equatable, Sendable {
+        let path: String
+        let kind: RemoteAttachmentKind
+    }
+
     struct Result: Equatable, Sendable {
         let cleanedText: String
         let imagePaths: [String]
+        let attachments: [ExtractedAttachment]
+
+        init(cleanedText: String, imagePaths: [String], attachments: [ExtractedAttachment] = []) {
+            self.cleanedText = cleanedText
+            self.imagePaths = imagePaths
+            self.attachments = attachments.isEmpty
+                ? imagePaths.map { ExtractedAttachment(path: $0, kind: .image) }
+                : attachments
+        }
     }
 
     static func extract(from text: String) -> Result {
-        guard !text.isEmpty else { return Result(cleanedText: "", imagePaths: []) }
+        guard !text.isEmpty else { return Result(cleanedText: "", imagePaths: [], attachments: []) }
         var keptLines: [Substring] = []
         var imagePaths: [String] = []
+        var attachments: [ExtractedAttachment] = []
         var seen = Set<String>()
 
         for rawLine in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            if let path = parseImagePath(from: rawLine) {
-                if seen.insert(path).inserted {
-                    imagePaths.append(path)
+            if let extracted = parseAttachment(from: rawLine) {
+                if seen.insert(extracted.path).inserted {
+                    attachments.append(extracted)
+                    if extracted.kind == .image {
+                        imagePaths.append(extracted.path)
+                    }
                 }
                 continue
             }
             keptLines.append(rawLine)
         }
 
-        guard !imagePaths.isEmpty else {
-            return Result(cleanedText: text, imagePaths: [])
+        guard !attachments.isEmpty else {
+            return Result(cleanedText: text, imagePaths: [], attachments: [])
         }
         let cleaned = keptLines
             .map(String.init)
             .joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return Result(cleanedText: cleaned, imagePaths: imagePaths)
+        return Result(cleanedText: cleaned, imagePaths: imagePaths, attachments: attachments)
     }
 
-    private static func parseImagePath(from rawLine: Substring) -> String? {
+    private static func parseAttachment(from rawLine: Substring) -> ExtractedAttachment? {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let lowered = trimmed.lowercased()
-        guard let prefix = linePrefixes.first(where: { lowered.hasPrefix($0) }) else {
+
+        let matchedKind: RemoteAttachmentKind
+        let prefixLen: Int
+        if let prefix = imagePrefixes.first(where: { lowered.hasPrefix($0) }) {
+            matchedKind = .image
+            prefixLen = prefix.count
+        } else if let prefix = videoPrefixes.first(where: { lowered.hasPrefix($0) }) {
+            matchedKind = .video
+            prefixLen = prefix.count
+        } else if let prefix = filePrefixes.first(where: { lowered.hasPrefix($0) }) {
+            matchedKind = .file
+            prefixLen = prefix.count
+        } else {
             return nil
         }
-        let remainderStart = trimmed.index(trimmed.startIndex, offsetBy: prefix.count)
+
+        let remainderStart = trimmed.index(trimmed.startIndex, offsetBy: prefixLen)
         var rawPath = trimmed[remainderStart...].trimmingCharacters(in: .whitespacesAndNewlines)
         if (rawPath.hasPrefix("\"") && rawPath.hasSuffix("\"") && rawPath.count >= 2)
             || (rawPath.hasPrefix("'") && rawPath.hasSuffix("'") && rawPath.count >= 2) {
@@ -221,10 +269,17 @@ enum CodexUserPromptImageExtractor {
         }
         guard rawPath.hasPrefix("/"), !rawPath.contains("\0") else { return nil }
         let filename = URL(fileURLWithPath: rawPath).lastPathComponent
-        guard RemoteFileKind.classify(name: filename, isDir: false, mimeType: nil) == .image else {
+        let classified = RemoteFileKind.classify(name: filename, isDir: false, mimeType: nil)
+        if matchedKind == .image && classified != .image {
             return nil
         }
-        return rawPath
+        let finalKind: RemoteAttachmentKind = switch matchedKind {
+        case .image: .image
+        case .video: .video
+        case .file:
+            classified == .video ? .video : (classified == .image ? .image : .file)
+        }
+        return ExtractedAttachment(path: rawPath, kind: finalKind)
     }
 }
 
@@ -235,6 +290,7 @@ struct CodexUserPromptBubble: View {
     var isSending: Bool = false
     var attachmentCount: Int = 0
     var onOpenImagePaths: (([String], Int) -> Void)? = nil
+    var onOpenFilePath: ((String) -> Void)? = nil
     var onTapAttachmentCount: (() -> Void)? = nil
 
     @State private var expanded = false
@@ -250,18 +306,35 @@ struct CodexUserPromptBubble: View {
 
         VStack(alignment: .trailing, spacing: 6) {
             VStack(alignment: .leading, spacing: 6) {
-                if !extracted.imagePaths.isEmpty {
+                if !extracted.attachments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(Array(extracted.imagePaths.enumerated()), id: \.offset) { idx, path in
-                                let filename = URL(fileURLWithPath: path).lastPathComponent
+                            ForEach(Array(extracted.attachments.enumerated()), id: \.offset) { idx, item in
+                                let filename = URL(fileURLWithPath: item.path).lastPathComponent
+                                let fileKind = RemoteFileKind.classify(name: filename, isDir: false, mimeType: nil)
+                                let iconName: String = switch item.kind {
+                                case .image: "photo.fill"
+                                case .video: "film.fill"
+                                case .file: fileKind.symbolName
+                                }
+                                let canOpen = item.kind == .image
+                                    ? (onOpenImagePaths != nil || onOpenFilePath != nil)
+                                    : (onOpenFilePath != nil)
                                 Button {
-                                    onOpenImagePaths?(extracted.imagePaths, idx)
+                                    if item.kind == .image,
+                                       let onOpenImagePaths,
+                                       let imgIdx = extracted.imagePaths.firstIndex(of: item.path) {
+                                        onOpenImagePaths(extracted.imagePaths, imgIdx)
+                                    } else {
+                                        onOpenFilePath?(item.path)
+                                    }
                                 } label: {
                                     HStack(spacing: 5) {
-                                        Image(systemName: "photo.fill")
+                                        Image(systemName: iconName)
                                             .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(Theme.accentForeground)
+                                            .foregroundStyle(
+                                                item.kind == .file ? fileKind.accentColor : Theme.accentForeground
+                                            )
                                         Text("#\(idx + 1)")
                                             .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                             .foregroundStyle(Theme.accentForeground)
@@ -270,7 +343,7 @@ struct CodexUserPromptBubble: View {
                                             .foregroundStyle(Theme.textPrimary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
-                                            .frame(maxWidth: 140, alignment: .leading)
+                                            .frame(maxWidth: 150, alignment: .leading)
                                     }
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 6)
@@ -281,18 +354,18 @@ struct CodexUserPromptBubble: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(onOpenImagePaths == nil)
+                                .disabled(!canOpen)
                             }
                         }
                     }
                 } else if attachmentCount > 0 {
                     let badge = HStack(spacing: 5) {
-                        Image(systemName: "photo.fill")
+                        Image(systemName: "paperclip")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(onTapAttachmentCount != nil ? Theme.accentForeground : Theme.textSecondary)
                         Text(attachmentCount == 1
-                             ? String(localized: "1 image")
-                             : String(format: String(localized: "%lld images"), Int64(attachmentCount)))
+                             ? String(localized: "1 attachment")
+                             : String(format: String(localized: "%lld attachments"), Int64(attachmentCount)))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(onTapAttachmentCount != nil ? Theme.textPrimary : Theme.textSecondary)
                     }

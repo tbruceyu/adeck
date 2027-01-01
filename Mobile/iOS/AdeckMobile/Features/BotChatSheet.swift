@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BotChatSheet: View {
     @ObservedObject var store: MobileStore
@@ -22,10 +23,10 @@ struct BotChatSheet: View {
     @State private var showingModelPicker = false
     @State private var showingDirectoryBrowser = false
     @State private var showingPhotoPicker = false
+    @State private var showingFileImporter = false
     @State private var showingCameraPicker = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var attachments: [CodexMobileComposerAttachment] = []
-    @State private var loadingAttachment = false
+    @StateObject private var attachmentCoordinator = MobileComposerAttachmentCoordinator()
     @State private var annotatingAttachment: CodexMobileComposerAttachment?
     @State private var selectedSkill: RemoteAgentSkill?
     @State private var activeTrigger: CodexMobileTrigger?
@@ -125,7 +126,7 @@ struct BotChatSheet: View {
                 state: $imageLightbox,
                 store: store,
                 onAnnotate: { item, _ in
-                    if let matched = attachments.first(where: { $0.id.uuidString == item.id }) {
+                    if let matched = attachmentCoordinator.attachments.first(where: { $0.id.uuidString == item.id }) {
                         annotatingAttachment = matched
                     }
                 },
@@ -137,9 +138,22 @@ struct BotChatSheet: View {
         .photosPicker(
             isPresented: $showingPhotoPicker,
             selection: $selectedPhotos,
-            maxSelectionCount: max(1, 6 - attachments.count),
-            matching: .images
+            maxSelectionCount: max(1, attachmentCoordinator.remainingSlots),
+            matching: .any(of: [.images, .videos])
         )
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await loadFileAttachments(from: urls) }
+            case .failure:
+                localError = String(localized: "Some selected files could not be attached.")
+                MobileHaptics.warning()
+            }
+        }
         .fullScreenCover(isPresented: $showingCameraPicker) {
             CodexCameraImagePicker { captured in
                 Task { await attachUIImage(captured) }
@@ -356,7 +370,8 @@ struct BotChatSheet: View {
     }
 
     private func annotationSheet(for target: CodexMobileComposerAttachment) -> some View {
-        ImagePinAnnotatorView(sourceImage: target.previewImage) { annotatedImage, items in
+        let source = target.previewImage ?? UIImage()
+        return ImagePinAnnotatorView(sourceImage: source) { annotatedImage, items in
             Task {
                 if let jpegData = annotatedImage.jpegData(compressionQuality: 0.9) {
                     do {
@@ -364,14 +379,12 @@ struct BotChatSheet: View {
                             try AgentImageAttachmentProcessor.process(jpegData)
                         }.value
                         let preview = UIImage(data: processed.data) ?? annotatedImage
-                        if let idx = attachments.firstIndex(where: { $0.id == target.id }) {
-                            attachments[idx] = CodexMobileComposerAttachment(
-                                id: target.id,
-                                attachment: processed,
-                                previewImage: preview,
-                                annotationPrompt: "annotated"
-                            )
-                        }
+                        attachmentCoordinator.updateAnnotation(
+                            id: target.id,
+                            attachment: processed,
+                            previewImage: preview,
+                            prompt: "annotated"
+                        )
                     } catch {
                         self.localError = String(localized: "The annotated image could not be compressed.")
                     }
@@ -1219,6 +1232,9 @@ struct BotChatSheet: View {
                 onOpenImagePaths: { paths, index in
                     presentRemoteImageLightbox(paths: paths, selectedIndex: index)
                 },
+                onOpenFilePath: { path in
+                    previewFilePath = path
+                },
                 onTapAttachmentCount: pendingLocal.isEmpty ? nil : {
                     presentOptimisticAttachmentsLightbox(for: message.id)
                 }
@@ -1445,10 +1461,11 @@ struct BotChatSheet: View {
                 isStopping: bots.stopping,
                 canSend: canSend,
                 supportsAttachments: true,
-                isLoadingAttachment: loadingAttachment,
+                isLoadingAttachment: attachmentCoordinator.isPreparing,
                 isEditable: !composerLocked,
                 selectedSkill: selectedSkill,
-                attachments: attachments,
+                attachments: attachmentCoordinator.attachments,
+                transferSummary: attachmentCoordinator.transferSummary,
                 completionHeader: completion.header,
                 completionItems: completion.items,
                 supportsBotMentions: !mentionableBots.isEmpty,
@@ -1464,6 +1481,7 @@ struct BotChatSheet: View {
                 onOpenSlashCommands: { showingCommands = true },
                 onOpenQuickCommands: { showingQuickCommands = true },
                 onOpenPhotoPicker: { showingPhotoPicker = true },
+                onOpenFilePicker: { showingFileImporter = true },
                 onOpenCamera: { showingCameraPicker = true },
                 onPasteImage: { image in
                     Task { await attachUIImage(image) }
@@ -1485,13 +1503,37 @@ struct BotChatSheet: View {
                     activeTrigger = nil
                 },
                 onPreviewAttachment: { target in
-                    presentComposerImageLightbox(selected: target)
+                    if target.isImage && target.previewImage != nil {
+                        presentComposerImageLightbox(selected: target)
+                    } else if let remotePath = target.attachment.uploadedRemotePath {
+                        previewFilePath = remotePath
+                    }
                 },
                 onAnnotateAttachment: { target in
-                    annotatingAttachment = target
+                    if target.isImage && target.previewImage != nil {
+                        annotatingAttachment = target
+                    }
+                },
+                onRetryAttachment: { id in
+                    attachmentCoordinator.retryUpload(
+                        id: id,
+                        api: store.api,
+                        deviceID: device.id,
+                        transportMode: store.mode
+                    )
+                },
+                onRetryFailedAttachments: {
+                    attachmentCoordinator.retryAllFailed(
+                        api: store.api,
+                        deviceID: device.id,
+                        transportMode: store.mode
+                    )
+                },
+                onCancelUploads: {
+                    attachmentCoordinator.cancelActiveUploads()
                 },
                 onRemoveAttachment: { id in
-                    attachments.removeAll { $0.id == id }
+                    attachmentCoordinator.remove(id: id)
                 },
                 onHistoryUp: {
                     handleBotHistoryUp()
@@ -1686,16 +1728,18 @@ struct BotChatSheet: View {
     }
 
     private func presentComposerImageLightbox(selected target: CodexMobileComposerAttachment) {
-        let items = attachments.enumerated().map { idx, item in
-            MobileImageLightboxItem.local(
-                item.previewImage,
+        let imageAttachments = attachmentCoordinator.attachments.filter { $0.isImage && $0.previewImage != nil }
+        let items = imageAttachments.enumerated().compactMap { idx, item -> MobileImageLightboxItem? in
+            guard let preview = item.previewImage else { return nil }
+            return MobileImageLightboxItem.local(
+                preview,
                 id: item.id.uuidString,
                 title: item.attachment.filename,
-                ordinal: attachments.count > 1 ? idx + 1 : nil,
-                supportsAnnotate: true
+                ordinal: imageAttachments.count > 1 ? idx + 1 : nil,
+                supportsAnnotate: !item.attachment.isUploadedPath
             )
         }
-        let idx = attachments.firstIndex(where: { $0.id == target.id }) ?? 0
+        let idx = imageAttachments.firstIndex(where: { $0.id == target.id }) ?? 0
         guard let next = MobileImageLightboxState(items: items, currentIndex: idx) else {
             return
         }
@@ -1707,13 +1751,15 @@ struct BotChatSheet: View {
 
     private func presentOptimisticAttachmentsLightbox(for optimisticID: String) {
         let pending = bots.pendingAttachments(forOptimisticMessageID: optimisticID)
-        guard !pending.isEmpty else { return }
-        let items = pending.enumerated().map { idx, item in
-            MobileImageLightboxItem.local(
-                item.previewImage,
+        let imageItems = pending.filter { $0.isImage && $0.previewImage != nil }
+        guard !imageItems.isEmpty else { return }
+        let items = imageItems.enumerated().compactMap { idx, item -> MobileImageLightboxItem? in
+            guard let preview = item.previewImage else { return nil }
+            return MobileImageLightboxItem.local(
+                preview,
                 id: item.id.uuidString,
                 title: item.attachment.filename,
-                ordinal: pending.count > 1 ? idx + 1 : nil,
+                ordinal: imageItems.count > 1 ? idx + 1 : nil,
                 supportsAnnotate: false
             )
         }
@@ -1727,61 +1773,40 @@ struct BotChatSheet: View {
     }
 
     private func loadAttachments(from items: [PhotosPickerItem]) async {
-        loadingAttachment = true
-        defer { loadingAttachment = false }
-        var failedCount = 0
-        for item in items {
-            guard attachments.count < 6 else { break }
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self) else {
-                    throw AgentImageAttachmentProcessor.ProcessingError.invalidImage
-                }
-                let processed = try await Task.detached(priority: .userInitiated) {
-                    try AgentImageAttachmentProcessor.process(data)
-                }.value
-                if let preview = UIImage(data: processed.data) {
-                    attachments.append(CodexMobileComposerAttachment(
-                        attachment: processed,
-                        previewImage: preview
-                    ))
-                }
-            } catch {
-                failedCount += 1
-            }
-        }
-        if failedCount > 0 {
+        let error = await attachmentCoordinator.loadPhotosAndVideos(
+            from: items,
+            api: store.api,
+            deviceID: device.id,
+            transportMode: store.mode
+        )
+        if let error {
             localNotice = nil
-            localError = String(localized: "Some selected images could not be attached.")
-            MobileHaptics.warning()
+            localError = error
         } else {
             localError = nil
-            MobileHaptics.light()
+        }
+    }
+
+    private func loadFileAttachments(from urls: [URL]) async {
+        let error = await attachmentCoordinator.loadFiles(
+            from: urls,
+            api: store.api,
+            deviceID: device.id,
+            transportMode: store.mode
+        )
+        if let error {
+            localNotice = nil
+            localError = error
+        } else {
+            localError = nil
         }
     }
 
     private func attachUIImage(_ image: UIImage) async {
-        guard attachments.count < 6 else { return }
-        loadingAttachment = true
-        defer { loadingAttachment = false }
-        guard let rawData = image.jpegData(compressionQuality: 0.9) ?? image.pngData() else {
-            localError = String(localized: "The image could not be attached.")
-            MobileHaptics.error()
-            return
-        }
-        do {
-            let processed = try await Task.detached(priority: .userInitiated) {
-                try AgentImageAttachmentProcessor.process(rawData)
-            }.value
-            let preview = UIImage(data: processed.data) ?? image
-            attachments.append(CodexMobileComposerAttachment(
-                attachment: processed,
-                previewImage: preview
-            ))
+        if let error = await attachmentCoordinator.attachUIImage(image) {
+            localError = error
+        } else {
             localError = nil
-            MobileHaptics.light()
-        } catch {
-            localError = String(localized: "The image could not be attached.")
-            MobileHaptics.error()
         }
     }
 
@@ -1797,9 +1822,10 @@ struct BotChatSheet: View {
     }
 
     private var canSend: Bool {
-        guard !loadingAttachment else { return false }
+        guard !attachmentCoordinator.hasInFlightUploads,
+              !attachmentCoordinator.hasFailedUploads else { return false }
         let hasText = !bots.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard hasText || !attachments.isEmpty else { return false }
+        guard hasText || !attachmentCoordinator.attachments.isEmpty else { return false }
         if bots.availability == .offline { return true }
         return !bots.inputDisabled
     }
@@ -1825,18 +1851,18 @@ struct BotChatSheet: View {
         historyNavigator.reset()
 
         let rawDraft = bots.draft
-        let attachmentsToSend = attachments
+        let attachmentsSnapshot = attachmentCoordinator.attachments
         let skillToSend = selectedSkill
         let finalText = AgentSkillPrompt.build(
             skillName: skillToSend?.name,
             text: rawDraft,
-            imageDefaultText: attachmentsToSend.isEmpty ? nil : String(localized: "Please inspect the attached image.")
+            imageDefaultText: RemoteAttachmentPromptDefaults.defaultText(for: attachmentsSnapshot.map(\.attachment))
         )
 
         if bots.availability == .offline {
-            if !attachmentsToSend.isEmpty {
+            if !attachmentsSnapshot.isEmpty {
                 localNotice = nil
-                localError = String(localized: "Images cannot be queued offline. Remove the image or wait to reconnect.")
+                localError = String(localized: "Attachments cannot be queued offline. Remove them or wait to reconnect.")
                 MobileHaptics.warning()
                 return
             }
@@ -1858,7 +1884,7 @@ struct BotChatSheet: View {
 
         // Frame-0 commit: clear local attachments/skill synchronously before async handoff.
         composerFocused = false
-        attachments = []
+        let attachmentsToSend = attachmentCoordinator.consumeReadyAttachmentsForSubmit()
         selectedPhotos = []
         selectedSkill = nil
         localError = nil

@@ -2,34 +2,192 @@ import Foundation
 import SwiftUI
 import UIKit
 
-// MARK: - Multi-Image Composer Attachments
+// MARK: - Multi-Media Composer Attachments (Images, Videos, Files)
+
+enum CodexAttachmentTransferState: Equatable, Sendable {
+    case preparing
+    case uploading(bytesSent: UInt64, totalBytes: UInt64, transport: String)
+    case ready
+    case failed(message: String)
+
+    var isInFlight: Bool {
+        switch self {
+        case .preparing, .uploading: true
+        case .ready, .failed: false
+        }
+    }
+
+    var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
+    var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    var progressFraction: Double {
+        switch self {
+        case .preparing: return 0
+        case .uploading(let sent, let total, _):
+            guard total > 0 else { return 0 }
+            return min(1.0, Double(sent) / Double(total))
+        case .ready: return 1.0
+        case .failed: return 0
+        }
+    }
+}
+
+enum CodexComposerAttachmentValidationError: Equatable, Sendable {
+    case emptyFile(filename: String)
+    case fileTooLarge(filename: String, actualBytes: UInt64, limitBytes: UInt64)
+    case totalSizeExceeded(filename: String, projectedTotalBytes: UInt64, limitBytes: UInt64)
+    case maxCountReached(limit: Int)
+
+    var localizedMessage: String {
+        switch self {
+        case .emptyFile(let name):
+            return String(format: String(localized: "“%@” is empty and cannot be attached."), name)
+        case .fileTooLarge(let name, let actual, let limit):
+            return String(
+                format: String(localized: "“%@” (%@) exceeds the %@ per-file limit."),
+                name,
+                CodexComposerAttachmentLimits.formatByteCount(actual),
+                CodexComposerAttachmentLimits.formatByteCount(limit)
+            )
+        case .totalSizeExceeded(let name, let projected, let limit):
+            return String(
+                format: String(localized: "Adding “%@” (%@ total) exceeds the %@ per-message limit."),
+                name,
+                CodexComposerAttachmentLimits.formatByteCount(projected),
+                CodexComposerAttachmentLimits.formatByteCount(limit)
+            )
+        case .maxCountReached(let limit):
+            return String(format: String(localized: "You can attach up to %lld items per message."), Int64(limit))
+        }
+    }
+}
+
+enum CodexComposerAttachmentLimits {
+    static let maxCount = RemoteFileLimits.maxAttachmentsPerMessage
+    static let maxUploadFileBytes = RemoteFileLimits.maxAttachmentUploadBytes
+    static let maxMessageUploadTotalBytes = RemoteFileLimits.maxMessageAttachmentUploadTotalBytes
+
+    static func validateUploadCandidate(
+        filename: String,
+        fileSize: UInt64,
+        existingCount: Int,
+        existingUploadedTotalBytes: UInt64
+    ) -> CodexComposerAttachmentValidationError? {
+        if existingCount >= maxCount {
+            return .maxCountReached(limit: maxCount)
+        }
+        if fileSize == 0 {
+            return .emptyFile(filename: filename)
+        }
+        if fileSize > maxUploadFileBytes {
+            return .fileTooLarge(
+                filename: filename,
+                actualBytes: fileSize,
+                limitBytes: maxUploadFileBytes
+            )
+        }
+        let projected = existingUploadedTotalBytes.saturatingAdd(fileSize)
+        if projected > maxMessageUploadTotalBytes {
+            return .totalSizeExceeded(
+                filename: filename,
+                projectedTotalBytes: projected,
+                limitBytes: maxMessageUploadTotalBytes
+            )
+        }
+        return nil
+    }
+
+    static func formatByteCount(_ bytes: UInt64) -> String {
+        let kb = 1024.0
+        let mb = kb * 1024.0
+        let gb = mb * 1024.0
+        let val = Double(bytes)
+        if val >= gb {
+            return String(format: "%.1f GB", val / gb)
+        }
+        if val >= mb {
+            return val >= 10 * mb
+                ? String(format: "%.0f MB", val / mb)
+                : String(format: "%.1f MB", val / mb)
+        }
+        if val >= kb {
+            return String(format: "%.0f KB", val / kb)
+        }
+        return "\(bytes) B"
+    }
+
+    static func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
+    }
+}
+
+private extension UInt64 {
+    func saturatingAdd(_ other: UInt64) -> UInt64 {
+        let (sum, overflow) = addingReportingOverflow(other)
+        return overflow ? .max : sum
+    }
+}
 
 struct CodexMobileComposerAttachment: Identifiable, Equatable {
     let id: UUID
-    let attachment: RemoteAgentAttachment
-    let previewImage: UIImage
+    var attachment: RemoteAgentAttachment
+    var previewImage: UIImage?
     var annotationPrompt: String?
+    var localFileURL: URL?
+    var videoDurationSeconds: Double?
+    var transferState: CodexAttachmentTransferState
 
     init(
         id: UUID = UUID(),
         attachment: RemoteAgentAttachment,
-        previewImage: UIImage,
-        annotationPrompt: String? = nil
+        previewImage: UIImage? = nil,
+        annotationPrompt: String? = nil,
+        localFileURL: URL? = nil,
+        videoDurationSeconds: Double? = nil,
+        transferState: CodexAttachmentTransferState = .ready
     ) {
         self.id = id
         self.attachment = attachment
         self.previewImage = previewImage
         self.annotationPrompt = annotationPrompt
+        self.localFileURL = localFileURL
+        self.videoDurationSeconds = videoDurationSeconds
+        self.transferState = transferState
     }
 
-    var isAnnotated: Bool {
-        annotationPrompt != nil
+    var kind: RemoteAttachmentKind { attachment.kind }
+    var isImage: Bool { attachment.kind == .image }
+    var isVideo: Bool { attachment.kind == .video }
+    var isFile: Bool { attachment.kind == .file }
+    var isAnnotated: Bool { annotationPrompt != nil }
+    var filename: String { attachment.filename }
+    var fileSizeBytes: UInt64 { attachment.fileSizeBytes }
+
+    var fileKind: RemoteFileKind {
+        RemoteFileKind.classify(name: filename, isDir: false, mimeType: attachment.mediaType)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id
             && lhs.attachment == rhs.attachment
             && lhs.annotationPrompt == rhs.annotationPrompt
+            && lhs.localFileURL == rhs.localFileURL
+            && lhs.videoDurationSeconds == rhs.videoDurationSeconds
+            && lhs.transferState == rhs.transferState
     }
 }
 

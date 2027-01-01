@@ -1563,7 +1563,9 @@ final class MobileAgentObserver: ObservableObject {
         let value = AgentSkillPrompt.build(
             skillName: item.skillName,
             text: item.text,
-            imageDefaultText: item.attachments.isEmpty ? nil : String(localized: "Please inspect the attached image.")
+            imageDefaultText: RemoteAttachmentPromptDefaults.defaultText(
+                for: item.attachments.map(\.attachment)
+            )
         )
         if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             CodexMobileFollowUpStore.shared.recordHistory(
@@ -1605,11 +1607,14 @@ final class MobileAgentObserver: ObservableObject {
                    let paths = actionResult.attachment_paths,
                    paths.count == item.attachments.count {
                     for (path, attachmentItem) in zip(paths, item.attachments) {
+                        guard attachmentItem.isImage,
+                              !attachmentItem.attachment.data.isEmpty,
+                              let preview = attachmentItem.previewImage else { continue }
                         MobileImagePipeline.shared.seedUploadedImage(
                             accountID: "default",
                             deviceID: agent.device_id,
                             path: path,
-                            image: attachmentItem.previewImage,
+                            image: preview,
                             data: attachmentItem.attachment.data,
                             mimeType: attachmentItem.attachment.mediaType
                         )

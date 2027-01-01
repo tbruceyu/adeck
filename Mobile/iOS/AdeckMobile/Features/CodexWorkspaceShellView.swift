@@ -2,6 +2,7 @@ import Combine
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Workspace-grouped thread section rendered in the Codex-style left sidebar drawer.
 struct CodexProjectThreadGroup: Identifiable, Equatable, Sendable {
@@ -1089,12 +1090,12 @@ private struct CodexThreadDetailView: View {
     @State private var showingCommands = false
     @State private var showingQuickCommands = false
     @State private var showingPhotoPicker = false
+    @State private var showingFileImporter = false
     @State private var showingCameraPicker = false
     @State private var showingLiveModelPicker = false
     @State private var annotatingAttachment: CodexMobileComposerAttachment?
     @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var attachments: [CodexMobileComposerAttachment] = []
-    @State private var loadingAttachment = false
+    @StateObject private var attachmentCoordinator = MobileComposerAttachmentCoordinator()
     @State private var activeTrigger: CodexMobileTrigger?
     @State private var workspaceFiles: [String] = []
     @State private var workspaceFilesLoadedKey: String?
@@ -1423,9 +1424,23 @@ private struct CodexThreadDetailView: View {
         .photosPicker(
             isPresented: $showingPhotoPicker,
             selection: $selectedPhotos,
-            maxSelectionCount: max(1, 6 - attachments.count),
-            matching: .images
+            maxSelectionCount: max(1, attachmentCoordinator.remainingSlots),
+            matching: .any(of: [.images, .videos])
         )
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await loadFileAttachments(from: urls) }
+            case .failure:
+                actionNotice = nil
+                actionError = String(localized: "Some selected files could not be attached.")
+                MobileHaptics.warning()
+            }
+        }
         .fullScreenCover(isPresented: $showingCameraPicker) {
             CodexCameraImagePicker { captured in
                 Task { await attachUIImage(captured) }
@@ -1555,8 +1570,8 @@ private struct CodexThreadDetailView: View {
             }
         }
         .sheet(item: $annotatingAttachment) { target in
-            if let agent {
-                ImagePinAnnotatorView(sourceImage: target.previewImage) { annotatedImage, items in
+            if let agent, let sourceImage = target.previewImage {
+                ImagePinAnnotatorView(sourceImage: sourceImage) { annotatedImage, items in
                     Task {
                         if let jpegData = annotatedImage.jpegData(compressionQuality: 0.9) {
                             do {
@@ -1564,14 +1579,12 @@ private struct CodexThreadDetailView: View {
                                     try AgentImageAttachmentProcessor.process(jpegData)
                                 }.value
                                 let preview = UIImage(data: processed.data) ?? annotatedImage
-                                if let idx = attachments.firstIndex(where: { $0.id == target.id }) {
-                                    attachments[idx] = CodexMobileComposerAttachment(
-                                        id: target.id,
-                                        attachment: processed,
-                                        previewImage: preview,
-                                        annotationPrompt: "annotated"
-                                    )
-                                }
+                                attachmentCoordinator.updateAnnotation(
+                                    id: target.id,
+                                    attachment: processed,
+                                    previewImage: preview,
+                                    prompt: "annotated"
+                                )
                             } catch {
                                 self.actionError = String(localized: "The annotated image could not be compressed.")
                             }
@@ -1627,7 +1640,9 @@ private struct CodexThreadDetailView: View {
                 state: $imageLightbox,
                 store: store,
                 onAnnotate: { item, _ in
-                    if let matched = attachments.first(where: { $0.id.uuidString == item.id }) {
+                    if let matched = attachmentCoordinator.attachments.first(where: {
+                        $0.id.uuidString == item.id && $0.isImage && $0.previewImage != nil
+                    }) {
                         annotatingAttachment = matched
                     }
                 },
@@ -2632,9 +2647,10 @@ private struct CodexThreadDetailView: View {
                 isStopping: interrupting,
                 canSend: canSend(agent),
                 supportsAttachments: true,
-                isLoadingAttachment: loadingAttachment,
+                isLoadingAttachment: attachmentCoordinator.isPreparing,
                 selectedSkill: selectedSkill,
-                attachments: attachments,
+                attachments: attachmentCoordinator.attachments,
+                transferSummary: attachmentCoordinator.transferSummary,
                 completionHeader: completion.header,
                 completionItems: completion.items,
                 supportsBotMentions: !mentionableBots.isEmpty,
@@ -2650,6 +2666,7 @@ private struct CodexThreadDetailView: View {
                 onOpenSlashCommands: { showingCommands = true },
                 onOpenQuickCommands: { showingQuickCommands = true },
                 onOpenPhotoPicker: { showingPhotoPicker = true },
+                onOpenFilePicker: { showingFileImporter = true },
                 onOpenCamera: { showingCameraPicker = true },
                 onPasteImage: { image in
                     Task { await attachUIImage(image) }
@@ -2671,13 +2688,37 @@ private struct CodexThreadDetailView: View {
                     activeTrigger = nil
                 },
                 onPreviewAttachment: { target in
-                    presentComposerImageLightbox(selected: target)
+                    if target.isImage && target.previewImage != nil {
+                        presentComposerImageLightbox(selected: target)
+                    } else if let remotePath = target.attachment.uploadedRemotePath {
+                        previewFilePath = remotePath
+                    }
                 },
                 onAnnotateAttachment: { target in
-                    annotatingAttachment = target
+                    if target.isImage && target.previewImage != nil {
+                        annotatingAttachment = target
+                    }
+                },
+                onRetryAttachment: { id in
+                    attachmentCoordinator.retryUpload(
+                        id: id,
+                        api: store.api,
+                        deviceID: agent.device_id,
+                        transportMode: store.mode
+                    )
+                },
+                onRetryFailedAttachments: {
+                    attachmentCoordinator.retryAllFailed(
+                        api: store.api,
+                        deviceID: agent.device_id,
+                        transportMode: store.mode
+                    )
+                },
+                onCancelUploads: {
+                    attachmentCoordinator.cancelActiveUploads()
                 },
                 onRemoveAttachment: { id in
-                    attachments.removeAll { $0.id == id }
+                    attachmentCoordinator.remove(id: id)
                 },
                 onHistoryUp: {
                     handleMobileHistoryUp(agent: agent)
@@ -3188,10 +3229,14 @@ private struct CodexThreadDetailView: View {
     }
 
     private func canSend(_ agent: RemoteAgent) -> Bool {
+        guard !attachmentCoordinator.hasInFlightUploads,
+              !attachmentCoordinator.hasFailedUploads else {
+            return false
+        }
         let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return savedSessionMode.canSend(
             hasText: hasText,
-            hasAttachments: !attachments.isEmpty,
+            hasAttachments: !attachmentCoordinator.attachments.isEmpty,
             isSocketOffline: isSocketOffline
         )
     }
@@ -3344,7 +3389,9 @@ private struct CodexThreadDetailView: View {
         if dictation.isListening {
             dictation.stop(commit: false, clearOutput: true)
         }
-        guard canSend(agent), !loadingAttachment else { return }
+        guard canSend(agent),
+              !attachmentCoordinator.hasInFlightUploads,
+              !attachmentCoordinator.hasFailedUploads else { return }
         activeTrigger = nil
         historyNavigator.reset()
 
@@ -3354,7 +3401,7 @@ private struct CodexThreadDetailView: View {
             if isResumingArchived {
                 if followUpStore.enqueue(
                     text: draftText,
-                    attachments: attachments,
+                    attachments: attachmentCoordinator.attachments,
                     skillName: selectedSkill?.name,
                     deviceID: agent.device_id,
                     sessionID: agent.session_id
@@ -3362,7 +3409,7 @@ private struct CodexThreadDetailView: View {
                     let cleared = draftText
                     draftText = ""
                     observer.clearDraft(cleared, for: agent)
-                    attachments = []
+                    _ = attachmentCoordinator.consumeReadyAttachmentsForSubmit()
                     selectedPhotos = []
                     selectedSkill = nil
                     MobileHaptics.light()
@@ -3439,7 +3486,7 @@ private struct CodexThreadDetailView: View {
             sessionID: agent.session_id
         ) else { return }
         updateDraft(removed.text, for: agent)
-        attachments = removed.attachments
+        attachmentCoordinator.attachments = removed.attachments
         let end = (removed.text as NSString).length
         caretUTF16 = end
         requestedCaretUTF16 = end
@@ -3455,7 +3502,9 @@ private struct CodexThreadDetailView: View {
         let value = AgentSkillPrompt.build(
             skillName: item.skillName,
             text: item.text,
-            imageDefaultText: item.attachments.isEmpty ? nil : String(localized: "Please inspect the attached image.")
+            imageDefaultText: RemoteAttachmentPromptDefaults.defaultText(
+                for: item.attachments.map(\.attachment)
+            )
         )
         if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             followUpStore.recordHistory(item.text, deviceID: agent.device_id, sessionID: agent.session_id)
@@ -3522,18 +3571,20 @@ private struct CodexThreadDetailView: View {
     ) {
         guard canSend(agent) else { return }
         let draft = draftText
-        let attachmentsToSend = attachments
+        let attachmentsSnapshot = attachmentCoordinator.attachments
         let skillToSend = selectedSkill
         let value = AgentSkillPrompt.build(
             skillName: skillToSend?.name,
             text: draft,
-            imageDefaultText: attachmentsToSend.isEmpty ? nil : String(localized: "Please inspect the attached image.")
+            imageDefaultText: RemoteAttachmentPromptDefaults.defaultText(
+                for: attachmentsSnapshot.map(\.attachment)
+            )
         )
 
         if isEffectivelyOffline || liveAgent?.id != agent.id {
-            if !attachmentsToSend.isEmpty {
+            if !attachmentsSnapshot.isEmpty {
                 actionNotice = nil
-                actionError = String(localized: "Images cannot be queued offline. Remove the image or wait to reconnect.")
+                actionError = String(localized: "Attachments cannot be queued offline. Remove them or wait to reconnect.")
                 MobileHaptics.warning()
                 return
             }
@@ -3554,7 +3605,7 @@ private struct CodexThreadDetailView: View {
         // Frame-0 commit: clear composer immediately and render optimistic bubble.
         draftText = ""
         observer.clearDraft(draft, for: agent)
-        attachments = []
+        let attachmentsToSend = attachmentCoordinator.consumeReadyAttachmentsForSubmit()
         selectedPhotos = []
         selectedSkill = nil
         actionError = nil
@@ -3623,29 +3674,38 @@ private struct CodexThreadDetailView: View {
                     if let paths = actionResult.attachment_paths,
                        paths.count == submission.attachments.count {
                         for (path, item) in zip(paths, submission.attachments) {
+                            guard item.isImage, !item.attachment.data.isEmpty, let preview = item.previewImage else {
+                                continue
+                            }
                             MobileImagePipeline.shared.seedUploadedImage(
                                 accountID: accountID,
                                 deviceID: agent.device_id,
                                 path: path,
-                                image: item.previewImage,
+                                image: preview,
                                 data: item.attachment.data,
                                 mimeType: item.attachment.mediaType
                             )
                         }
                     } else {
-                        MobileImagePipeline.shared.recordPendingLocalUpload(
-                            accountID: accountID,
-                            deviceID: agent.device_id,
-                            sessionID: agent.session_id,
-                            promptText: submission.value,
-                            payloads: submission.attachments.map {
-                                MobileImagePipeline.LocalUploadPayload(
-                                    image: $0.previewImage,
-                                    data: $0.attachment.data,
-                                    mimeType: $0.attachment.mediaType
-                                )
+                        let inlineImagePayloads: [MobileImagePipeline.LocalUploadPayload] = submission.attachments.compactMap { item in
+                            guard item.isImage, !item.attachment.data.isEmpty, let preview = item.previewImage else {
+                                return nil
                             }
-                        )
+                            return MobileImagePipeline.LocalUploadPayload(
+                                image: preview,
+                                data: item.attachment.data,
+                                mimeType: item.attachment.mediaType
+                            )
+                        }
+                        if !inlineImagePayloads.isEmpty {
+                            MobileImagePipeline.shared.recordPendingLocalUpload(
+                                accountID: accountID,
+                                deviceID: agent.device_id,
+                                sessionID: agent.session_id,
+                                promptText: submission.value,
+                                payloads: inlineImagePayloads
+                            )
+                        }
                     }
                 }
                 let deliveryTag = actionResult.delivery ?? ""
@@ -3906,8 +3966,8 @@ private struct CodexThreadDetailView: View {
         let currentDraftTrimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         if currentDraftTrimmed.isEmpty {
             updateDraft(restoredText, for: agent)
-            if let restoredAttachments = submission?.attachments, attachments.isEmpty {
-                attachments = restoredAttachments
+            if let restoredAttachments = submission?.attachments {
+                attachmentCoordinator.restoreIfEmpty(restoredAttachments)
             }
             if let restoredSkill = submission?.skill, selectedSkill == nil {
                 selectedSkill = restoredSkill
@@ -4047,18 +4107,19 @@ private struct CodexThreadDetailView: View {
     private func autoResumeSavedSessionWithPrompt(_ agent: RemoteAgent) {
         guard canSend(agent) else { return }
         let draft = draftText
-        let attachmentsToSend = attachments
+        let attachmentsToSend = attachmentCoordinator.consumeReadyAttachmentsForSubmit()
         let skillToSend = selectedSkill
         let value = AgentSkillPrompt.build(
             skillName: skillToSend?.name,
             text: draft,
-            imageDefaultText: attachmentsToSend.isEmpty ? nil : String(localized: "Please inspect the attached image.")
+            imageDefaultText: RemoteAttachmentPromptDefaults.defaultText(
+                for: attachmentsToSend.map(\.attachment)
+            )
         )
 
         // Frame-0 commit: clear composer immediately and render optimistic bubble.
         draftText = ""
         observer.clearDraft(draft, for: agent)
-        attachments = []
         selectedPhotos = []
         selectedSkill = nil
         actionError = nil
@@ -4184,37 +4245,45 @@ private struct CodexThreadDetailView: View {
                     if let paths = actionResult.attachment_paths,
                        paths.count == submission.attachments.count {
                         for (path, item) in zip(paths, submission.attachments) {
+                            guard item.isImage, !item.attachment.data.isEmpty, let preview = item.previewImage else {
+                                continue
+                            }
                             MobileImagePipeline.shared.seedUploadedImage(
                                 accountID: accountID,
                                 deviceID: agent.device_id,
                                 path: path,
-                                image: item.previewImage,
+                                image: preview,
                                 data: item.attachment.data,
                                 mimeType: item.attachment.mediaType
                             )
                         }
                     } else {
-                        let payloads = submission.attachments.map {
-                            MobileImagePipeline.LocalUploadPayload(
-                                image: $0.previewImage,
-                                data: $0.attachment.data,
-                                mimeType: $0.attachment.mediaType
+                        let payloads: [MobileImagePipeline.LocalUploadPayload] = submission.attachments.compactMap { item in
+                            guard item.isImage, !item.attachment.data.isEmpty, let preview = item.previewImage else {
+                                return nil
+                            }
+                            return MobileImagePipeline.LocalUploadPayload(
+                                image: preview,
+                                data: item.attachment.data,
+                                mimeType: item.attachment.mediaType
                             )
                         }
-                        MobileImagePipeline.shared.recordPendingLocalUpload(
-                            accountID: accountID,
-                            deviceID: agent.device_id,
-                            sessionID: opID,
-                            promptText: submission.value,
-                            payloads: payloads
-                        )
-                        MobileImagePipeline.shared.recordPendingLocalUpload(
-                            accountID: accountID,
-                            deviceID: agent.device_id,
-                            sessionID: agent.session_id,
-                            promptText: submission.value,
-                            payloads: payloads
-                        )
+                        if !payloads.isEmpty {
+                            MobileImagePipeline.shared.recordPendingLocalUpload(
+                                accountID: accountID,
+                                deviceID: agent.device_id,
+                                sessionID: opID,
+                                promptText: submission.value,
+                                payloads: payloads
+                            )
+                            MobileImagePipeline.shared.recordPendingLocalUpload(
+                                accountID: accountID,
+                                deviceID: agent.device_id,
+                                sessionID: agent.session_id,
+                                promptText: submission.value,
+                                payloads: payloads
+                            )
+                        }
                     }
                 }
                 if let optimisticID {
@@ -4402,35 +4471,42 @@ private struct CodexThreadDetailView: View {
               !submission.attachments.isEmpty else {
             return
         }
-        let items = submission.attachments.enumerated().map { idx, item in
-            MobileImageLightboxItem.local(
-                item.previewImage,
+        let imageAttachments = submission.attachments.filter { $0.isImage && $0.previewImage != nil }
+        let items = imageAttachments.enumerated().compactMap { idx, item -> MobileImageLightboxItem? in
+            guard let preview = item.previewImage else { return nil }
+            return MobileImageLightboxItem.local(
+                preview,
                 id: item.id.uuidString,
                 title: item.attachment.filename,
-                ordinal: submission.attachments.count > 1 ? idx + 1 : nil,
+                ordinal: imageAttachments.count > 1 ? idx + 1 : nil,
                 supportsAnnotate: false
             )
         }
-        guard let next = MobileImageLightboxState(items: items, currentIndex: 0) else {
+        if let next = MobileImageLightboxState(items: items, currentIndex: 0) {
+            composerFocused = false
+            withAnimation(.easeOut(duration: 0.16)) {
+                imageLightbox = next
+            }
             return
         }
-        composerFocused = false
-        withAnimation(.easeOut(duration: 0.16)) {
-            imageLightbox = next
+        if let firstRemotePath = submission.attachments.compactMap(\.attachment.uploadedRemotePath).first {
+            previewFilePath = firstRemotePath
         }
     }
 
     private func presentComposerImageLightbox(selected target: CodexMobileComposerAttachment) {
-        let items = attachments.enumerated().map { idx, item in
-            MobileImageLightboxItem.local(
-                item.previewImage,
+        let imageAttachments = attachmentCoordinator.attachments.filter { $0.isImage && $0.previewImage != nil }
+        let items = imageAttachments.enumerated().compactMap { idx, item -> MobileImageLightboxItem? in
+            guard let preview = item.previewImage else { return nil }
+            return MobileImageLightboxItem.local(
+                preview,
                 id: item.id.uuidString,
                 title: item.attachment.filename,
-                ordinal: attachments.count > 1 ? idx + 1 : nil,
+                ordinal: imageAttachments.count > 1 ? idx + 1 : nil,
                 supportsAnnotate: true
             )
         }
-        let idx = attachments.firstIndex(where: { $0.id == target.id }) ?? 0
+        let idx = imageAttachments.firstIndex(where: { $0.id == target.id }) ?? 0
         guard let next = MobileImageLightboxState(items: items, currentIndex: idx) else {
             return
         }
@@ -4441,61 +4517,43 @@ private struct CodexThreadDetailView: View {
     }
 
     private func loadAttachments(from items: [PhotosPickerItem]) async {
-        loadingAttachment = true
-        defer { loadingAttachment = false }
-        var failedCount = 0
-        for item in items {
-            guard attachments.count < 6 else { break }
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self) else {
-                    throw AgentImageAttachmentProcessor.ProcessingError.invalidImage
-                }
-                let processed = try await Task.detached(priority: .userInitiated) {
-                    try AgentImageAttachmentProcessor.process(data)
-                }.value
-                if let preview = UIImage(data: processed.data) {
-                    attachments.append(CodexMobileComposerAttachment(
-                        attachment: processed,
-                        previewImage: preview
-                    ))
-                }
-            } catch {
-                failedCount += 1
-            }
-        }
-        if failedCount > 0 {
+        let deviceID = agent?.device_id ?? store.selectedDeviceID ?? ""
+        let error = await attachmentCoordinator.loadPhotosAndVideos(
+            from: items,
+            api: store.api,
+            deviceID: deviceID,
+            transportMode: store.mode
+        )
+        if let error {
             actionNotice = nil
-            actionError = String(localized: "Some selected images could not be attached.")
-            MobileHaptics.warning()
+            actionError = error
         } else {
             actionError = nil
-            MobileHaptics.light()
+        }
+    }
+
+    private func loadFileAttachments(from urls: [URL]) async {
+        let deviceID = agent?.device_id ?? store.selectedDeviceID ?? ""
+        let error = await attachmentCoordinator.loadFiles(
+            from: urls,
+            api: store.api,
+            deviceID: deviceID,
+            transportMode: store.mode
+        )
+        if let error {
+            actionNotice = nil
+            actionError = error
+        } else {
+            actionError = nil
         }
     }
 
     private func attachUIImage(_ image: UIImage) async {
-        guard attachments.count < 6 else { return }
-        loadingAttachment = true
-        defer { loadingAttachment = false }
-        guard let rawData = image.jpegData(compressionQuality: 0.9) ?? image.pngData() else {
-            actionError = String(localized: "The image could not be attached.")
-            MobileHaptics.error()
-            return
-        }
-        do {
-            let processed = try await Task.detached(priority: .userInitiated) {
-                try AgentImageAttachmentProcessor.process(rawData)
-            }.value
-            let preview = UIImage(data: processed.data) ?? image
-            attachments.append(CodexMobileComposerAttachment(
-                attachment: processed,
-                previewImage: preview
-            ))
+        if let error = await attachmentCoordinator.attachUIImage(image) {
+            actionNotice = nil
+            actionError = error
+        } else {
             actionError = nil
-            MobileHaptics.light()
-        } catch {
-            actionError = String(localized: "The image could not be attached.")
-            MobileHaptics.error()
         }
     }
 
@@ -4590,12 +4648,12 @@ private struct CodexNewThreadCanvasView: View {
     @State private var showingSkills = false
     @State private var showingCommands = false
     @State private var showingPhotoPicker = false
+    @State private var showingFileImporter = false
     @State private var showingCameraPicker = false
     @State private var selectedSkill: RemoteAgentSkill?
     @State private var annotatingAttachment: CodexMobileComposerAttachment?
     @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var attachments: [CodexMobileComposerAttachment] = []
-    @State private var loadingAttachment = false
+    @StateObject private var attachmentCoordinator = MobileComposerAttachmentCoordinator()
     @State private var activeTrigger: CodexMobileTrigger?
     @State private var workspaceFiles: [String] = []
     @State private var workspaceFilesLoadedKey: String?
@@ -4683,14 +4741,18 @@ private struct CodexNewThreadCanvasView: View {
     }
 
     private var canLaunch: Bool {
-        guard selectedDevice?.online == true, !agentID.isEmpty, !cwd.isEmpty else {
+        guard selectedDevice?.online == true,
+              !agentID.isEmpty,
+              !cwd.isEmpty,
+              !attachmentCoordinator.hasInFlightUploads,
+              !attachmentCoordinator.hasFailedUploads else {
             return false
         }
         if !resumeSessionID.isEmpty {
             return true
         }
         let hasText = !taskText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasText || !attachments.isEmpty
+        return hasText || !attachmentCoordinator.attachments.isEmpty
     }
 
     private var availableSkills: [RemoteAgentSkill] {
@@ -5051,9 +5113,10 @@ private struct CodexNewThreadCanvasView: View {
                         isStopping: false,
                         canSend: canLaunch,
                         supportsAttachments: true,
-                        isLoadingAttachment: loadingAttachment,
+                        isLoadingAttachment: attachmentCoordinator.isPreparing,
                         selectedSkill: selectedSkill,
-                        attachments: attachments,
+                        attachments: attachmentCoordinator.attachments,
+                        transferSummary: attachmentCoordinator.transferSummary,
                         completionHeader: completion.header,
                         completionItems: completion.items,
                         supportsBotMentions: !mentionableBots.isEmpty,
@@ -5066,6 +5129,7 @@ private struct CodexNewThreadCanvasView: View {
                         onOpenSlashCommands: { showingCommands = true },
                         onOpenQuickCommands: { showingQuickCommands = true },
                         onOpenPhotoPicker: { showingPhotoPicker = true },
+                        onOpenFilePicker: { showingFileImporter = true },
                         onOpenCamera: { showingCameraPicker = true },
                         onPasteImage: { image in
                             Task { await attachUIImage(image) }
@@ -5087,10 +5151,30 @@ private struct CodexNewThreadCanvasView: View {
                             activeTrigger = nil
                         },
                         onAnnotateAttachment: { target in
-                            annotatingAttachment = target
+                            if target.isImage && target.previewImage != nil {
+                                annotatingAttachment = target
+                            }
+                        },
+                        onRetryAttachment: { id in
+                            attachmentCoordinator.retryUpload(
+                                id: id,
+                                api: store.api,
+                                deviceID: selectedDevice.id,
+                                transportMode: store.mode
+                            )
+                        },
+                        onRetryFailedAttachments: {
+                            attachmentCoordinator.retryAllFailed(
+                                api: store.api,
+                                deviceID: selectedDevice.id,
+                                transportMode: store.mode
+                            )
+                        },
+                        onCancelUploads: {
+                            attachmentCoordinator.cancelActiveUploads()
                         },
                         onRemoveAttachment: { id in
-                            attachments.removeAll { $0.id == id }
+                            attachmentCoordinator.remove(id: id)
                         },
                         onHistoryUp: {
                             handleHistoryUp(deviceID: selectedDevice.id)
@@ -5135,9 +5219,22 @@ private struct CodexNewThreadCanvasView: View {
         .photosPicker(
             isPresented: $showingPhotoPicker,
             selection: $selectedPhotos,
-            maxSelectionCount: max(1, 6 - attachments.count),
-            matching: .images
+            maxSelectionCount: max(1, attachmentCoordinator.remainingSlots),
+            matching: .any(of: [.images, .videos])
         )
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await loadFileAttachments(from: urls) }
+            case .failure:
+                launchError = String(localized: "Some selected files could not be attached.")
+                MobileHaptics.warning()
+            }
+        }
         .fullScreenCover(isPresented: $showingCameraPicker) {
             CodexCameraImagePicker { captured in
                 Task { await attachUIImage(captured) }
@@ -5267,30 +5364,30 @@ private struct CodexNewThreadCanvasView: View {
             }
         }
         .sheet(item: $annotatingAttachment) { target in
-            ImagePinAnnotatorView(sourceImage: target.previewImage) { annotatedImage, items in
-                Task {
-                    if let jpegData = annotatedImage.jpegData(compressionQuality: 0.9) {
-                        do {
-                            let processed = try await Task.detached(priority: .userInitiated) {
-                                try AgentImageAttachmentProcessor.process(jpegData)
-                            }.value
-                            let preview = UIImage(data: processed.data) ?? annotatedImage
-                            if let idx = attachments.firstIndex(where: { $0.id == target.id }) {
-                                attachments[idx] = CodexMobileComposerAttachment(
+            if let sourceImage = target.previewImage {
+                ImagePinAnnotatorView(sourceImage: sourceImage) { annotatedImage, items in
+                    Task {
+                        if let jpegData = annotatedImage.jpegData(compressionQuality: 0.9) {
+                            do {
+                                let processed = try await Task.detached(priority: .userInitiated) {
+                                    try AgentImageAttachmentProcessor.process(jpegData)
+                                }.value
+                                let preview = UIImage(data: processed.data) ?? annotatedImage
+                                attachmentCoordinator.updateAnnotation(
                                     id: target.id,
                                     attachment: processed,
                                     previewImage: preview,
-                                    annotationPrompt: "annotated"
+                                    prompt: "annotated"
                                 )
+                            } catch {
+                                self.launchError = String(localized: "The annotated image could not be compressed.")
                             }
-                        } catch {
-                            self.launchError = String(localized: "The annotated image could not be compressed.")
                         }
+                        taskText = MobileImageAnnotationPromptFormatter.appendingNotes(
+                            items,
+                            to: taskText
+                        )
                     }
-                    taskText = MobileImageAnnotationPromptFormatter.appendingNotes(
-                        items,
-                        to: taskText
-                    )
                 }
             }
         }
@@ -5972,61 +6069,29 @@ private struct CodexNewThreadCanvasView: View {
     }
 
     private func loadAttachments(from items: [PhotosPickerItem]) async {
-        loadingAttachment = true
-        defer { loadingAttachment = false }
-        var failedCount = 0
-        for item in items {
-            guard attachments.count < 6 else { break }
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self) else {
-                    throw AgentImageAttachmentProcessor.ProcessingError.invalidImage
-                }
-                let processed = try await Task.detached(priority: .userInitiated) {
-                    try AgentImageAttachmentProcessor.process(data)
-                }.value
-                if let preview = UIImage(data: processed.data) {
-                    attachments.append(CodexMobileComposerAttachment(
-                        attachment: processed,
-                        previewImage: preview
-                    ))
-                }
-            } catch {
-                failedCount += 1
-            }
-        }
-        if failedCount > 0 {
-            launchError = String(localized: "Some selected images could not be attached.")
-            MobileHaptics.warning()
-        } else {
-            launchError = nil
-            MobileHaptics.light()
-        }
+        let deviceID = selectedDevice?.id ?? store.selectedDeviceID ?? ""
+        let error = await attachmentCoordinator.loadPhotosAndVideos(
+            from: items,
+            api: store.api,
+            deviceID: deviceID,
+            transportMode: store.mode
+        )
+        launchError = error
+    }
+
+    private func loadFileAttachments(from urls: [URL]) async {
+        let deviceID = selectedDevice?.id ?? store.selectedDeviceID ?? ""
+        let error = await attachmentCoordinator.loadFiles(
+            from: urls,
+            api: store.api,
+            deviceID: deviceID,
+            transportMode: store.mode
+        )
+        launchError = error
     }
 
     private func attachUIImage(_ image: UIImage) async {
-        guard attachments.count < 6 else { return }
-        loadingAttachment = true
-        defer { loadingAttachment = false }
-        guard let rawData = image.jpegData(compressionQuality: 0.9) ?? image.pngData() else {
-            launchError = String(localized: "The image could not be attached.")
-            MobileHaptics.error()
-            return
-        }
-        do {
-            let processed = try await Task.detached(priority: .userInitiated) {
-                try AgentImageAttachmentProcessor.process(rawData)
-            }.value
-            let preview = UIImage(data: processed.data) ?? image
-            attachments.append(CodexMobileComposerAttachment(
-                attachment: processed,
-                previewImage: preview
-            ))
-            launchError = nil
-            MobileHaptics.light()
-        } catch {
-            launchError = String(localized: "The image could not be attached.")
-            MobileHaptics.error()
-        }
+        launchError = await attachmentCoordinator.attachUIImage(image)
     }
 
     private func registerNewThreadDictationHandler() {
@@ -6045,19 +6110,23 @@ private struct CodexNewThreadCanvasView: View {
         if dictation.isListening {
             dictation.stop(commit: false, clearOutput: true)
         }
-        guard canLaunch, !loadingAttachment else { return }
+        guard canLaunch,
+              !attachmentCoordinator.hasInFlightUploads,
+              !attachmentCoordinator.hasFailedUploads else { return }
         launching = true
         defer { launching = false }
         activeTrigger = nil
         historyNavigator.reset()
         let rawDraft = taskText
-        let attachmentsToSend = attachments
+        let attachmentsToSend = attachmentCoordinator.attachments
         let skillToSend = selectedSkill
         let targetResumeID = resumeSessionID.isEmpty ? nil : resumeSessionID
         let prompt = AgentSkillPrompt.build(
             skillName: skillToSend?.name,
             text: rawDraft,
-            imageDefaultText: attachmentsToSend.isEmpty ? nil : String(localized: "Please inspect the attached image.")
+            imageDefaultText: RemoteAttachmentPromptDefaults.defaultText(
+                for: attachmentsToSend.map(\.attachment)
+            )
         )
         do {
             onLaunchStarted()
@@ -6078,11 +6147,14 @@ private struct CodexNewThreadCanvasView: View {
                paths.count == attachmentsToSend.count {
                 let accountID = store.activeAccountID ?? "default"
                 for (path, item) in zip(paths, attachmentsToSend) {
+                    guard item.isImage, !item.attachment.data.isEmpty, let preview = item.previewImage else {
+                        continue
+                    }
                     MobileImagePipeline.shared.seedUploadedImage(
                         accountID: accountID,
                         deviceID: deviceID,
                         path: path,
-                        image: item.previewImage,
+                        image: preview,
                         data: item.attachment.data,
                         mimeType: item.attachment.mediaType
                     )
@@ -6094,7 +6166,7 @@ private struct CodexNewThreadCanvasView: View {
             taskText = ""
             resumeSessionID = ""
             resumeSessionTitle = ""
-            attachments = []
+            _ = attachmentCoordinator.consumeReadyAttachmentsForSubmit()
             selectedPhotos = []
             selectedSkill = nil
             launchError = nil

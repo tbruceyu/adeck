@@ -965,28 +965,33 @@ final class MobileBotObserver: ObservableObject {
                     )
                 }
                 if !item.attachments.isEmpty {
+                    let imageItems = item.attachments.filter { $0.isImage && $0.previewImage != nil && !$0.attachment.data.isEmpty }
                     if let paths = ack.attachment_paths, paths.count == item.attachments.count {
                         for (path, attachmentItem) in zip(paths, item.attachments) {
+                            guard attachmentItem.isImage,
+                                  let preview = attachmentItem.previewImage,
+                                  !attachmentItem.attachment.data.isEmpty else { continue }
                             MobileImagePipeline.shared.seedUploadedImage(
                                 accountID: item.accountID,
                                 deviceID: deviceID,
                                 path: path,
-                                image: attachmentItem.previewImage,
+                                image: preview,
                                 data: attachmentItem.attachment.data,
                                 mimeType: attachmentItem.attachment.mediaType
                             )
                         }
-                    } else {
+                    } else if !imageItems.isEmpty {
                         MobileImagePipeline.shared.recordPendingLocalUpload(
                             accountID: item.accountID,
                             deviceID: deviceID,
                             sessionID: item.conversationID,
                             promptText: item.text,
-                            payloads: item.attachments.map {
-                                MobileImagePipeline.LocalUploadPayload(
-                                    image: $0.previewImage,
-                                    data: $0.attachment.data,
-                                    mimeType: $0.attachment.mediaType
+                            payloads: imageItems.compactMap { entry in
+                                guard let preview = entry.previewImage else { return nil }
+                                return MobileImagePipeline.LocalUploadPayload(
+                                    image: preview,
+                                    data: entry.attachment.data,
+                                    mimeType: entry.attachment.mediaType
                                 )
                             }
                         )

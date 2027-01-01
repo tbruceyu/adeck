@@ -258,7 +258,59 @@ enum RemoteAgentCatalog {
 
 enum RemoteImageAttachment {
     static let maximumBytes = 200_000
+    static let maximumUploadedFileBytes: Int64 = 50 * 1024 * 1024 // 50 MiB
     static let maximumTotalBytes: Int64 = 1_073_741_824 // 1 GB
+
+    static func allowedRootDirectories(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [URL] {
+        [
+            rootDirectory(homeDirectory: homeDirectory, isDebug: false),
+            rootDirectory(homeDirectory: homeDirectory, isDebug: true),
+        ]
+    }
+
+    static func validateUploadedPath(
+        _ rawPath: String,
+        fileManager: FileManager = .default,
+        allowedRoots: [URL]? = nil
+    ) -> URL? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.hasPrefix("/"), !trimmed.contains("\0") else { return nil }
+        let candidate = URL(fileURLWithPath: trimmed)
+        guard let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              values.isSymbolicLink != true,
+              let size = values.fileSize,
+              size > 0,
+              Int64(size) <= maximumUploadedFileBytes else {
+            return nil
+        }
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let roots = allowedRoots ?? allowedRootDirectories()
+        let allowed = roots.contains { root in
+            let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+            let prefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+            return resolved.path.hasPrefix(prefix)
+        }
+        return allowed ? resolved : nil
+    }
+
+    static func formattedAttachmentLine(for url: URL, mediaType: String?) -> String {
+        let mime = (mediaType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ext = url.pathExtension.lowercased()
+        let isVideo = mime.hasPrefix("video/")
+            || ["mp4", "mov", "m4v", "mkv", "avi", "webm", "3gp"].contains(ext)
+        let isImage = !isVideo && (mime.hasPrefix("image/")
+            || ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "avif"].contains(ext))
+        if isVideo {
+            return "Attached video: \(url.path)"
+        } else if isImage {
+            return String(format: String(localized: "Attached image: %@"), url.path)
+        } else {
+            return "Attached file: \(url.path)"
+        }
+    }
 
     static func rootDirectory(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -362,8 +414,31 @@ enum RemoteImageAttachment {
         }
         guard !rawAttachments.isEmpty else { return (updated, []) }
         var writtenURLs: [URL] = []
+        var allURLs: [URL] = []
         var attachmentLines: [String] = []
         for raw in rawAttachments {
+            if let dict = raw as? [String: Any],
+               let rawPath = dict["path"] as? String,
+               dict["data"] == nil {
+                var roots = allowedRootDirectories()
+                if let rootDirectory { roots.append(rootDirectory) }
+                if let directory { roots.append(directory.deletingLastPathComponent()) }
+                guard let validated = validateUploadedPath(
+                    rawPath,
+                    fileManager: fileManager,
+                    allowedRoots: roots
+                ) else {
+                    for written in writtenURLs {
+                        try? fileManager.removeItem(at: written)
+                    }
+                    return nil
+                }
+                allURLs.append(validated)
+                attachmentLines.append(
+                    formattedAttachmentLine(for: validated, mediaType: dict["media_type"] as? String)
+                )
+                continue
+            }
             guard let url = materialize(
                 raw,
                 fileManager: fileManager,
@@ -377,6 +452,7 @@ enum RemoteImageAttachment {
                 return nil
             }
             writtenURLs.append(url)
+            allURLs.append(url)
             attachmentLines.append(
                 String(
                     format: String(localized: "Attached image: %@"),
@@ -388,7 +464,7 @@ enum RemoteImageAttachment {
         updated[textKey] = ([existingText] + attachmentLines)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: "\n\n")
-        return (updated, writtenURLs.map(\.path))
+        return (updated, allURLs.map(\.path))
     }
 
     private static func pruneToTotalSizeLimit(
@@ -413,7 +489,7 @@ enum RemoteImageAttachment {
         var files: [StoredFile] = []
         var totalBytes: Int64 = 0
         for case let fileURL as URL in enumerator {
-            guard fileURL.pathExtension.lowercased() == "jpg",
+            guard fileURL.pathExtension.lowercased() != "part",
                   let values = try? fileURL.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true else { continue }
             let size = Int64(values.fileSize ?? 0)

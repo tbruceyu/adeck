@@ -12,6 +12,12 @@ enum RemoteFileLimits {
     static let relayChunkBytes = 192 * 1024
     static let inlineTextPreviewMaxBytes = 512 * 1024
     static let inlineImagePreviewMaxBytes: UInt64 = 50 * 1024 * 1024
+    /// Maximum size for a single uploaded video or file attachment (50 MiB).
+    static let maxAttachmentUploadBytes: UInt64 = 50 * 1024 * 1024
+    /// Maximum combined size for uploaded video/file attachments in one message (100 MiB).
+    static let maxMessageAttachmentUploadTotalBytes: UInt64 = 100 * 1024 * 1024
+    /// Maximum number of attachments allowed per composer message.
+    static let maxAttachmentsPerMessage = 6
 }
 
 enum RemoteFileKind: Equatable, Sendable {
@@ -223,6 +229,27 @@ enum RemoteFileBinaryFrame {
     enum Decoded: Equatable, Sendable {
         case chunk(reqID: Int, chunk: RemoteFileDecodedChunk)
         case error(reqID: Int, code: String)
+    }
+
+    static func encodeUploadChunk(
+        reqID: Int,
+        uploadID: String,
+        offset: UInt64,
+        payload: Data
+    ) throws -> Data {
+        let meta: [String: Any] = [
+            "type": "upload_chunk",
+            "req_id": reqID,
+            "upload_id": uploadID,
+            "offset": NSNumber(value: offset),
+        ]
+        let metaData = try JSONSerialization.data(withJSONObject: meta)
+        var frame = Data(capacity: 4 + metaData.count + payload.count)
+        var metaLen = UInt32(metaData.count).bigEndian
+        withUnsafeBytes(of: &metaLen) { frame.append(contentsOf: $0) }
+        frame.append(metaData)
+        frame.append(payload)
+        return frame
     }
 
     static func decode(_ frame: Data) throws -> Decoded {

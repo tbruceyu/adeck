@@ -8,13 +8,16 @@
 //! contract expected by iOS and Web clients.
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 const COMPRESSION_THRESHOLD_BYTES: u64 = 100 * 1024 * 1024;
@@ -22,6 +25,15 @@ const MAX_CHUNK_BYTES: usize = 256 * 1024;
 const MAX_LIST_ENTRIES: usize = 500;
 const MAX_PATH_BYTES: usize = 4_096;
 const MAX_NAME_BYTES: usize = 255;
+
+/// Maximum size for a single remote attachment uploaded from mobile/web (50 MiB).
+pub const MAX_UPLOAD_FILE_BYTES: u64 = 50 * 1024 * 1024;
+/// Maximum payload bytes accepted in a single binary `upload_chunk` frame (512 KiB).
+pub const MAX_UPLOAD_CHUNK_BYTES: usize = 512 * 1024;
+/// Maximum simultaneous in-flight uploads on a single `file_attach` session.
+pub const MAX_CONCURRENT_UPLOADS_PER_SESSION: usize = 4;
+/// Orphan `.part` files older than 1 hour are purged during attachment directory pruning.
+const ORPHAN_PART_MAX_AGE: Duration = Duration::from_secs(3_600);
 
 /// Dispatches a local headless file/directory command packet and returns the
 /// canonical `{ "ok": true, "<key>": ... }` or `{ "ok": false, "error": "..." }`
@@ -630,6 +642,534 @@ fn mime_type_for_path(path: &Path, is_dir: bool) -> Option<&'static str> {
     }
 }
 
+/// Canonical storage root for remote attachments materialized by `adeck-daemon`.
+pub fn remote_attachments_root_dir(data_dir: &Path) -> PathBuf {
+    if let Some(parent) = data_dir.parent()
+        && parent.file_name().and_then(|n| n.to_str()) == Some(".adeck")
+    {
+        return parent.join("attachments").join("remote");
+    }
+    data_dir.join("attachments").join("remote")
+}
+
+/// Optional debug sibling root used by macOS Debug builds (`~/.adeck/attachments-debug/remote`).
+pub fn remote_attachments_debug_root_dir(data_dir: &Path) -> Option<PathBuf> {
+    if let Some(parent) = data_dir.parent()
+        && parent.file_name().and_then(|n| n.to_str()) == Some(".adeck")
+    {
+        return Some(parent.join("attachments-debug").join("remote"));
+    }
+    None
+}
+
+pub fn set_private_permissions(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+}
+
+/// Returns the prompt line prefix for an attached local path (`Attached image:`,
+/// `Attached video:`, or `Attached file:`).
+pub fn format_attachment_line(path: &str, media_type: Option<&str>) -> String {
+    let lower_mime = media_type
+        .map(|m| m.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let is_video = lower_mime.starts_with("video/")
+        || matches!(
+            ext.as_str(),
+            "mp4" | "mov" | "m4v" | "mkv" | "avi" | "webm" | "3gp"
+        );
+    let is_image = !is_video
+        && (lower_mime.starts_with("image/")
+            || matches!(
+                ext.as_str(),
+                "jpg"
+                    | "jpeg"
+                    | "png"
+                    | "gif"
+                    | "webp"
+                    | "heic"
+                    | "heif"
+                    | "bmp"
+                    | "tif"
+                    | "tiff"
+                    | "avif"
+            ));
+
+    if is_video {
+        format!("Attached video: {path}")
+    } else if is_image {
+        format!("Attached image: {path}")
+    } else {
+        format!("Attached file: {path}")
+    }
+}
+
+/// Strictly validates that `raw_path` points to an existing regular non-symlink
+/// file inside the host's remote attachments root (or its macOS Debug sibling)
+/// and obeys `MAX_UPLOAD_FILE_BYTES`.
+pub fn validate_uploaded_attachment_path(
+    data_dir: &Path,
+    raw_path: &str,
+) -> Result<PathBuf, &'static str> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_PATH_BYTES || trimmed.contains('\0') {
+        return Err("invalid_attachment");
+    }
+    let candidate = Path::new(trimmed);
+    if !candidate.is_absolute() {
+        return Err("invalid_attachment");
+    }
+    let sym_meta = fs::symlink_metadata(candidate).map_err(|_| "invalid_attachment")?;
+    if !sym_meta.is_file() || sym_meta.file_type().is_symlink() {
+        return Err("invalid_attachment");
+    }
+    if sym_meta.len() == 0 || sym_meta.len() > MAX_UPLOAD_FILE_BYTES {
+        return Err("file_too_large");
+    }
+
+    let canonical = fs::canonicalize(candidate).map_err(|_| "invalid_attachment")?;
+    let mut allowed_roots = vec![remote_attachments_root_dir(data_dir)];
+    if let Some(debug_root) = remote_attachments_debug_root_dir(data_dir) {
+        allowed_roots.push(debug_root);
+    }
+    let in_allowed_root = allowed_roots.iter().any(|root| {
+        fs::canonicalize(root)
+            .map(|canon_root| canonical.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !in_allowed_root {
+        return Err("invalid_attachment");
+    }
+    Ok(canonical)
+}
+
+/// Prunes all stored attachment files (images, videos, documents) under
+/// `root_dir/<YYYY-MM>/` to stay within `max_total_bytes` (oldest modified
+/// first) and cleans orphan `.part` files older than `ORPHAN_PART_MAX_AGE`.
+pub fn prune_attachments_dir(
+    root_dir: &Path,
+    preserve: &HashSet<PathBuf>,
+    max_total_bytes: u64,
+) {
+    let now = SystemTime::now();
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    let Ok(buckets) = fs::read_dir(root_dir) else {
+        return;
+    };
+    for bucket in buckets.flatten() {
+        let bucket_path = bucket.path();
+        let Ok(bucket_meta) = fs::symlink_metadata(&bucket_path) else {
+            continue;
+        };
+        if !bucket_meta.is_dir() || bucket_meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&bucket_path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                continue;
+            }
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            let is_part = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("part"));
+            if is_part {
+                if !preserve.contains(&path)
+                    && now
+                        .duration_since(modified)
+                        .is_ok_and(|age| age >= ORPHAN_PART_MAX_AGE)
+                {
+                    let _ = fs::remove_file(&path);
+                }
+                continue;
+            }
+            let size = meta.len();
+            total_bytes = total_bytes.saturating_add(size);
+            files.push((path, size, modified));
+        }
+    }
+
+    if total_bytes <= max_total_bytes {
+        return;
+    }
+
+    files.sort_by_key(|(_, _, modified)| *modified);
+    let mut touched_dirs: HashSet<PathBuf> = HashSet::new();
+    for (path, size, _) in files {
+        if total_bytes <= max_total_bytes {
+            break;
+        }
+        if preserve.contains(&path) {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(size);
+            if let Some(parent) = path.parent() {
+                touched_dirs.insert(parent.to_path_buf());
+            }
+        }
+    }
+
+    for dir in touched_dirs {
+        if dir != root_dir
+            && fs::read_dir(&dir)
+                .map(|mut rd| rd.next().is_none())
+                .unwrap_or(false)
+        {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+}
+
+fn sanitize_attachment_filename(raw_filename: &str, media_type: &str) -> String {
+    let base = Path::new(raw_filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+
+    let raw_ext = Path::new(base)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let safe_ext: String = raw_ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+
+    let fallback_ext = match media_type.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/heic" => "heic",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        "application/json" => "json",
+        "application/zip" => "zip",
+        _ => "bin",
+    };
+    let ext = if safe_ext.is_empty() || safe_ext == "part" {
+        fallback_ext.to_string()
+    } else {
+        safe_ext
+    };
+
+    let raw_stem = Path::new(base)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let safe_stem: String = raw_stem
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .map(|c| if c.is_whitespace() { '_' } else { c })
+        .take(40)
+        .collect::<String>()
+        .trim_matches(|c: char| c == '.' || c == '_' || c == '-')
+        .to_string();
+
+    let id = Uuid::new_v4();
+    if safe_stem.is_empty() {
+        format!("{id}.{ext}")
+    } else {
+        format!("{id}-{safe_stem}.{ext}")
+    }
+}
+
+struct ActiveUpload {
+    part_path: PathBuf,
+    final_path: PathBuf,
+    filename: String,
+    media_type: String,
+    expected_size: u64,
+    bytes_written: u64,
+    file: File,
+    hasher: Sha256,
+}
+
+/// Manages bounded, streaming binary E2EE attachment uploads for a single
+/// `file_attach` session, writing directly into `~/.adeck/attachments/remote/YYYY-MM/`
+/// with `0600` permissions and automatic `.part` cleanup on abort or drop.
+pub struct RemoteAttachmentUploadManager {
+    root_dir: PathBuf,
+    active: HashMap<String, ActiveUpload>,
+}
+
+impl RemoteAttachmentUploadManager {
+    pub fn new(root_dir: PathBuf) -> Self {
+        Self {
+            root_dir,
+            active: HashMap::new(),
+        }
+    }
+
+    pub fn begin_upload(&mut self, params: &Value) -> Value {
+        let req_id = params.get("req_id").and_then(Value::as_i64).unwrap_or(0);
+        let upload_id = params
+            .get("upload_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .unwrap_or("")
+            .to_string();
+        if upload_id.is_empty() {
+            return upload_error(req_id, None, "invalid_attachment");
+        }
+        if self.active.contains_key(&upload_id) {
+            return upload_error(req_id, Some(&upload_id), "duplicate_upload");
+        }
+        if self.active.len() >= MAX_CONCURRENT_UPLOADS_PER_SESSION {
+            return upload_error(req_id, Some(&upload_id), "too_many_uploads");
+        }
+        let Some(size) = params.get("size").and_then(Value::as_u64) else {
+            return upload_error(req_id, Some(&upload_id), "invalid_attachment");
+        };
+        if size == 0 {
+            return upload_error(req_id, Some(&upload_id), "empty_file");
+        }
+        if size > MAX_UPLOAD_FILE_BYTES {
+            return upload_error(req_id, Some(&upload_id), "file_too_large");
+        }
+
+        let filename = params
+            .get("filename")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= MAX_NAME_BYTES)
+            .unwrap_or("attachment")
+            .to_string();
+        let media_type = params
+            .get("media_type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .unwrap_or("application/octet-stream")
+            .to_string();
+
+        let month_bucket = chrono::Utc::now().format("%Y-%m").to_string();
+        let bucket_dir = self.root_dir.join(month_bucket);
+        if fs::create_dir_all(&self.root_dir).is_err() {
+            return upload_error(req_id, Some(&upload_id), "write_failed");
+        }
+        set_private_permissions(&self.root_dir, 0o700);
+        if fs::create_dir_all(&bucket_dir).is_err() {
+            return upload_error(req_id, Some(&upload_id), "write_failed");
+        }
+        set_private_permissions(&bucket_dir, 0o700);
+
+        let final_name = sanitize_attachment_filename(&filename, &media_type);
+        let final_path = bucket_dir.join(&final_name);
+        let part_path = bucket_dir.join(format!("{}.part", Uuid::new_v4()));
+
+        let Ok(file) = File::create(&part_path) else {
+            return upload_error(req_id, Some(&upload_id), "write_failed");
+        };
+        set_private_permissions(&part_path, 0o600);
+
+        self.active.insert(
+            upload_id.clone(),
+            ActiveUpload {
+                part_path,
+                final_path,
+                filename,
+                media_type,
+                expected_size: size,
+                bytes_written: 0,
+                file,
+                hasher: Sha256::new(),
+            },
+        );
+
+        json!({
+            "type": "upload_ack",
+            "req_id": req_id,
+            "upload_id": upload_id,
+            "accepted_offset": 0,
+            "max_chunk_bytes": MAX_CHUNK_BYTES,
+            "max_file_bytes": MAX_UPLOAD_FILE_BYTES,
+        })
+    }
+
+    pub fn write_chunk_frame(&mut self, frame: &[u8]) -> Value {
+        if frame.len() < 4 {
+            return upload_error(0, None, "invalid_chunk_frame");
+        }
+        let meta_len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+        if meta_len == 0 || 4 + meta_len > frame.len() {
+            return upload_error(0, None, "invalid_chunk_frame");
+        }
+        let Ok(meta) = serde_json::from_slice::<Value>(&frame[4..4 + meta_len]) else {
+            return upload_error(0, None, "invalid_chunk_frame");
+        };
+        let req_id = meta.get("req_id").and_then(Value::as_i64).unwrap_or(0);
+        let kind = meta.get("type").and_then(Value::as_str).unwrap_or("");
+        let upload_id = meta
+            .get("upload_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if kind != "upload_chunk" || upload_id.is_empty() {
+            return upload_error(req_id, None, "invalid_chunk_frame");
+        }
+        let Some(offset) = meta.get("offset").and_then(Value::as_u64) else {
+            return upload_error(req_id, Some(&upload_id), "invalid_offset");
+        };
+        let payload = &frame[4 + meta_len..];
+        if payload.is_empty() || payload.len() > MAX_UPLOAD_CHUNK_BYTES {
+            return upload_error(req_id, Some(&upload_id), "invalid_chunk_size");
+        }
+
+        let Some(entry) = self.active.get_mut(&upload_id) else {
+            return upload_error(req_id, Some(&upload_id), "upload_not_found");
+        };
+        if offset != entry.bytes_written {
+            return upload_error(req_id, Some(&upload_id), "offset_mismatch");
+        }
+        let next_total = entry.bytes_written.saturating_add(payload.len() as u64);
+        if next_total > entry.expected_size {
+            self.abort_by_id(&upload_id);
+            return upload_error(req_id, Some(&upload_id), "file_too_large");
+        }
+
+        if entry.file.write_all(payload).is_err() {
+            self.abort_by_id(&upload_id);
+            return upload_error(req_id, Some(&upload_id), "write_failed");
+        }
+        entry.hasher.update(payload);
+        entry.bytes_written = next_total;
+
+        json!({
+            "type": "upload_ack",
+            "req_id": req_id,
+            "upload_id": upload_id,
+            "accepted_offset": next_total,
+        })
+    }
+
+    pub fn finish_upload(&mut self, params: &Value, max_total_bytes: u64) -> Value {
+        let req_id = params.get("req_id").and_then(Value::as_i64).unwrap_or(0);
+        let upload_id = params
+            .get("upload_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if upload_id.is_empty() {
+            return upload_error(req_id, None, "upload_not_found");
+        }
+        let Some(mut entry) = self.active.remove(&upload_id) else {
+            return upload_error(req_id, Some(&upload_id), "upload_not_found");
+        };
+
+        if entry.bytes_written != entry.expected_size {
+            let _ = fs::remove_file(&entry.part_path);
+            return upload_error(req_id, Some(&upload_id), "incomplete_upload");
+        }
+
+        if let Some(expected_sha) = params
+            .get("sha256")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let actual_sha = hex::encode(entry.hasher.finalize());
+            if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+                let _ = fs::remove_file(&entry.part_path);
+                return upload_error(req_id, Some(&upload_id), "checksum_mismatch");
+            }
+        }
+
+        if entry.file.flush().is_err() {
+            let _ = fs::remove_file(&entry.part_path);
+            return upload_error(req_id, Some(&upload_id), "write_failed");
+        }
+        drop(entry.file);
+
+        if fs::rename(&entry.part_path, &entry.final_path).is_err() {
+            let _ = fs::remove_file(&entry.part_path);
+            return upload_error(req_id, Some(&upload_id), "write_failed");
+        }
+        set_private_permissions(&entry.final_path, 0o600);
+
+        let mut preserve = HashSet::new();
+        preserve.insert(entry.final_path.clone());
+        for active in self.active.values() {
+            preserve.insert(active.part_path.clone());
+        }
+        prune_attachments_dir(&self.root_dir, &preserve, max_total_bytes);
+
+        json!({
+            "type": "upload_complete",
+            "req_id": req_id,
+            "upload_id": upload_id,
+            "path": entry.final_path.to_string_lossy(),
+            "size": entry.expected_size,
+            "filename": entry.filename,
+            "media_type": entry.media_type,
+        })
+    }
+
+    pub fn abort_upload(&mut self, params: &Value) {
+        if let Some(upload_id) = params.get("upload_id").and_then(Value::as_str) {
+            self.abort_by_id(upload_id);
+        }
+    }
+
+    fn abort_by_id(&mut self, upload_id: &str) {
+        if let Some(entry) = self.active.remove(upload_id) {
+            drop(entry.file);
+            let _ = fs::remove_file(&entry.part_path);
+        }
+    }
+}
+
+impl Drop for RemoteAttachmentUploadManager {
+    fn drop(&mut self) {
+        for (_, entry) in self.active.drain() {
+            drop(entry.file);
+            let _ = fs::remove_file(&entry.part_path);
+        }
+    }
+}
+
+fn upload_error(req_id: i64, upload_id: Option<&str>, code: &str) -> Value {
+    let mut obj = json!({
+        "type": "upload_error",
+        "req_id": req_id,
+        "code": code,
+    });
+    if let Some(uid) = upload_id {
+        obj["upload_id"] = json!(uid);
+    }
+    obj
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,6 +1292,109 @@ mod tests {
         assert_eq!(meta["raw_length"], 6);
         assert_eq!(meta["eof"], false);
         assert_eq!(&frame[4 + meta_len..], b"abcdef");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn upload_manager_round_trip_sha256_limits_and_cleanup() {
+        let root = make_temp_dir();
+        let data_dir = root.join(".adeck").join("daemon");
+        let attachments_root = remote_attachments_root_dir(&data_dir);
+        let mut mgr = RemoteAttachmentUploadManager::new(attachments_root.clone());
+
+        // Reject oversized upload up front.
+        let too_big = mgr.begin_upload(&json!({
+            "req_id": 1,
+            "upload_id": "big-1",
+            "filename": "movie.mp4",
+            "media_type": "video/mp4",
+            "size": MAX_UPLOAD_FILE_BYTES + 1,
+        }));
+        assert_eq!(too_big["type"], "upload_error");
+        assert_eq!(too_big["code"], "file_too_large");
+
+        // Stream a 2-chunk video upload with path-traversal filename sanitized.
+        let payload = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        let begin = mgr.begin_upload(&json!({
+            "req_id": 2,
+            "upload_id": "u-1",
+            "filename": "../../demo clip.mp4",
+            "media_type": "video/mp4",
+            "size": payload.len(),
+        }));
+        assert_eq!(begin["type"], "upload_ack");
+        assert_eq!(begin["accepted_offset"], 0);
+
+        let encode_chunk = |req_id: i64, uid: &str, offset: u64, bytes: &[u8]| -> Vec<u8> {
+            let meta = serde_json::to_vec(&json!({
+                "type": "upload_chunk",
+                "req_id": req_id,
+                "upload_id": uid,
+                "offset": offset,
+            }))
+            .unwrap();
+            let mut frame = Vec::with_capacity(4 + meta.len() + bytes.len());
+            frame.extend_from_slice(&(meta.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&meta);
+            frame.extend_from_slice(bytes);
+            frame
+        };
+
+        let ack1 = mgr.write_chunk_frame(&encode_chunk(3, "u-1", 0, &payload[..10]));
+        assert_eq!(ack1["type"], "upload_ack");
+        assert_eq!(ack1["accepted_offset"], 10);
+
+        // Out-of-order offset is rejected without corrupting progress.
+        let bad_off = mgr.write_chunk_frame(&encode_chunk(4, "u-1", 0, &payload[..5]));
+        assert_eq!(bad_off["type"], "upload_error");
+        assert_eq!(bad_off["code"], "offset_mismatch");
+
+        let ack2 = mgr.write_chunk_frame(&encode_chunk(5, "u-1", 10, &payload[10..]));
+        assert_eq!(ack2["type"], "upload_ack");
+        assert_eq!(ack2["accepted_offset"], payload.len() as u64);
+
+        let digest = hex::encode(Sha256::digest(payload));
+        let complete = mgr.finish_upload(
+            &json!({
+                "req_id": 6,
+                "upload_id": "u-1",
+                "sha256": digest,
+            }),
+            1024 * 1024,
+        );
+        assert_eq!(complete["type"], "upload_complete");
+        let saved_path = complete["path"].as_str().unwrap();
+        assert!(saved_path.ends_with("-demo_clip.mp4"));
+        assert_eq!(fs::read(saved_path).unwrap(), payload);
+
+        // Strict path validator accepts the saved file and rejects paths outside root.
+        let validated = validate_uploaded_attachment_path(&data_dir, saved_path).unwrap();
+        assert_eq!(validated, fs::canonicalize(saved_path).unwrap());
+        assert_eq!(
+            validate_uploaded_attachment_path(&data_dir, "/etc/hosts"),
+            Err("invalid_attachment")
+        );
+        assert_eq!(
+            format_attachment_line(saved_path, Some("video/mp4")),
+            format!("Attached video: {saved_path}")
+        );
+        assert_eq!(
+            format_attachment_line("/tmp/report.pdf", Some("application/pdf")),
+            "Attached file: /tmp/report.pdf"
+        );
+
+        // Aborted upload removes its temporary .part file.
+        let b2 = mgr.begin_upload(&json!({
+            "req_id": 7,
+            "upload_id": "u-abort",
+            "filename": "notes.pdf",
+            "media_type": "application/pdf",
+            "size": 128,
+        }));
+        assert_eq!(b2["type"], "upload_ack");
+        mgr.abort_upload(&json!({ "upload_id": "u-abort" }));
+        assert!(mgr.active.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

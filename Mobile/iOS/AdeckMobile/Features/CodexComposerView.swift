@@ -19,8 +19,9 @@ struct CodexComposerView<LeadingChips: View>: View {
     let supportsAttachments: Bool
     let isLoadingAttachment: Bool
     var isEditable: Bool = true
-    let selectedSkill: RemoteAgentSkill?
+    var selectedSkill: RemoteAgentSkill?
     var attachments: [CodexMobileComposerAttachment] = []
+    var transferSummary: CodexComposerTransferSummary? = nil
     var completionHeader: String = ""
     var completionItems: [CodexMobileCompletionItem] = []
     var supportsBotMentions: Bool = false
@@ -34,6 +35,7 @@ struct CodexComposerView<LeadingChips: View>: View {
     var onOpenSlashCommands: (() -> Void)? = nil
     var onOpenQuickCommands: (() -> Void)? = nil
     var onOpenPhotoPicker: (() -> Void)? = nil
+    var onOpenFilePicker: (() -> Void)? = nil
     var onOpenCamera: (() -> Void)? = nil
     var onPasteImage: ((UIImage) -> Void)? = nil
     var onInsertTrigger: ((String) -> Void)? = nil
@@ -42,6 +44,9 @@ struct CodexComposerView<LeadingChips: View>: View {
     var onDismissCompletion: (() -> Void)? = nil
     var onPreviewAttachment: ((CodexMobileComposerAttachment) -> Void)? = nil
     var onAnnotateAttachment: ((CodexMobileComposerAttachment) -> Void)? = nil
+    var onRetryAttachment: ((UUID) -> Void)? = nil
+    var onRetryFailedAttachments: (() -> Void)? = nil
+    var onCancelUploads: (() -> Void)? = nil
     var onRemoveAttachment: ((UUID) -> Void)? = nil
     var onHistoryUp: (() -> Bool)? = nil
     var onHistoryDown: (() -> Bool)? = nil
@@ -65,6 +70,7 @@ struct CodexComposerView<LeadingChips: View>: View {
 
     private var hasPlusMenuItems: Bool {
         onOpenPhotoPicker != nil
+            || onOpenFilePicker != nil
             || onOpenCamera != nil
             || onOpenSkills != nil
             || onOpenSlashCommands != nil
@@ -72,8 +78,16 @@ struct CodexComposerView<LeadingChips: View>: View {
             || onInsertTrigger != nil
     }
 
-    private var canAddMoreImages: Bool {
-        supportsAttachments && attachments.count < 6 && !isEffectivelyOffline && !isSending && !isLoadingAttachment
+    private var hasInFlightUploads: Bool {
+        isLoadingAttachment || attachments.contains(where: { $0.transferState.isInFlight })
+    }
+
+    private var hasFailedUploads: Bool {
+        attachments.contains(where: { $0.transferState.isFailed })
+    }
+
+    private var canAddMoreAttachments: Bool {
+        supportsAttachments && attachments.count < CodexComposerAttachmentLimits.maxCount && !isEffectivelyOffline && !isSending
     }
 
     var body: some View {
@@ -105,6 +119,10 @@ struct CodexComposerView<LeadingChips: View>: View {
                     .clipShape(Capsule())
                 }
 
+                if let transferSummary, transferSummary.isVisible {
+                    attachmentTransferStatusBar(transferSummary)
+                }
+
                 if !attachments.isEmpty {
                     attachmentStrip
                 }
@@ -121,9 +139,9 @@ struct CodexComposerView<LeadingChips: View>: View {
                     onSubmit: { forceImmediate in
                         if !completionItems.isEmpty, let first = completionItems.first, let onSelectCompletion {
                             onSelectCompletion(first)
-                        } else if forceImmediate, isAgentRunning, let onSteerNow, canSend, !isSending, !isLoadingAttachment {
+                        } else if forceImmediate, isAgentRunning, let onSteerNow, canSend, !isSending, !hasInFlightUploads, !hasFailedUploads {
                             onSteerNow()
-                        } else if canSend, !isSending, !isLoadingAttachment {
+                        } else if canSend, !isSending, !hasInFlightUploads, !hasFailedUploads {
                             onSend()
                         }
                     },
@@ -142,7 +160,7 @@ struct CodexComposerView<LeadingChips: View>: View {
                         onHistoryDown?() ?? false
                     },
                     onPasteImage: { image in
-                        if canAddMoreImages {
+                        if canAddMoreAttachments {
                             onPasteImage?(image)
                         }
                     }
@@ -345,77 +363,95 @@ struct CodexComposerView<LeadingChips: View>: View {
         }
     }
 
-    // MARK: - Multi-Image Attachment Strip
+    // MARK: - Multi-Media Attachment Transfer Status & Strip
+
+    private func attachmentTransferStatusBar(_ summary: CodexComposerTransferSummary) -> some View {
+        HStack(spacing: 7) {
+            if summary.activeCount > 0 {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(Theme.accent)
+                Group {
+                    if summary.totalBytes > 0 {
+                        Text(
+                            String(
+                                format: String(localized: "Uploading %lld%% · %@ / %@"),
+                                Int64(summary.percentInt),
+                                CodexComposerAttachmentLimits.formatByteCount(summary.bytesSent),
+                                CodexComposerAttachmentLimits.formatByteCount(summary.totalBytes)
+                            )
+                        )
+                        .monospacedDigit()
+                    } else {
+                        Text(String(localized: "Preparing attachment…"))
+                    }
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+
+                if !summary.transport.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text(summary.transport == "p2p" ? "E2EE · P2P" : "E2EE · Relay")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    }
+                    .foregroundStyle(Theme.accentForeground)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Theme.accent.opacity(0.14), in: Capsule())
+                }
+
+                Spacer(minLength: 4)
+
+                if let onCancelUploads {
+                    Button(action: onCancelUploads) {
+                        Text(String(localized: "Cancel"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if summary.failedCount > 0 {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.danger)
+                Text(
+                    summary.failedCount == 1
+                        ? String(localized: "1 attachment failed to upload")
+                        : String(format: String(localized: "%lld attachments failed to upload"), Int64(summary.failedCount))
+                )
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.danger)
+                .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let onRetryFailedAttachments {
+                    Button(action: onRetryFailedAttachments) {
+                        Text(String(localized: "Retry"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.accentForeground)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Theme.surfaceRaised.opacity(0.75), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
 
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { item in
                     ZStack(alignment: .topTrailing) {
-                        ZStack(alignment: .bottomLeading) {
-                            Button {
-                                if let onPreviewAttachment {
-                                    onPreviewAttachment(item)
-                                } else {
-                                    onAnnotateAttachment?(item)
-                                }
-                            } label: {
-                                Image(uiImage: item.previewImage)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 58, height: 58)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .stroke(
-                                                item.isAnnotated ? Theme.attention : Theme.border,
-                                                lineWidth: item.isAnnotated ? 1.5 : 1
-                                            )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text(onPreviewAttachment != nil ? "Preview image" : "Annotate Pins"))
-                            .contextMenu {
-                                if let onPreviewAttachment {
-                                    Button {
-                                        onPreviewAttachment(item)
-                                    } label: {
-                                        Label("Preview image", systemImage: "eye")
-                                    }
-                                }
-                                if let onAnnotateAttachment {
-                                    Button {
-                                        onAnnotateAttachment(item)
-                                    } label: {
-                                        Label("Annotate Pins", systemImage: "mappin.and.ellipse")
-                                    }
-                                }
-                                if let onRemoveAttachment {
-                                    Button(role: .destructive) {
-                                        onRemoveAttachment(item.id)
-                                    } label: {
-                                        Label("Remove attached image", systemImage: "trash")
-                                    }
-                                }
-                            }
-
-                            if let onAnnotateAttachment {
-                                Button {
-                                    onAnnotateAttachment(item)
-                                } label: {
-                                    Image(systemName: "mappin.and.ellipse")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(4)
-                                        .background(
-                                            (item.isAnnotated ? Theme.attention : Color.black.opacity(0.62)),
-                                            in: Circle()
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .padding(4)
-                                .accessibilityLabel(Text("Annotate Pins"))
-                            }
+                        if item.isFile || (item.previewImage == nil && !item.isImage) {
+                            fileAttachmentCard(item)
+                        } else {
+                            mediaAttachmentTile(item)
                         }
 
                         if let onRemoveAttachment {
@@ -429,36 +465,332 @@ struct CodexComposerView<LeadingChips: View>: View {
                             }
                             .buttonStyle(.plain)
                             .offset(x: 4, y: -4)
-                            .accessibilityLabel(Text("Remove attached image"))
+                            .accessibilityLabel(Text("Remove attachment"))
                         }
                     }
                     .padding(.top, 4)
                     .padding(.trailing, 4)
                 }
 
-                if canAddMoreImages, let onOpenPhotoPicker {
-                    Button(action: onOpenPhotoPicker) {
-                        VStack(spacing: 3) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 14, weight: .semibold))
-                            Text("\(attachments.count)/6")
-                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        }
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 52, height: 58)
-                        .background(Theme.surfaceRaised.opacity(0.8))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
-                    .accessibilityLabel(Text("Attach Photo"))
+                if canAddMoreAttachments, (onOpenPhotoPicker != nil || onOpenFilePicker != nil) {
+                    addMoreAttachmentTile
+                        .padding(.top, 4)
                 }
             }
             .padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func mediaAttachmentTile(_ item: CodexMobileComposerAttachment) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            Button {
+                if item.transferState.isFailed {
+                    onRetryAttachment?(item.id)
+                } else if item.transferState.isReady {
+                    if let onPreviewAttachment {
+                        onPreviewAttachment(item)
+                    } else if item.isImage {
+                        onAnnotateAttachment?(item)
+                    }
+                }
+            } label: {
+                ZStack {
+                    if let preview = item.previewImage {
+                        Image(uiImage: preview)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Rectangle()
+                            .fill(Theme.surfaceRaised)
+                            .overlay {
+                                Image(systemName: item.isVideo ? "film.fill" : "photo.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                    }
+
+                    // Live transfer overlay for uploading / failed states.
+                    switch item.transferState {
+                    case .preparing:
+                        Color.black.opacity(0.45)
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    case .uploading(let sent, let total, _):
+                        let fraction = total > 0 ? min(1.0, Double(sent) / Double(total)) : 0
+                        Color.black.opacity(0.52)
+                        ZStack {
+                            Circle()
+                                .stroke(Color.white.opacity(0.28), lineWidth: 2.5)
+                            Circle()
+                                .trim(from: 0, to: fraction)
+                                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            Text("\(Int((fraction * 100).rounded()))%")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: 34, height: 34)
+                    case .failed:
+                        Color.black.opacity(0.62)
+                        VStack(spacing: 2) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                            Text(String(localized: "Retry"))
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    case .ready:
+                        EmptyView()
+                    }
+                }
+                .frame(width: 58, height: 58)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(
+                            item.transferState.isFailed
+                                ? Theme.danger
+                                : (item.isAnnotated ? Theme.attention : Theme.border),
+                            lineWidth: (item.isAnnotated || item.transferState.isFailed) ? 1.5 : 1
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(item.isVideo ? "Attached video" : "Preview image"))
+            .contextMenu {
+                if item.transferState.isFailed, let onRetryAttachment {
+                    Button {
+                        onRetryAttachment(item.id)
+                    } label: {
+                        Label("Retry upload", systemImage: "arrow.clockwise")
+                    }
+                }
+                if item.isImage && item.transferState.isReady {
+                    if let onPreviewAttachment {
+                        Button {
+                            onPreviewAttachment(item)
+                        } label: {
+                            Label("Preview image", systemImage: "eye")
+                        }
+                    }
+                    if let onAnnotateAttachment, !item.attachment.isUploadedPath {
+                        Button {
+                            onAnnotateAttachment(item)
+                        } label: {
+                            Label("Annotate Pins", systemImage: "mappin.and.ellipse")
+                        }
+                    }
+                }
+                if let onRemoveAttachment {
+                    Button(role: .destructive) {
+                        onRemoveAttachment(item.id)
+                    } label: {
+                        Label("Remove attachment", systemImage: "trash")
+                    }
+                }
+            }
+
+            if item.isVideo && item.transferState.isReady {
+                HStack(spacing: 2) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 7.5, weight: .bold))
+                    if let dur = item.videoDurationSeconds {
+                        Text(CodexComposerAttachmentLimits.formatDuration(dur))
+                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 2)
+                .background(Color.black.opacity(0.68), in: Capsule())
+                .padding(3.5)
+            } else if item.isImage && !item.attachment.isUploadedPath, let onAnnotateAttachment {
+                Button {
+                    onAnnotateAttachment(item)
+                } label: {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(4)
+                        .background(
+                            (item.isAnnotated ? Theme.attention : Color.black.opacity(0.62)),
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .padding(4)
+                .accessibilityLabel(Text("Annotate Pins"))
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if item.attachment.isUploadedPath && item.transferState.isReady {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, Theme.success)
+                    .padding(3)
+            }
+        }
+    }
+
+    private func fileAttachmentCard(_ item: CodexMobileComposerAttachment) -> some View {
+        let kind = item.fileKind
+        return Button {
+            if item.transferState.isFailed {
+                onRetryAttachment?(item.id)
+            } else if item.transferState.isReady {
+                onPreviewAttachment?(item)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(
+                                (item.transferState.isFailed ? Theme.danger : kind.accentColor)
+                                    .opacity(0.15)
+                            )
+                        Image(systemName: item.transferState.isFailed ? "arrow.clockwise" : kind.symbolName)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(item.transferState.isFailed ? Theme.danger : kind.accentColor)
+                    }
+                    .frame(width: 32, height: 32)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.filename)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        fileTransferSubtitle(item)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 9)
+                .frame(maxHeight: .infinity)
+
+                if case .uploading(let sent, let total, _) = item.transferState {
+                    let fraction = total > 0 ? min(1.0, Double(sent) / Double(total)) : 0
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Theme.border.opacity(0.5))
+                            Rectangle()
+                                .fill(Theme.accent)
+                                .frame(width: geo.size.width * fraction)
+                        }
+                    }
+                    .frame(height: 2.5)
+                }
+            }
+            .frame(width: 164, height: 58)
+            .background(Theme.surfaceRaised.opacity(0.92))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(
+                        item.transferState.isFailed ? Theme.danger : Theme.border,
+                        lineWidth: item.transferState.isFailed ? 1.5 : 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if item.transferState.isFailed, let onRetryAttachment {
+                Button {
+                    onRetryAttachment(item.id)
+                } label: {
+                    Label("Retry upload", systemImage: "arrow.clockwise")
+                }
+            }
+            if let onRemoveAttachment {
+                Button(role: .destructive) {
+                    onRemoveAttachment(item.id)
+                } label: {
+                    Label("Remove attachment", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fileTransferSubtitle(_ item: CodexMobileComposerAttachment) -> some View {
+        switch item.transferState {
+        case .preparing:
+            Text(String(localized: "Preparing…"))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+        case .uploading(let sent, let total, _):
+            let pct = total > 0 ? Int((Double(sent) / Double(total) * 100.0).rounded()) : 0
+            Text("\(pct)% · \(CodexComposerAttachmentLimits.formatByteCount(sent))/\(CodexComposerAttachmentLimits.formatByteCount(total))")
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(Theme.accentForeground)
+                .lineLimit(1)
+        case .ready:
+            HStack(spacing: 4) {
+                Text(CodexComposerAttachmentLimits.formatByteCount(item.fileSizeBytes))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.textSecondary)
+                if item.attachment.isUploadedPath {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.success)
+                }
+            }
+            .lineLimit(1)
+        case .failed(let message):
+            Text(message)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.danger)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var addMoreAttachmentTile: some View {
+        let tileLabel = VStack(spacing: 3) {
+            Image(systemName: "plus")
+                .font(.system(size: 14, weight: .semibold))
+            Text("\(attachments.count)/\(CodexComposerAttachmentLimits.maxCount)")
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+        }
+        .foregroundStyle(Theme.textSecondary)
+        .frame(width: 52, height: 58)
+        .background(Theme.surfaceRaised.opacity(0.8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        if let onOpenPhotoPicker, let onOpenFilePicker {
+            Menu {
+                Button(action: onOpenPhotoPicker) {
+                    Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
+                }
+                Button(action: onOpenFilePicker) {
+                    Label("Choose Files", systemImage: "doc.badge.plus")
+                }
+            } label: {
+                tileLabel
+            }
+            .accessibilityLabel(Text("Add attachment"))
+        } else if let onOpenPhotoPicker {
+            Button(action: onOpenPhotoPicker) {
+                tileLabel
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Attach Photo"))
+        } else if let onOpenFilePicker {
+            Button(action: onOpenFilePicker) {
+                tileLabel
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Choose Files"))
         }
     }
 
@@ -468,9 +800,15 @@ struct CodexComposerView<LeadingChips: View>: View {
         Menu {
             if supportsAttachments, let onOpenPhotoPicker {
                 Button(action: onOpenPhotoPicker) {
-                    Label("Attach Photos", systemImage: "photo.on.rectangle.angled")
+                    Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
                 }
-                .disabled(!canAddMoreImages)
+                .disabled(!canAddMoreAttachments)
+            }
+            if supportsAttachments, let onOpenFilePicker {
+                Button(action: onOpenFilePicker) {
+                    Label("Choose Files", systemImage: "doc.badge.plus")
+                }
+                .disabled(!canAddMoreAttachments)
             }
             if supportsAttachments,
                UIImagePickerController.isSourceTypeAvailable(.camera),
@@ -478,7 +816,7 @@ struct CodexComposerView<LeadingChips: View>: View {
                 Button(action: onOpenCamera) {
                     Label("Take Photo", systemImage: "camera")
                 }
-                .disabled(!canAddMoreImages)
+                .disabled(!canAddMoreAttachments)
             }
             if supportsAttachments,
                UIPasteboard.general.hasImages,
@@ -490,7 +828,7 @@ struct CodexComposerView<LeadingChips: View>: View {
                 } label: {
                     Label("Paste Image", systemImage: "doc.on.clipboard")
                 }
-                .disabled(!canAddMoreImages)
+                .disabled(!canAddMoreAttachments)
             }
 
             if onInsertTrigger != nil || onOpenSlashCommands != nil || onOpenSkills != nil {
@@ -563,7 +901,7 @@ struct CodexComposerView<LeadingChips: View>: View {
 
     @ViewBuilder
     private var actionButtonCluster: some View {
-        let sendReady = canSend && !isSending && !isLoadingAttachment
+        let sendReady = canSend && !isSending && !hasInFlightUploads && !hasFailedUploads
 
         HStack(spacing: 6) {
             // Keep Stop ALWAYS accessible while the Agent is actively running.
@@ -603,7 +941,7 @@ struct CodexComposerView<LeadingChips: View>: View {
                 .accessibilityLabel(Text("Steer now"))
             }
 
-            if !isAgentRunning || sendReady || isEffectivelyOffline {
+            if !isAgentRunning || sendReady || isEffectivelyOffline || hasInFlightUploads {
                 Button {
                     guard sendReady else { return }
                     onSend()
@@ -613,6 +951,20 @@ struct CodexComposerView<LeadingChips: View>: View {
                             ProgressView()
                                 .controlSize(.mini)
                                 .tint(Theme.primaryActionForeground)
+                        } else if hasInFlightUploads {
+                            let progress = transferSummary?.fractionCompleted ?? 0
+                            ZStack {
+                                Circle()
+                                    .stroke(Theme.border, lineWidth: 2)
+                                Circle()
+                                    .trim(from: 0, to: max(0.08, progress))
+                                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                            .frame(width: 24, height: 24)
                         } else {
                             Image(
                                 systemName: (isEffectivelyOffline || isAgentRunning)
@@ -638,10 +990,12 @@ struct CodexComposerView<LeadingChips: View>: View {
                 .buttonStyle(.plain)
                 .disabled(!sendReady)
                 .accessibilityLabel(
-                    sendAccessibilityLabel.map { Text($0) }
-                        ?? (isEffectivelyOffline
-                            ? Text("Queue message")
-                            : (isAgentRunning ? Text("Queue follow-up") : Text("Send")))
+                    hasInFlightUploads
+                        ? Text("Uploading attachments")
+                        : (sendAccessibilityLabel.map { Text($0) }
+                            ?? (isEffectivelyOffline
+                                ? Text("Queue message")
+                                : (isAgentRunning ? Text("Queue follow-up") : Text("Send"))))
                 )
             }
         }

@@ -81,6 +81,40 @@
         }
       }
     },
+    "%lld attachments": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld attachments"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个附件"
+          }
+        }
+      }
+    },
+    "%lld attachments failed to upload": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld attachments failed to upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个附件上传失败"
+          }
+        }
+      }
+    },
     "%lld commands": {
       "extractionState": "stale",
       "localizations": {
@@ -331,6 +365,40 @@
     },
     "/": {},
     "/%@": {},
+    "1 attachment": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 attachment"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个附件"
+          }
+        }
+      }
+    },
+    "1 attachment failed to upload": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 attachment failed to upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个附件上传失败"
+          }
+        }
+      }
+    },
     "1 command": {
       "extractionState": "stale",
       "localizations": {
@@ -743,6 +811,23 @@
         }
       }
     },
+    "Add attachment": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add attachment"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加附件"
+          }
+        }
+      }
+    },
     "Add attachment or command": {
       "localizations": {
         "en": {
@@ -837,6 +922,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加可复用的终端命令或 Agent 提示词，并与远端服务同步。"
+          }
+        }
+      }
+    },
+    "Adding “%@” (%@ total) exceeds the %@ per-message limit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adding “%@” (%@ total) exceeds the %@ per-message limit."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加“%@”后总大小为 %@，超过了单条消息 %@ 的上限。"
           }
         }
       }
@@ -1726,6 +1828,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加图片"
+          }
+        }
+      }
+    },
+    "Attached video": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attached video"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附加视频"
+          }
+        }
+      }
+    },
+    "Attachments cannot be queued offline. Remove them or wait to reconnect.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachments cannot be queued offline. Remove them or wait to reconnect."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线状态下无法将附件加入队列，请先移除附件或等待重新连接。"
           }
         }
       }
@@ -2716,6 +2852,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择目录"
+          }
+        }
+      }
+    },
+    "Choose Files": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择文件"
           }
         }
       }
@@ -5802,6 +5955,23 @@
         }
       }
     },
+    "Exceeds 50 MB limit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exceeds 50 MB limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 50 MB 上限"
+          }
+        }
+      }
+    },
     "Execution permissions": {
       "extractionState": "stale",
       "localizations": {
@@ -5930,6 +6100,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "文件浏览选项"
+          }
+        }
+      }
+    },
+    "File is empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File is empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件为空"
           }
         }
       }
@@ -6478,6 +6665,23 @@
         }
       }
     },
+    "Host key mismatch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host key mismatch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机密钥不匹配"
+          }
+        }
+      }
+    },
     "Host label": {
       "localizations": {
         "en": {
@@ -6490,6 +6694,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "远端服务名称"
+          }
+        }
+      }
+    },
+    "Host offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host offline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机已离线"
           }
         }
       }
@@ -6873,6 +7094,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "指令已发送。"
+          }
+        }
+      }
+    },
+    "Integrity check failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integrity check failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整性校验失败"
           }
         }
       }
@@ -9710,6 +9948,23 @@
         }
       }
     },
+    "Photos & Videos": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photos & Videos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "照片与视频"
+          }
+        }
+      }
+    },
     "Pin": {
       "extractionState": "stale",
       "localizations": {
@@ -9874,6 +10129,40 @@
         }
       }
     },
+    "Please inspect the attached file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please inspect the attached file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请查看附加的文件。"
+          }
+        }
+      }
+    },
+    "Please inspect the attached files.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please inspect the attached files."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请查看附加的文件。"
+          }
+        }
+      }
+    },
     "Please inspect the attached image.": {
       "extractionState": "stale",
       "localizations": {
@@ -9887,6 +10176,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "请查看所附图片。"
+          }
+        }
+      }
+    },
+    "Please inspect the attached video.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please inspect the attached video."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请查看附加的视频。"
           }
         }
       }
@@ -9919,6 +10225,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "偏好设置"
+          }
+        }
+      }
+    },
+    "Preparing attachment…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing attachment…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备附件…"
+          }
+        }
+      }
+    },
+    "Preparing…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备中…"
           }
         }
       }
@@ -10906,6 +11246,23 @@
         }
       }
     },
+    "Remove attachment": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove attachment"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除附件"
+          }
+        }
+      }
+    },
     "Remove queued message": {
       "localizations": {
         "en": {
@@ -11390,6 +11747,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "重试"
+          }
+        }
+      }
+    },
+    "Retry upload": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试上传"
           }
         }
       }
@@ -13336,6 +13710,23 @@
         }
       }
     },
+    "Some selected files could not be attached.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some selected files could not be attached."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分所选文件无法附加。"
+          }
+        }
+      }
+    },
     "Some selected images could not be attached.": {
       "localizations": {
         "en": {
@@ -13348,6 +13739,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "部分图片无法添加。"
+          }
+        }
+      }
+    },
+    "Some selected media could not be attached.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some selected media could not be attached."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分所选媒体无法附加。"
           }
         }
       }
@@ -15796,6 +16204,23 @@
         }
       }
     },
+    "Too many simultaneous uploads": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many simultaneous uploads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时上传的文件过多"
+          }
+        }
+      }
+    },
     "Tool": {
       "extractionState": "stale",
       "localizations": {
@@ -16077,6 +16502,23 @@
         }
       }
     },
+    "Unable to read the selected file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read the selected file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取所选文件。"
+          }
+        }
+      }
+    },
     "Unavailable": {
       "extractionState": "stale",
       "localizations": {
@@ -16319,6 +16761,74 @@
         }
       }
     },
+    "Upload failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传失败"
+          }
+        }
+      }
+    },
+    "Upload timed out": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传超时"
+          }
+        }
+      }
+    },
+    "Uploading %lld%% · %@ / %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploading %lld%% · %@ / %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传中 %lld%% · %@ / %@"
+          }
+        }
+      }
+    },
+    "Uploading attachments": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploading attachments"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在上传附件"
+          }
+        }
+      }
+    },
     "Upstream Engines": {
       "extractionState": "manual",
       "localizations": {
@@ -16366,6 +16876,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "请输入 3–64 位英文字母、数字、点、连字符或下划线。"
+          }
+        }
+      }
+    },
+    "Use Bot Default": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Bot Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复 Bot 默认"
           }
         }
       }
@@ -16931,22 +17457,6 @@
         }
       }
     },
-    "Use Bot Default": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use Bot Default"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复 Bot 默认"
-          }
-        }
-      }
-    },
     "Workspace": {
       "extractionState": "stale",
       "localizations": {
@@ -17009,6 +17519,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "超高"
+          }
+        }
+      }
+    },
+    "You can attach up to %lld items per message.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can attach up to %lld items per message."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每条消息最多可附加 %lld 个项目。"
           }
         }
       }
@@ -17277,6 +17804,40 @@
       }
     },
     "·": {},
+    "“%@” (%@) exceeds the %@ per-file limit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” (%@) exceeds the %@ per-file limit."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”（%@）超过了单个文件 %@ 的上限。"
+          }
+        }
+      }
+    },
+    "“%@” is empty and cannot be attached.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” is empty and cannot be attached."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”为空文件，无法附加。"
+          }
+        }
+      }
+    },
     "•": {},
     "⇧Tab": {
       "extractionState": "stale",

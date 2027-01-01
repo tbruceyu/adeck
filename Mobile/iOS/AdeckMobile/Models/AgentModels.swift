@@ -950,17 +950,88 @@ struct RemoteAgentCatalog: Codable, Sendable, Equatable {
     static let empty = RemoteAgentCatalog(agents: [], workspaces: [])
 }
 
+enum RemoteAttachmentKind: String, Sendable, Equatable {
+    case image
+    case video
+    case file
+}
+
 struct RemoteAgentAttachment: Sendable, Equatable {
     let filename: String
     let mediaType: String
     let data: Data
+    let kind: RemoteAttachmentKind
+    let uploadedRemotePath: String?
+    let fileSizeBytes: UInt64
+
+    init(
+        filename: String,
+        mediaType: String,
+        data: Data,
+        kind: RemoteAttachmentKind = .image,
+        uploadedRemotePath: String? = nil,
+        fileSizeBytes: UInt64? = nil
+    ) {
+        self.filename = filename
+        self.mediaType = mediaType
+        self.data = data
+        self.kind = kind
+        self.uploadedRemotePath = uploadedRemotePath
+        self.fileSizeBytes = fileSizeBytes ?? UInt64(data.count)
+    }
+
+    static func uploaded(
+        path: String,
+        filename: String,
+        mediaType: String,
+        kind: RemoteAttachmentKind,
+        fileSizeBytes: UInt64
+    ) -> Self {
+        Self(
+            filename: filename,
+            mediaType: mediaType,
+            data: Data(),
+            kind: kind,
+            uploadedRemotePath: path,
+            fileSizeBytes: fileSizeBytes
+        )
+    }
+
+    var isUploadedPath: Bool {
+        uploadedRemotePath != nil
+    }
 
     var payload: [String: Any] {
-        [
+        if let uploadedRemotePath {
+            return [
+                "kind": "uploaded_path",
+                "path": uploadedRemotePath,
+                "filename": filename,
+                "media_type": mediaType,
+            ]
+        }
+        return [
             "filename": filename,
             "media_type": mediaType,
             "data": data.base64EncodedString(),
         ]
+    }
+}
+
+enum RemoteAttachmentPromptDefaults {
+    static func defaultText(for attachments: [RemoteAgentAttachment]) -> String? {
+        guard !attachments.isEmpty else { return nil }
+        let kinds = Set(attachments.map(\.kind))
+        if kinds == [.image] {
+            return String(localized: "Please inspect the attached image.")
+        }
+        if kinds == [.video] {
+            return String(localized: "Please inspect the attached video.")
+        }
+        if attachments.count == 1 {
+            return String(localized: "Please inspect the attached file.")
+        }
+        return String(localized: "Please inspect the attached files.")
     }
 }
 

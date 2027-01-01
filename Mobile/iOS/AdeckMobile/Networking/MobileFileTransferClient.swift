@@ -1,4 +1,30 @@
+import CryptoKit
 import Foundation
+
+struct RemoteFileUploadProgress: Equatable, Sendable {
+    let bytesSent: UInt64
+    let totalBytes: UInt64
+    let transport: String
+
+    var fractionCompleted: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(1.0, Double(bytesSent) / Double(totalBytes))
+    }
+}
+
+struct RemoteFileUploadResult: Equatable, Sendable {
+    let remotePath: String
+    let size: UInt64
+    let filename: String
+    let mediaType: String
+    let transport: String
+}
+
+enum RemoteFileUploadReply: Sendable {
+    case ack(uploadID: String, acceptedOffset: UInt64, maxChunkBytes: Int?)
+    case complete(RemoteFileUploadResult)
+    case error(code: String)
+}
 
 struct RemoteFileTransferProgress: Equatable, Sendable {
     let bytesReceived: UInt64
@@ -63,6 +89,7 @@ final class MobileFileTransferClient: ObservableObject {
 
     private var nextReqID = 1
     private var pendingReads: [Int: CheckedContinuation<RemoteFileDecodedChunk, Error>] = [:]
+    private var pendingUploads: [Int: CheckedContinuation<RemoteFileUploadReply, Error>] = [:]
     private var readTimeoutTasks: [Int: Task<Void, Never>] = [:]
 
     var preferredChunkBytes: Int {
@@ -142,6 +169,213 @@ final class MobileFileTransferClient: ObservableObject {
         for continuation in reads.values {
             continuation.resume(throwing: failure)
         }
+
+        let uploads = pendingUploads
+        pendingUploads.removeAll()
+        for continuation in uploads.values {
+            continuation.resume(throwing: failure)
+        }
+    }
+
+    /// Streams a local file (<= 50 MiB) to the remote host's private attachment
+    /// storage over the E2EE binary P2P/Splice `file_attach` channel with constant
+    /// memory usage, SHA-256 verification, and host-confirmed byte progress.
+    func uploadFile(
+        api: RemoteAPI,
+        deviceID: String,
+        mode: String,
+        fileURL: URL,
+        filename: String,
+        mediaType: String,
+        fileSize: UInt64,
+        onProgress: @escaping @MainActor (RemoteFileUploadProgress) -> Void
+    ) async throws -> RemoteFileUploadResult {
+        guard fileSize > 0 else {
+            throw RemoteAPIError(code: "empty_file", status: 400)
+        }
+        guard fileSize <= RemoteFileLimits.maxAttachmentUploadBytes else {
+            throw RemoteAPIError(code: "file_too_large", status: 413)
+        }
+        try await ensureConnected(api: api, deviceID: deviceID, mode: mode)
+
+        let uploadID = UUID().uuidString.lowercased()
+        let currentTransport = transport
+        onProgress(RemoteFileUploadProgress(
+            bytesSent: 0,
+            totalBytes: fileSize,
+            transport: currentTransport
+        ))
+
+        let beginReqID = allocateReqID()
+        let beginReply = try await sendUploadJSONAndAwaitReply(
+            reqID: beginReqID,
+            uploadID: uploadID,
+            payload: [
+                "type": "upload_begin",
+                "req_id": beginReqID,
+                "upload_id": uploadID,
+                "filename": filename,
+                "media_type": mediaType,
+                "size": NSNumber(value: fileSize),
+            ]
+        )
+        let hostMaxChunk: Int
+        switch beginReply {
+        case .ack(_, _, let maxChunk):
+            hostMaxChunk = max(16 * 1024, min(maxChunk ?? preferredChunkBytes, preferredChunkBytes))
+        case .error(let code):
+            throw RemoteAPIError(code: code, status: code == "file_too_large" ? 413 : 0)
+        case .complete(let result):
+            return result
+        }
+
+        let reader = try BackgroundDiskReader(url: fileURL)
+        defer {
+            Task { await reader.close() }
+        }
+
+        var hasher = SHA256()
+        var offset: UInt64 = 0
+        var completed = false
+        defer {
+            if !completed {
+                sendUploadAbort(uploadID: uploadID)
+            }
+        }
+
+        while offset < fileSize {
+            try Task.checkCancellation()
+            let remaining = fileSize - offset
+            let step = Int(min(UInt64(hostMaxChunk), remaining))
+            let chunkData = try await reader.read(maxBytes: step)
+            guard !chunkData.isEmpty else {
+                throw RemoteAPIError(code: "file_changed", status: 0)
+            }
+            hasher.update(data: chunkData)
+
+            let chunkReqID = allocateReqID()
+            let frame = try RemoteFileBinaryFrame.encodeUploadChunk(
+                reqID: chunkReqID,
+                uploadID: uploadID,
+                offset: offset,
+                payload: chunkData
+            )
+            let chunkReply = try await sendUploadBinaryAndAwaitReply(
+                reqID: chunkReqID,
+                uploadID: uploadID,
+                frame: frame
+            )
+            switch chunkReply {
+            case .ack(_, let acceptedOffset, _):
+                offset = acceptedOffset
+                onProgress(RemoteFileUploadProgress(
+                    bytesSent: offset,
+                    totalBytes: fileSize,
+                    transport: transport.isEmpty ? currentTransport : transport
+                ))
+            case .error(let code):
+                throw RemoteAPIError(code: code, status: code == "file_too_large" ? 413 : 0)
+            case .complete(let result):
+                completed = true
+                return result
+            }
+        }
+
+        await reader.close()
+        try Task.checkCancellation()
+
+        let digestHex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let finishReqID = allocateReqID()
+        let finishReply = try await sendUploadJSONAndAwaitReply(
+            reqID: finishReqID,
+            uploadID: uploadID,
+            payload: [
+                "type": "upload_finish",
+                "req_id": finishReqID,
+                "upload_id": uploadID,
+                "sha256": digestHex,
+            ]
+        )
+        switch finishReply {
+        case .complete(let result):
+            completed = true
+            onProgress(RemoteFileUploadProgress(
+                bytesSent: fileSize,
+                totalBytes: fileSize,
+                transport: result.transport
+            ))
+            return result
+        case .error(let code):
+            throw RemoteAPIError(code: code, status: code == "file_too_large" ? 413 : 0)
+        case .ack:
+            throw RemoteAPIError(code: "network", status: 0)
+        }
+    }
+
+    private func allocateReqID() -> Int {
+        let id = nextReqID
+        nextReqID += 1
+        return id
+    }
+
+    private func sendUploadJSONAndAwaitReply(
+        reqID: Int,
+        uploadID: String,
+        payload: [String: Any]
+    ) async throws -> RemoteFileUploadReply {
+        try await awaitUploadReply(reqID: reqID, uploadID: uploadID) {
+            self.sendRequest(payload)
+        }
+    }
+
+    private func sendUploadBinaryAndAwaitReply(
+        reqID: Int,
+        uploadID: String,
+        frame: Data
+    ) async throws -> RemoteFileUploadReply {
+        try await awaitUploadReply(reqID: reqID, uploadID: uploadID) {
+            self.sendBinaryFrame(frame)
+        }
+    }
+
+    private func awaitUploadReply(
+        reqID: Int,
+        uploadID: String,
+        send: @escaping @MainActor () -> Bool
+    ) async throws -> RemoteFileUploadReply {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                pendingUploads[reqID] = continuation
+                if !send() {
+                    pendingUploads.removeValue(forKey: reqID)
+                    continuation.resume(throwing: RemoteAPIError(code: "network", status: 0))
+                    return
+                }
+                let current = generation
+                readTimeoutTasks[reqID] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(20))
+                    guard !Task.isCancelled, let self, self.generation == current else { return }
+                    self.readTimeoutTasks.removeValue(forKey: reqID)
+                    guard self.pendingUploads[reqID] != nil else { return }
+                    self.sendUploadAbort(uploadID: uploadID)
+                    self.disconnect(error: RemoteAPIError(code: "file_timeout", status: 504))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.readTimeoutTasks.removeValue(forKey: reqID)?.cancel()
+                if let cancelled = self.pendingUploads.removeValue(forKey: reqID) {
+                    self.sendUploadAbort(uploadID: uploadID)
+                    cancelled.resume(throwing: CancellationError())
+                }
+            }
+        }
+    }
+
+    private func sendUploadAbort(uploadID: String) {
+        guard connected else { return }
+        _ = sendRequest(["type": "upload_abort", "upload_id": uploadID])
     }
 
     func readChunk(
@@ -583,6 +817,11 @@ final class MobileFileTransferClient: ObservableObject {
             for continuation in inFlight.values {
                 continuation.resume(throwing: err)
             }
+            let inFlightUploads = pendingUploads
+            pendingUploads.removeAll()
+            for continuation in inFlightUploads.values {
+                continuation.resume(throwing: err)
+            }
             let current = generation
             connectTimeoutTask?.cancel()
             connectTimeoutTask = Task { [weak self] in
@@ -622,6 +861,14 @@ final class MobileFileTransferClient: ObservableObject {
     }
 
     private func handleBinaryFrame(_ data: Data) {
+        // Host replies over WebRTC P2P can be either binary `[4B len][meta][payload]`
+        // frames (downloads) or UTF-8 JSON control replies (`upload_ack`,
+        // `upload_complete`, `upload_error`, `chunk_error`).
+        if data.first == 0x7B,
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            handleRelayPayload(json)
+            return
+        }
         do {
             let decoded = try RemoteFileBinaryFrame.decode(data)
             deliver(decoded)
@@ -642,6 +889,9 @@ final class MobileFileTransferClient: ObservableObject {
     }
 
     private func handleRelayPayload(_ payload: [String: Any]) {
+        if handleUploadControlMessage(payload) {
+            return
+        }
         do {
             let decoded = try RemoteFileBinaryFrame.decodeRelayPayload(payload)
             deliver(decoded)
@@ -652,6 +902,54 @@ final class MobileFileTransferClient: ObservableObject {
                     continuation.resume(throwing: error)
                 }
             }
+        }
+    }
+
+    private func handleUploadControlMessage(_ payload: [String: Any]) -> Bool {
+        guard let type = payload["type"] as? String else { return false }
+        let reqID = payload["req_id"] as? Int ?? 0
+        switch type {
+        case "upload_ack":
+            readTimeoutTasks.removeValue(forKey: reqID)?.cancel()
+            guard let continuation = pendingUploads.removeValue(forKey: reqID) else { return true }
+            let uploadID = payload["upload_id"] as? String ?? ""
+            let acceptedOffset = (payload["accepted_offset"] as? NSNumber)?.uint64Value ?? 0
+            let maxChunk = payload["max_chunk_bytes"] as? Int
+            continuation.resume(returning: .ack(
+                uploadID: uploadID,
+                acceptedOffset: acceptedOffset,
+                maxChunkBytes: maxChunk
+            ))
+            return true
+
+        case "upload_complete":
+            readTimeoutTasks.removeValue(forKey: reqID)?.cancel()
+            guard let continuation = pendingUploads.removeValue(forKey: reqID) else { return true }
+            guard let path = payload["path"] as? String, !path.isEmpty else {
+                continuation.resume(returning: .error(code: "invalid_attachment"))
+                return true
+            }
+            let size = (payload["size"] as? NSNumber)?.uint64Value ?? 0
+            let filename = payload["filename"] as? String ?? URL(fileURLWithPath: path).lastPathComponent
+            let mediaType = payload["media_type"] as? String ?? "application/octet-stream"
+            continuation.resume(returning: .complete(RemoteFileUploadResult(
+                remotePath: path,
+                size: size,
+                filename: filename,
+                mediaType: mediaType,
+                transport: transport
+            )))
+            return true
+
+        case "upload_error":
+            readTimeoutTasks.removeValue(forKey: reqID)?.cancel()
+            guard let continuation = pendingUploads.removeValue(forKey: reqID) else { return true }
+            let code = payload["code"] as? String ?? payload["error"] as? String ?? "upload_failed"
+            continuation.resume(returning: .error(code: code))
+            return true
+
+        default:
+            return false
         }
     }
 
@@ -678,13 +976,42 @@ final class MobileFileTransferClient: ObservableObject {
 
     @discardableResult
     private func sendRequest(_ object: [String: Any]) -> Bool {
-        guard connected, let id = connectionID else { return false }
+        guard connected, connectionID != nil else { return false }
         if transport == "ws_relay" {
             return splice.sendJSON(object)
         }
         guard transport == "p2p",
               let data = try? JSONSerialization.data(withJSONObject: object) else { return false }
         return peer?.send(data) ?? false
+    }
+
+    @discardableResult
+    private func sendBinaryFrame(_ data: Data) -> Bool {
+        guard connected, connectionID != nil else { return false }
+        if transport == "ws_relay" {
+            return splice.sendBinary(data)
+        }
+        guard transport == "p2p" else { return false }
+        return peer?.send(data) ?? false
+    }
+}
+
+/// Offloads sequential file reads from `@MainActor` during streaming binary uploads.
+private actor BackgroundDiskReader {
+    private var handle: FileHandle?
+
+    init(url: URL) throws {
+        self.handle = try FileHandle(forReadingFrom: url)
+    }
+
+    func read(maxBytes: Int) throws -> Data {
+        guard let handle else { return Data() }
+        return try handle.read(upToCount: maxBytes) ?? Data()
+    }
+
+    func close() {
+        try? handle?.close()
+        handle = nil
     }
 }
 

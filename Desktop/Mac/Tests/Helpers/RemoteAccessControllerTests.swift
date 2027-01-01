@@ -285,6 +285,51 @@ struct RemoteAccessControllerTests {
     }
 
     @Test
+    func uploadedPathAttachmentsValidateContainmentAndFormatVideoAndFileLines() throws {
+        let tempRoot = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let bucket = tempRoot.appendingPathComponent("2026-04", isDirectory: true)
+        try FileManager.default.createDirectory(at: bucket, withIntermediateDirectories: true)
+
+        let videoURL = bucket.appendingPathComponent("clip.mp4")
+        let pdfURL = bucket.appendingPathComponent("spec.pdf")
+        try Data("fake-mp4".utf8).write(to: videoURL)
+        try Data("%PDF-1.7".utf8).write(to: pdfURL)
+
+        let result = try #require(RemoteImageAttachment.applyingAttachments(
+            to: [
+                "text": "Review these uploads",
+                "attachments": [
+                    ["kind": "uploaded_path", "path": videoURL.path, "filename": "clip.mp4", "media_type": "video/mp4"],
+                    ["kind": "uploaded_path", "path": pdfURL.path, "filename": "spec.pdf", "media_type": "application/pdf"],
+                ],
+            ],
+            textKey: "text",
+            rootDirectory: tempRoot
+        ))
+        #expect(result.attachmentPaths.count == 2)
+        let text = try #require(result.payload["text"] as? String)
+        #expect(text.contains("Attached video: \(videoURL.resolvingSymlinksInPath().path)"))
+        #expect(text.contains("Attached file: \(pdfURL.resolvingSymlinksInPath().path)"))
+
+        // Reject paths outside the remote attachments root.
+        let outside = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let outsideFile = outside.appendingPathComponent("secret.txt")
+        try Data("nope".utf8).write(to: outsideFile)
+        #expect(RemoteImageAttachment.applyingAttachments(
+            to: [
+                "text": "Escape attempt",
+                "attachments": [
+                    ["kind": "uploaded_path", "path": outsideFile.path, "filename": "secret.txt", "media_type": "text/plain"],
+                ],
+            ],
+            textKey: "text",
+            rootDirectory: tempRoot
+        ) == nil)
+    }
+
+    @Test
     func directoryBrowserListsOnlyDirectoriesAndControlsHiddenEntries() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -1668,10 +1668,20 @@ impl RemoteHostManager {
 
             let cancel_gen = Arc::new(AtomicU64::new(0));
             let (chunk_tx, mut chunk_rx) = mpsc::channel::<(u64, SpliceOutbound)>(64);
+            let uploads = Arc::new(Mutex::new(
+                crate::remote_files::RemoteAttachmentUploadManager::new(
+                    crate::remote_files::remote_attachments_root_dir(&mgr.data_dir),
+                ),
+            ));
 
             let dispatch_file_request = |payload: Value,
                                          cancel_gen: &Arc<AtomicU64>,
-                                         chunk_tx: &mpsc::Sender<(u64, SpliceOutbound)>| {
+                                         chunk_tx: &mpsc::Sender<(u64, SpliceOutbound)>,
+                                         uploads: &Arc<
+                                             Mutex<
+                                                 crate::remote_files::RemoteAttachmentUploadManager,
+                                             >,
+                                         >| {
                 let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
                 match kind {
                     "cancel_reads" => {
@@ -1707,8 +1717,46 @@ impl RemoteHostManager {
                             let _ = tx.send((generation, outbound)).await;
                         });
                     }
+                    "upload_begin" => {
+                        let reply = uploads
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .begin_upload(&payload);
+                        let generation = cancel_gen.load(Ordering::SeqCst);
+                        let _ = chunk_tx.try_send((generation, SpliceOutbound::Json(reply)));
+                    }
+                    "upload_finish" => {
+                        let reply = uploads
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .finish_upload(&payload, MAX_REMOTE_ATTACHMENTS_TOTAL_BYTES);
+                        let generation = cancel_gen.load(Ordering::SeqCst);
+                        let _ = chunk_tx.try_send((generation, SpliceOutbound::Json(reply)));
+                    }
+                    "upload_abort" => {
+                        uploads
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .abort_upload(&payload);
+                    }
                     _ => {}
                 }
+            };
+
+            let dispatch_file_binary = |bytes: Vec<u8>,
+                                        cancel_gen: &Arc<AtomicU64>,
+                                        chunk_tx: &mpsc::Sender<(u64, SpliceOutbound)>,
+                                        uploads: &Arc<
+                                            Mutex<
+                                                crate::remote_files::RemoteAttachmentUploadManager,
+                                            >,
+                                        >| {
+                let reply = uploads
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .write_chunk_frame(&bytes);
+                let generation = cancel_gen.load(Ordering::SeqCst);
+                let _ = chunk_tx.try_send((generation, SpliceOutbound::Json(reply)));
             };
 
             let mut establish_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(45));
@@ -1766,10 +1814,14 @@ impl RemoteHostManager {
                             }
                             SpliceEvent::Message(payload) => {
                                 if splice_ready {
-                                    dispatch_file_request(payload, &cancel_gen, &chunk_tx);
+                                    dispatch_file_request(payload, &cancel_gen, &chunk_tx, &uploads);
                                 }
                             }
-                            SpliceEvent::Binary(_) => {}
+                            SpliceEvent::Binary(bytes) => {
+                                if splice_ready {
+                                    dispatch_file_binary(bytes, &cancel_gen, &chunk_tx, &uploads);
+                                }
+                            }
                             SpliceEvent::Closed(reason) => {
                                 debug!(connection_id = %connection_id, reason = %reason, "file E2EE splice closed");
                                 break;
@@ -1794,10 +1846,14 @@ impl RemoteHostManager {
                             }
                             PeerEvent::Message(payload) => {
                                 if p2p_open {
-                                    dispatch_file_request(payload, &cancel_gen, &chunk_tx);
+                                    dispatch_file_request(payload, &cancel_gen, &chunk_tx, &uploads);
                                 }
                             }
-                            PeerEvent::Binary(_) => {}
+                            PeerEvent::Binary(bytes) => {
+                                if p2p_open {
+                                    dispatch_file_binary(bytes, &cancel_gen, &chunk_tx, &uploads);
+                                }
+                            }
                             PeerEvent::Failure(reason) => {
                                 debug!(connection_id = %connection_id, reason = %reason, "file P2P peer closed");
                                 if let Some(p) = peer.take() {
@@ -3008,7 +3064,26 @@ impl RemoteHostManager {
                     .map(ToString::to_string)
                     .unwrap_or_else(|| Uuid::new_v4().to_string());
                 let action = params.get("action").and_then(Value::as_str).unwrap_or("");
-                let payload = params.get("payload").cloned().unwrap_or_else(|| json!({}));
+                let mut payload = params.get("payload").cloned().unwrap_or_else(|| json!({}));
+                let mut resolved_uploaded_paths: Vec<String> = Vec::new();
+                if matches!(action, "send_message" | "launch") {
+                    let text_key = if action == "launch" { "task" } else { "text" };
+                    match resolve_uploaded_attachments_in_agent_payload(
+                        &self.data_dir,
+                        &mut payload,
+                        text_key,
+                    ) {
+                        Ok(paths) => resolved_uploaded_paths = paths,
+                        Err(code) => {
+                            return json!({
+                                "type": "rpc_response",
+                                "id": req_id,
+                                "ok": false,
+                                "error": code,
+                            });
+                        }
+                    }
+                }
                 let res = self
                     .providers
                     .forward_agent_action(&op_id, action, payload, provider_id)
@@ -3016,7 +3091,24 @@ impl RemoteHostManager {
                 if let Some(err) = res.get("error").and_then(Value::as_str) {
                     json!({"type": "rpc_response", "id": req_id, "ok": false, "error": err})
                 } else {
-                    json!({"type": "rpc_response", "id": req_id, "ok": true, "data": res.get("data").cloned().unwrap_or(res)})
+                    let mut data = res.get("data").cloned().unwrap_or(res);
+                    if !resolved_uploaded_paths.is_empty()
+                        && let Some(obj) = data.as_object_mut()
+                    {
+                        let mut merged: Vec<String> = obj
+                            .get("attachment_paths")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        merged.extend(resolved_uploaded_paths);
+                        obj.insert("attachment_paths".to_string(), json!(merged));
+                    }
+                    json!({"type": "rpc_response", "id": req_id, "ok": true, "data": data})
                 }
             }
             "agents.detail" => {
@@ -3313,24 +3405,97 @@ fn extract_raw_remote_attachments(params: &Value) -> std::result::Result<Vec<Val
 }
 
 fn remote_attachments_root_dir(data_dir: &Path) -> PathBuf {
-    if let Some(parent) = data_dir.parent()
-        && parent.file_name().and_then(|n| n.to_str()) == Some(".adeck")
-    {
-        return parent.join("attachments").join("remote");
-    }
-    data_dir.join("attachments").join("remote")
+    crate::remote_files::remote_attachments_root_dir(data_dir)
 }
 
 fn set_private_permissions(path: &Path, mode: u32) {
-    #[cfg(unix)]
+    crate::remote_files::set_private_permissions(path, mode);
+}
+
+/// Validates and extracts pre-uploaded (`kind == "uploaded_path"`) attachments
+/// from an `agents.action` payload, appending formatted attachment lines to
+/// `text_key` while preserving any inline JPEG attachments for the provider.
+fn resolve_uploaded_attachments_in_agent_payload(
+    data_dir: &Path,
+    payload: &mut Value,
+    text_key: &str,
+) -> std::result::Result<Vec<String>, &'static str> {
+    let Some(obj) = payload.as_object_mut() else {
+        return Ok(Vec::new());
+    };
+    let mut raw_items: Vec<Value> = Vec::new();
+    if let Some(single) = obj.get("attachment")
+        && !single.is_null()
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+        raw_items.push(single.clone());
     }
-    #[cfg(not(unix))]
+    if let Some(multi) = obj.get("attachments")
+        && !multi.is_null()
     {
-        let _ = (path, mode);
+        let arr = multi.as_array().ok_or("invalid_attachment")?;
+        for item in arr.iter().take(MAX_REMOTE_ATTACHMENTS_PER_MESSAGE) {
+            if raw_items.len() >= MAX_REMOTE_ATTACHMENTS_PER_MESSAGE {
+                break;
+            }
+            raw_items.push(item.clone());
+        }
     }
+    if raw_items.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut remaining_inline: Vec<Value> = Vec::new();
+    let mut uploaded_paths: Vec<String> = Vec::new();
+    let mut uploaded_lines: Vec<String> = Vec::new();
+    for item in raw_items {
+        let is_uploaded = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k == "uploaded_path")
+            || (item.get("path").and_then(Value::as_str).is_some()
+                && item.get("data").and_then(Value::as_str).is_none());
+        if !is_uploaded {
+            remaining_inline.push(item);
+            continue;
+        }
+        let raw_path = item
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("invalid_attachment")?;
+        let canonical =
+            crate::remote_files::validate_uploaded_attachment_path(data_dir, raw_path)?;
+        let path_str = canonical.to_string_lossy().to_string();
+        let media_type = item.get("media_type").and_then(Value::as_str);
+        uploaded_lines.push(crate::remote_files::format_attachment_line(
+            &path_str, media_type,
+        ));
+        uploaded_paths.push(path_str);
+    }
+
+    if uploaded_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    obj.remove("attachment");
+    obj.remove("attachments");
+    if remaining_inline.len() == 1 {
+        obj.insert("attachment".to_string(), remaining_inline.remove(0));
+    } else if remaining_inline.len() > 1 {
+        obj.insert("attachments".to_string(), Value::Array(remaining_inline));
+    }
+
+    let existing = obj
+        .get(text_key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let mut parts: Vec<String> = Vec::with_capacity(uploaded_lines.len() + 1);
+    if !existing.is_empty() {
+        parts.push(existing.to_string());
+    }
+    parts.extend(uploaded_lines);
+    obj.insert(text_key.to_string(), Value::String(parts.join("\n\n")));
+    Ok(uploaded_paths)
 }
 
 fn materialize_remote_attachments(
@@ -3338,10 +3503,16 @@ fn materialize_remote_attachments(
     raw_attachments: &[Value],
 ) -> std::result::Result<Vec<String>, &'static str> {
     let root_dir = remote_attachments_root_dir(data_dir);
-    materialize_remote_attachments_in(&root_dir, raw_attachments, MAX_REMOTE_ATTACHMENTS_TOTAL_BYTES)
+    materialize_remote_attachments_in(
+        data_dir,
+        &root_dir,
+        raw_attachments,
+        MAX_REMOTE_ATTACHMENTS_TOTAL_BYTES,
+    )
 }
 
 fn materialize_remote_attachments_in(
+    data_dir: &Path,
     root_dir: &Path,
     raw_attachments: &[Value],
     max_total_bytes: u64,
@@ -3351,12 +3522,9 @@ fn materialize_remote_attachments_in(
     }
     let month_bucket = chrono::Utc::now().format("%Y-%m").to_string();
     let bucket_dir = root_dir.join(month_bucket);
-    std::fs::create_dir_all(root_dir).map_err(|_| "invalid_attachment")?;
-    set_private_permissions(root_dir, 0o700);
-    std::fs::create_dir_all(&bucket_dir).map_err(|_| "invalid_attachment")?;
-    set_private_permissions(&bucket_dir, 0o700);
 
-    let mut written_paths: Vec<PathBuf> = Vec::with_capacity(raw_attachments.len());
+    let mut written_paths: Vec<PathBuf> = Vec::new();
+    let mut all_paths: Vec<PathBuf> = Vec::with_capacity(raw_attachments.len());
     for raw in raw_attachments.iter().take(MAX_REMOTE_ATTACHMENTS_PER_MESSAGE) {
         let Some(obj) = raw.as_object() else {
             for p in &written_paths {
@@ -3364,6 +3532,51 @@ fn materialize_remote_attachments_in(
             }
             return Err("invalid_attachment");
         };
+        let is_uploaded = obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k == "uploaded_path")
+            || (obj.get("path").and_then(Value::as_str).is_some()
+                && obj.get("data").and_then(Value::as_str).is_none());
+        if is_uploaded {
+            let raw_path = match obj.get("path").and_then(Value::as_str) {
+                Some(p) => p,
+                None => {
+                    for p in &written_paths {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    return Err("invalid_attachment");
+                }
+            };
+            match crate::remote_files::validate_uploaded_attachment_path(data_dir, raw_path) {
+                Ok(canonical) => {
+                    all_paths.push(canonical);
+                    continue;
+                }
+                Err(code) => {
+                    for p in &written_paths {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    return Err(code);
+                }
+            }
+        }
+
+        if std::fs::create_dir_all(root_dir).is_err() {
+            for p in &written_paths {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err("invalid_attachment");
+        }
+        set_private_permissions(root_dir, 0o700);
+        if std::fs::create_dir_all(&bucket_dir).is_err() {
+            for p in &written_paths {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err("invalid_attachment");
+        }
+        set_private_permissions(&bucket_dir, 0o700);
+
         let media_type = obj.get("media_type").and_then(Value::as_str).unwrap_or("");
         let encoded = obj.get("data").and_then(Value::as_str).unwrap_or("");
         let decoded = base64::engine::general_purpose::STANDARD
@@ -3394,93 +3607,19 @@ fn materialize_remote_attachments_in(
             return Err("invalid_attachment");
         }
         set_private_permissions(&file_path, 0o600);
-        written_paths.push(file_path);
+        written_paths.push(file_path.clone());
+        all_paths.push(file_path);
     }
 
-    let preserve: HashSet<PathBuf> = written_paths.iter().cloned().collect();
-    prune_remote_attachments_dir(root_dir, &preserve, max_total_bytes);
+    if !written_paths.is_empty() {
+        let preserve: HashSet<PathBuf> = all_paths.iter().cloned().collect();
+        crate::remote_files::prune_attachments_dir(root_dir, &preserve, max_total_bytes);
+    }
 
-    Ok(written_paths
+    Ok(all_paths
         .into_iter()
         .map(|p| p.to_string_lossy().to_string())
         .collect())
-}
-
-fn prune_remote_attachments_dir(
-    root_dir: &Path,
-    preserve: &HashSet<PathBuf>,
-    max_total_bytes: u64,
-) {
-    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
-    let mut total_bytes: u64 = 0;
-
-    let Ok(buckets) = std::fs::read_dir(root_dir) else {
-        return;
-    };
-    for bucket in buckets.flatten() {
-        let bucket_path = bucket.path();
-        let Ok(bucket_meta) = std::fs::symlink_metadata(&bucket_path) else {
-            continue;
-        };
-        if !bucket_meta.is_dir() || bucket_meta.file_type().is_symlink() {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&bucket_path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("jpg"))
-                != Some(true)
-            {
-                continue;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                continue;
-            }
-            let size = meta.len();
-            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-            total_bytes = total_bytes.saturating_add(size);
-            files.push((path, size, modified));
-        }
-    }
-
-    if total_bytes <= max_total_bytes {
-        return;
-    }
-
-    files.sort_by_key(|(_, _, modified)| *modified);
-    let mut touched_dirs: HashSet<PathBuf> = HashSet::new();
-    for (path, size, _) in files {
-        if total_bytes <= max_total_bytes {
-            break;
-        }
-        if preserve.contains(&path) {
-            continue;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            total_bytes = total_bytes.saturating_sub(size);
-            if let Some(parent) = path.parent() {
-                touched_dirs.insert(parent.to_path_buf());
-            }
-        }
-    }
-
-    for dir in touched_dirs {
-        if dir != root_dir
-            && std::fs::read_dir(&dir)
-                .map(|mut rd| rd.next().is_none())
-                .unwrap_or(false)
-        {
-            let _ = std::fs::remove_dir(&dir);
-        }
-    }
 }
 
 fn append_attachment_lines(text: &str, attachment_paths: &[String]) -> String {
@@ -3493,7 +3632,7 @@ fn append_attachment_lines(text: &str, attachment_paths: &[String]) -> String {
         parts.push(trimmed.to_string());
     }
     for path in attachment_paths {
-        parts.push(format!("Attached image: {path}"));
+        parts.push(crate::remote_files::format_attachment_line(path, None));
     }
     parts.join("\n\n")
 }
@@ -4513,6 +4652,7 @@ mod tests {
         // Valid single JPEG writes file and builds `Attached image:` lines.
         let paths = materialize_remote_attachments_in(
             &tmp,
+            &tmp,
             &[json!({
                 "filename": "photo.jpg",
                 "media_type": "image/jpeg",
@@ -4537,6 +4677,7 @@ mod tests {
             .unwrap()
             .count();
         let err = materialize_remote_attachments_in(
+            &tmp,
             &tmp,
             &[
                 json!({
@@ -4565,12 +4706,70 @@ mod tests {
         assert_eq!(
             materialize_remote_attachments_in(
                 &tmp,
+                &tmp,
                 &[json!({
                     "media_type": "image/jpeg",
                     "data": oversized_b64,
                 })],
                 10_000,
             ),
+            Err("invalid_attachment")
+        );
+
+        // Pre-uploaded video & file paths inside remote attachments root are resolved
+        // cleanly for agents.action while leaving inline JPEGs intact for provider.
+        let data_dir = tmp.join(".adeck").join("daemon");
+        let att_dir = remote_attachments_root_dir(&data_dir).join("2027-01");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let video_path = att_dir.join("clip.mp4");
+        let pdf_path = att_dir.join("spec.pdf");
+        std::fs::write(&video_path, b"fake mp4").unwrap();
+        std::fs::write(&pdf_path, b"%PDF-1.4").unwrap();
+
+        let mut agent_payload = json!({
+            "text": "Review these",
+            "attachments": [
+                {
+                    "kind": "uploaded_path",
+                    "path": video_path.to_string_lossy(),
+                    "filename": "clip.mp4",
+                    "media_type": "video/mp4",
+                },
+                {
+                    "kind": "uploaded_path",
+                    "path": pdf_path.to_string_lossy(),
+                    "filename": "spec.pdf",
+                    "media_type": "application/pdf",
+                },
+                {
+                    "filename": "photo.jpg",
+                    "media_type": "image/jpeg",
+                    "data": valid_jpeg_b64,
+                },
+            ],
+        });
+        let resolved =
+            resolve_uploaded_attachments_in_agent_payload(&data_dir, &mut agent_payload, "text")
+                .unwrap();
+        assert_eq!(resolved.len(), 2);
+        let text = agent_payload["text"].as_str().unwrap();
+        assert!(text.contains("Review these"));
+        assert!(text.contains("Attached video: "));
+        assert!(text.contains("Attached file: "));
+        assert!(agent_payload.get("attachment").is_some());
+        assert!(agent_payload.get("attachments").is_none());
+
+        // Path outside attachments root must be rejected.
+        let mut bad_payload = json!({
+            "text": "hack",
+            "attachment": {
+                "kind": "uploaded_path",
+                "path": "/etc/hosts",
+                "media_type": "text/plain",
+            },
+        });
+        assert_eq!(
+            resolve_uploaded_attachments_in_agent_payload(&data_dir, &mut bad_payload, "text"),
             Err("invalid_attachment")
         );
 
