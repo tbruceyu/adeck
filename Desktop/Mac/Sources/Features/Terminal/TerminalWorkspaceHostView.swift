@@ -70,6 +70,9 @@ final class TerminalWorkspaceHostView: NSView {
 
     private var commandPaletteHostingView: NSHostingView<TerminalCommandPaletteOverlayRootView>?
     private var updateOverlayHostingView: NSHostingView<UpdateOverlay>?
+    private var commandShortcutBarHostingView: CommandShortcutPassthroughHostingView<MainWindowCommandShortcutBarView>?
+    private let commandShortcutBarState = MainWindowCommandShortcutBarState()
+    private var hasCommandKeyMonitorLease = false
 
     private var liveLeftWidth: Double?
     private var liveRightWidth: Double?
@@ -105,11 +108,31 @@ final class TerminalWorkspaceHostView: NSView {
     }
 
     deinit {
+        if hasCommandKeyMonitorLease {
+            Task { @MainActor in
+                CommandKeyMonitor.shared.release()
+            }
+        }
         if let focusObserver {
             NotificationCenter.default.removeObserver(focusObserver)
         }
         if let userDefaultsObserver {
             NotificationCenter.default.removeObserver(userDefaultsObserver)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            if !hasCommandKeyMonitorLease {
+                hasCommandKeyMonitorLease = true
+                CommandKeyMonitor.shared.acquire()
+            }
+            syncCommandShortcutBar()
+        } else if hasCommandKeyMonitorLease {
+            hasCommandKeyMonitorLease = false
+            CommandKeyMonitor.shared.release()
+            commandShortcutBarState.isVisible = false
         }
     }
 
@@ -175,6 +198,7 @@ final class TerminalWorkspaceHostView: NSView {
             }
         }
         needsLayout = true
+        scheduleCommandShortcutBarRefreshIfVisible()
     }
 
     var isShowingVisualAgentCanvas: Bool {
@@ -205,6 +229,13 @@ final class TerminalWorkspaceHostView: NSView {
             NotificationCenter.default.removeObserver(userDefaultsObserver)
             self.userDefaultsObserver = nil
         }
+        if hasCommandKeyMonitorLease {
+            hasCommandKeyMonitorLease = false
+            CommandKeyMonitor.shared.release()
+        }
+        commandShortcutBarState.isVisible = false
+        commandShortcutBarHostingView?.removeFromSuperview()
+        commandShortcutBarHostingView = nil
         dismissVisualAgentImmediately()
         dismissDrawerImmediately()
         commandPaletteHostingView?.removeFromSuperview()
@@ -357,6 +388,7 @@ final class TerminalWorkspaceHostView: NSView {
             }
         }
         needsLayout = true
+        scheduleCommandShortcutBarRefreshIfVisible()
     }
 
     private func mountPureCenterFastPath(controller: TerminalController) {
@@ -591,6 +623,7 @@ final class TerminalWorkspaceHostView: NSView {
                     surfaceOverride: resolvedSurface,
                     useSurfaceOverride: true
                 )
+                self.scheduleCommandShortcutBarRefreshIfVisible()
             }
             .store(in: &cancellables)
 
@@ -606,6 +639,7 @@ final class TerminalWorkspaceHostView: NSView {
                 guard let self, let controller = self.controller else { return }
                 self.syncCenterWorkspaceMode(controller: controller, groupsOverride: newGroups)
                 self.updateVisualAgentSlotVisibility(groupsOverride: newGroups)
+                self.scheduleCommandShortcutBarRefreshIfVisible()
             }
             .store(in: &cancellables)
 
@@ -613,12 +647,14 @@ final class TerminalWorkspaceHostView: NSView {
             .sink { [weak self] newLayout in
                 guard let self, let controller = self.controller else { return }
                 self.syncCenterWorkspaceMode(controller: controller, layoutOverride: newLayout)
+                self.scheduleCommandShortcutBarRefreshIfVisible()
             }
             .store(in: &cancellables)
 
         controller.$visualAgentPresentation
             .sink { [weak self] presentation in
                 self?.syncVisualAgentOverlay(presentation)
+                self?.scheduleCommandShortcutBarRefreshIfVisible()
             }
             .store(in: &cancellables)
 
@@ -634,6 +670,7 @@ final class TerminalWorkspaceHostView: NSView {
                 if !self.isToolDeckActive {
                     self.syncPureCenterFastPath(controller: controller)
                 }
+                self.scheduleCommandShortcutBarRefreshIfVisible()
             }
             .store(in: &cancellables)
 
@@ -648,6 +685,7 @@ final class TerminalWorkspaceHostView: NSView {
         controller.$agentSessionDrawer
             .sink { [weak self] presentation in
                 self?.syncDrawerOverlay(presentation)
+                self?.scheduleCommandShortcutBarRefreshIfVisible()
             }
             .store(in: &cancellables)
 
@@ -655,6 +693,7 @@ final class TerminalWorkspaceHostView: NSView {
             .removeDuplicates()
             .sink { [weak self] showing in
                 self?.syncCommandPaletteOverlay(showing)
+                self?.scheduleCommandShortcutBarRefreshIfVisible()
             }
             .store(in: &cancellables)
 
@@ -662,6 +701,28 @@ final class TerminalWorkspaceHostView: NSView {
             .removeDuplicates()
             .sink { [weak self] visible in
                 self?.syncUpdateOverlay(visible)
+                self?.scheduleCommandShortcutBarRefreshIfVisible()
+            }
+            .store(in: &cancellables)
+
+        CommandKeyMonitor.shared.$isCommandHintBarVisible
+            .removeDuplicates()
+            .sink { [weak self] visible in
+                self?.syncCommandShortcutBar(isHintBarVisibleOverride: visible)
+            }
+            .store(in: &cancellables)
+
+        CommandKeyMonitor.shared.$activeKeyScope
+            .removeDuplicates()
+            .sink { [weak self] scope in
+                self?.syncCommandShortcutBar(activeKeyScopeOverride: scope)
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .ghosttyConfigDidChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.scheduleCommandShortcutBarRefreshIfVisible()
             }
             .store(in: &cancellables)
 
@@ -701,6 +762,7 @@ final class TerminalWorkspaceHostView: NSView {
                     self.syncPureCenterFastPath(controller: controller)
                 }
                 self.notifyRightSidebarContextChanged()
+                self.scheduleCommandShortcutBarRefreshIfVisible()
             }
         }
 
@@ -868,6 +930,12 @@ final class TerminalWorkspaceHostView: NSView {
         }
         if let update = updateOverlayHostingView {
             update.frame = centerWorkspaceSlot.frame
+        }
+        if let bar = commandShortcutBarHostingView {
+            bar.frame = centerWorkspaceSlot.frame
+            if abs(commandShortcutBarState.availableWidth - centerWorkspaceSlot.frame.width) > 0.5 {
+                commandShortcutBarState.availableWidth = centerWorkspaceSlot.frame.width
+            }
         }
     }
 
@@ -1151,6 +1219,112 @@ final class TerminalWorkspaceHostView: NSView {
             updateOverlayHostingView = hosting
             needsLayout = true
         }
+    }
+
+    private func scheduleCommandShortcutBarRefreshIfVisible() {
+        guard CommandKeyMonitor.shared.isCommandHintBarVisible || commandShortcutBarState.isVisible else {
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.syncCommandShortcutBar()
+        }
+    }
+
+    private func syncCommandShortcutBar(
+        isHintBarVisibleOverride: Bool? = nil,
+        activeKeyScopeOverride: CommandKeyMonitor.ActiveKeyScope? = nil
+    ) {
+        let activeInWindow = CommandKeyMonitor.shared.isHintBarActive(
+            for: window,
+            isHintBarVisibleOverride: isHintBarVisibleOverride,
+            activeKeyScopeOverride: activeKeyScopeOverride
+        )
+        let blockedByModalOrDrawer = window?.attachedSheet != nil
+            || commandPaletteHostingView != nil
+            || updateOverlayHostingView != nil
+            || (drawerContainerView != nil && drawerContainerView?.isHidden == false)
+
+        guard activeInWindow, !blockedByModalOrDrawer, let controller else {
+            if commandShortcutBarState.isVisible {
+                commandShortcutBarState.isVisible = false
+            }
+            return
+        }
+
+        let context = buildCommandShortcutContext(for: controller)
+        let items = MainWindowCommandShortcutBuilder.items(
+            for: context,
+            bindings: MainWindowCommandShortcutBindings.live(config: ghostty.config)
+        )
+        guard !items.isEmpty else {
+            if commandShortcutBarState.isVisible {
+                commandShortcutBarState.isVisible = false
+            }
+            return
+        }
+
+        if commandShortcutBarHostingView == nil {
+            let hosting = CommandShortcutPassthroughHostingView(
+                rootView: MainWindowCommandShortcutBarView(state: commandShortcutBarState)
+            )
+            hosting.sizingOptions = []
+            hosting.frame = centerWorkspaceSlot.frame
+            addSubview(hosting)
+            commandShortcutBarHostingView = hosting
+        }
+
+        commandShortcutBarState.availableWidth = centerWorkspaceSlot.frame.width
+        commandShortcutBarState.items = items
+        if !commandShortcutBarState.isVisible {
+            commandShortcutBarState.isVisible = true
+        }
+        needsLayout = true
+    }
+
+    private func buildCommandShortcutContext(
+        for controller: TerminalController
+    ) -> MainWindowCommandShortcutContext {
+        let mode: MainWindowCommandShortcutContext.Mode
+        if isAdeckDaemonVisible {
+            mode = .adeckDaemonChat
+        } else if shouldDisplayVisualAgentCanvas(), let presentation = currentVisualAgentPresentation {
+            switch presentation {
+            case .session:
+                mode = .visualAgentSession(
+                    canReturnToTerminal: VisualAgentClosePolicy.showsTerminalButton(for: presentation)
+                )
+            case .creating:
+                mode = .visualAgentCreation
+            case .streamingSession:
+                mode = .visualAgentStreaming
+            }
+        } else if controller.embeddedToolDeck.isFocusedGroupShowingToolTab,
+                  let activeTabID = controller.embeddedToolDeck.activeTabID,
+                  let activeSession = controller.embeddedToolDeck.session(for: activeTabID) {
+            let canSearch: Bool
+            switch activeSession.kind {
+            case .filePreview, .diffReview, .agentSessionDetail, .agentSessionHistory, .tokenUsage:
+                canSearch = true
+            case .gitLog, .gitConflictResolver:
+                canSearch = false
+            }
+            mode = .embeddedToolTab(
+                canSearch: canSearch,
+                isDeckSplit: controller.embeddedToolDeck.isSplit
+            )
+        } else {
+            mode = .terminal
+        }
+
+        return MainWindowCommandShortcutContext(
+            mode: mode,
+            tabCount: window?.tabGroup?.windows.count ?? 1,
+            splitCount: controller.surfaceTree.root?.leaves().count ?? 1,
+            isSurfaceZoomed: controller.surfaceTree.zoomed != nil,
+            hasOpenToolTabs: controller.embeddedToolDeck.hasOpenTabs,
+            showsLeftRail: showsLeftRail,
+            visualAgentToggleMode: controller.visualAgentTitlebarToggleMode
+        )
     }
 }
 

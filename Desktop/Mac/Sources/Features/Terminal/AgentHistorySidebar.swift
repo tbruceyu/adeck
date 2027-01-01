@@ -3537,9 +3537,33 @@ private struct AgentHistoryCurrentSessionSection: View {
             let isShowingVisualSession = hostController?.isShowingVisualSession(forSurfaceID: activeSurfaceUUID) == true
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Current Session")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                WindowCommandKeyActiveContainer { isCommandActive in
+                    HStack(spacing: 6) {
+                        Text("Current Session")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        if isCommandActive,
+                           let toggleMode = hostController?.visualAgentTitlebarToggleMode,
+                           toggleMode != .hidden {
+                            HStack(spacing: 4) {
+                                Text(
+                                    toggleMode == .canSwitchToTerminal
+                                        ? String(localized: "Terminal")
+                                        : String(localized: "Visual Agent")
+                                )
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(AdeckHighlight.foreground)
+                                .lineLimit(1)
+                                CommandShortcutKeycapBadge(
+                                    shortcut: "⇧⌘E",
+                                    style: .accent,
+                                    compact: true
+                                )
+                            }
+                        }
+                    }
+                }
                 if let record = state.currentAgent {
                     AgentSessionRow(
                         record: record,

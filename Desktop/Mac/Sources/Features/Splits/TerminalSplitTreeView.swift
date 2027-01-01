@@ -196,6 +196,66 @@ struct TerminalSplitPaneContentView: View {
                 }
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if isSplit && !parentHiddenByOverlay {
+                TerminalSplitShortcutBadgeOverlay(
+                    surfaceView: surfaceView,
+                    ghostty: ghostty,
+                    lastFocusedSurface: lastFocusedSurface
+                )
+            }
+        }
+    }
+}
+
+/// Isolated leaf overlay for split-pane `⌘[` / `⌘]` navigation badges so
+/// Command-key state changes never invalidate the hosted `Ghostty.InspectableSurface`.
+private struct TerminalSplitShortcutBadgeOverlay: View {
+    let surfaceView: Ghostty.SurfaceView
+    let ghostty: Ghostty.App
+    let lastFocusedSurface: Weak<Ghostty.SurfaceView>?
+
+    @ObservedObject private var commandKeyMonitor = CommandKeyMonitor.shared
+
+    private var resolvedHint: String? {
+        guard commandKeyMonitor.isActive(for: surfaceView.window),
+              let controller = surfaceView.window?.windowController as? TerminalController else {
+            return nil
+        }
+        let leaves = controller.surfaceTree.root?.leaves() ?? []
+        guard leaves.count > 1 else { return nil }
+        let bindings = MainWindowCommandShortcutBindings.live(config: ghostty.config)
+        let activeSurfaceID = lastFocusedSurface?.value?.id ?? controller.focusedSurface?.id
+        if EmbeddedToolTabsSettings.isEnabled(), controller.embeddedToolDeck.hasOpenTabs {
+            let deck = controller.embeddedToolDeck
+            let entries = deck.orderedNavigationEntries(terminalSplitIDs: leaves.map(\.id))
+            let currentTab: EmbeddedToolTabSlotID = deck.activeTabID.map { .tool($0) } ?? .terminal
+            let currentSplit: UUID? = deck.isFocusedGroupShowingToolTab ? nil : activeSurfaceID
+            return SplitAndToolTabShortcutResolver.resolveUnified(
+                entries: entries,
+                currentTab: currentTab,
+                currentSplit: currentSplit,
+                previousShortcut: bindings.previousSplit,
+                nextShortcut: bindings.nextSplit
+            ).terminalSplitBadges[surfaceView.id]
+        }
+        return SplitAndToolTabShortcutResolver.resolveTerminalSplitsOnly(
+            orderedSplitIDs: leaves.map(\.id),
+            focusedSplitID: activeSurfaceID,
+            previousShortcut: bindings.previousSplit,
+            nextShortcut: bindings.nextSplit
+        )[surfaceView.id]
+    }
+
+    var body: some View {
+        if let hint = resolvedHint {
+            CommandShortcutKeycapBadge(
+                shortcut: hint,
+                style: .terminalPane,
+                compact: false
+            )
+            .padding(10)
+        }
     }
 }
 

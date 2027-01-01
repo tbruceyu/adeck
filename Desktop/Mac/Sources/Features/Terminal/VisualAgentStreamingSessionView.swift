@@ -550,6 +550,16 @@ struct VisualAgentStreamingSessionView: View {
                     fallback: "⌘W"
                 )
             )
+            .commandShortcutOverlayBadge(
+                ShortcutTooltipFormatter.shortcutDisplay(
+                    forGhosttyAction: "close_surface",
+                    fallback: "⌘W"
+                ),
+                style: .overlay,
+                alignment: .bottom,
+                compact: true,
+                offset: CGSize(width: 0, height: 7)
+            )
             .accessibilityLabel(String(localized: "Close Tab"))
             .accessibilityIdentifier("visual-agent-streaming-close-button")
         }

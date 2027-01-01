@@ -280,6 +280,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
     private let projectsLabel = NSTextField(labelWithString: String(localized: "Projects"))
     private let projectsCountPill = NSView(frame: .zero)
     private let projectsCountLabel = NSTextField(labelWithString: "")
+    private let projectsShortcutBadge = AppKitShortcutKeycapView(style: .inline)
 
     // Scrollable table area
     private let scrollView = NSScrollView(frame: .zero)
@@ -332,6 +333,8 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
     )
     private let compactNewAgentButton = NSButton(frame: .zero)
     private let compactNewTabButton = NSButton(frame: .zero)
+    private let compactNewAgentShortcutBadge = AppKitShortcutKeycapView(style: .accent)
+    private let compactNewTabShortcutBadge = AppKitShortcutKeycapView(style: .compactOverlay)
 
     private var hoveredRow: Int = -1
     private var hoveredTabID: ObjectIdentifier?
@@ -586,6 +589,8 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         projectsCountLabel.textColor = .secondaryLabelColor
         projectsCountLabel.alignment = .center
         projectsCountPill.addSubview(projectsCountLabel)
+
+        projectsHeaderView.addSubview(projectsShortcutBadge)
     }
 
     private func setupAdeckDaemonDivider() {
@@ -743,6 +748,9 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         compactNewTabButton.isHidden = true
         footerContainerView.addSubview(compactNewTabButton)
 
+        footerContainerView.addSubview(compactNewAgentShortcutBadge)
+        footerContainerView.addSubview(compactNewTabShortcutBadge)
+
         refreshActionShortcutTooltips()
         updateDividerColors()
     }
@@ -774,6 +782,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.refreshActionShortcutTooltips()
+                self?.updateVisibleShortcutBadges()
             }
             .store(in: &cancellables)
 
@@ -1463,9 +1472,23 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             let iconY = 7 + floor((15 - 12) * 0.5)
             projectsIconView.frame = CGRect(x: 12, y: iconY, width: 12, height: 12)
 
+            var trailingLimit = w - 10
+            if !projectsShortcutBadge.isHidden {
+                let badgeSize = projectsShortcutBadge.intrinsicContentSize
+                let bw = min(badgeSize.width, max(0, w - 80))
+                projectsShortcutBadge.frame = CGRect(
+                    x: trailingLimit - bw,
+                    y: 7 + floor((15 - badgeSize.height) * 0.5),
+                    width: bw,
+                    height: badgeSize.height
+                )
+                trailingLimit = projectsShortcutBadge.frame.minX - 6
+            }
+
             let labelX = projectsIconView.frame.maxX + 6
+            let countAllowance: CGFloat = projectsCountPill.isHidden ? 0 : 28
             let idealLabelW = AppKitTabRailMetrics.fullTextFieldWidth(projectsLabel)
-            let labelW = min(max(0, w - labelX - 36), idealLabelW)
+            let labelW = min(max(0, trailingLimit - labelX - countAllowance), idealLabelW)
             projectsLabel.frame = CGRect(x: labelX, y: 7, width: labelW, height: 15)
 
             if !projectsCountPill.isHidden {
@@ -1545,6 +1568,8 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 width: tabButtonW,
                 height: 36
             )
+            compactNewAgentShortcutBadge.isHidden = true
+            compactNewTabShortcutBadge.isHidden = true
         } else {
             let tile = TabRailCompactMetrics.tileSize
             let x = floor((w - tile) * 0.5)
@@ -1560,12 +1585,32 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 width: tile,
                 height: tile
             )
+            let maxCompactBadgeW = max(0, w - 4)
+            let agentBadgeSize = compactNewAgentShortcutBadge.intrinsicContentSize
+            let agentBadgeW = min(agentBadgeSize.width, maxCompactBadgeW)
+            compactNewAgentShortcutBadge.frame = CGRect(
+                x: floor((w - agentBadgeW) * 0.5),
+                y: floor(compactNewAgentButton.frame.midY - agentBadgeSize.height * 0.5),
+                width: agentBadgeW,
+                height: agentBadgeSize.height
+            )
+            let tabBadgeSize = compactNewTabShortcutBadge.intrinsicContentSize
+            let tabBadgeW = min(tabBadgeSize.width, maxCompactBadgeW)
+            compactNewTabShortcutBadge.frame = CGRect(
+                x: floor((w - tabBadgeW) * 0.5),
+                y: floor(compactNewTabButton.frame.midY - tabBadgeSize.height * 0.5),
+                width: tabBadgeW,
+                height: tabBadgeSize.height
+            )
         }
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateDividerColors()
+        projectsShortcutBadge.refreshAppearance()
+        compactNewAgentShortcutBadge.refreshAppearance()
+        compactNewTabShortcutBadge.refreshAppearance()
         newAgentFooterButton.refreshAppearance()
         newTabFooterButton.refreshAppearance()
         wakeAllButton.refreshAppearance()
@@ -1757,6 +1802,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         updateSpinnerClockSubscription(for: currentTabs)
 
         let showShortcuts = shouldShowShortcutBadges()
+        updateChromeShortcutBadges(show: showShortcuts, tabCount: currentTabs.count)
         var newRows: [RowItem] = []
         var compactCardSpans: [GroupCardSpan] = []
         var treeGuideSpans: [TreeGuideSpan] = []
@@ -2384,14 +2430,37 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         isCommandHeldOverride: Bool? = nil,
         activeKeyScopeOverride: CommandKeyMonitor.ActiveKeyScope? = nil
     ) -> Bool {
-        let held = isCommandHeldOverride ?? CommandKeyMonitor.shared.isCommandHeld
-        guard held else { return false }
-        guard let anchor = model.anchorWindow else { return false }
-        let scope = activeKeyScopeOverride ?? CommandKeyMonitor.shared.activeKeyScope
-        if let group = anchor.tabGroup {
-            return scope == .tabGroup(ObjectIdentifier(group))
+        CommandKeyMonitor.shared.isActive(
+            for: model.anchorWindow,
+            isCommandHeldOverride: isCommandHeldOverride,
+            activeKeyScopeOverride: activeKeyScopeOverride
+        )
+    }
+
+    private func updateChromeShortcutBadges(show: Bool, tabCount: Int) {
+        let bindings = MainWindowCommandShortcutBindings.live(config: ghostty?.config)
+        let tabNavHint = (show && tabCount > 1) ? (bindings.tabNavigationPair ?? "") : ""
+        let projectsBadgeChanged = (projectsShortcutBadge.shortcut != tabNavHint)
+        projectsShortcutBadge.shortcut = tabNavHint
+
+        let newAgentHint = show ? bindings.newAgent : nil
+        let newTabHint = show ? bindings.newTab : nil
+        newAgentFooterButton.shortcutHint = newAgentHint
+        newTabFooterButton.shortcutHint = newTabHint
+
+        let showCompactBadges = show && !isExpanded
+        let compactAgentText = showCompactBadges ? (newAgentHint ?? "") : ""
+        let compactTabText = showCompactBadges ? (newTabHint ?? "") : ""
+        let compactChanged = (compactNewAgentShortcutBadge.shortcut != compactAgentText)
+            || (compactNewTabShortcutBadge.shortcut != compactTabText)
+        compactNewAgentShortcutBadge.shortcut = compactAgentText
+        compactNewTabShortcutBadge.shortcut = compactTabText
+        compactNewAgentButton.alphaValue = compactAgentText.isEmpty ? 1.0 : 0.2
+        compactNewTabButton.alphaValue = compactTabText.isEmpty ? 1.0 : 0.2
+
+        if projectsBadgeChanged || compactChanged {
+            needsLayout = true
         }
-        return scope == .window(ObjectIdentifier(anchor))
     }
 
     private func updateVisibleShortcutBadges(
@@ -2404,6 +2473,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         )
         let autoGroup = verticalTabRailAutoGroupEnabled()
         let currentTabs = model.tabs
+        updateChromeShortcutBadges(show: show, tabCount: currentTabs.count)
         let visibleRange = tableView.rows(in: tableView.visibleRect)
         let visibleRows = visibleRange.length > 0
             ? (visibleRange.location..<(visibleRange.location + visibleRange.length))
@@ -3820,10 +3890,18 @@ private final class RailNewTabFooterButton: NSView {
             needsLayout = true
         }
     }
+    var shortcutHint: String? {
+        didSet {
+            guard shortcutHint != oldValue else { return }
+            shortcutBadge.shortcut = shortcutHint ?? ""
+            needsLayout = true
+        }
+    }
 
     private let accentTinted: Bool
     private let plusIcon = NSImageView(frame: .zero)
     private let titleLabel: NSTextField
+    private let shortcutBadge: AppKitShortcutKeycapView
     private var isHovered = false
     private var isPressed = false
     private var trackingAreaRef: NSTrackingArea?
@@ -3835,6 +3913,7 @@ private final class RailNewTabFooterButton: NSView {
     ) {
         self.accentTinted = accentTinted
         self.titleLabel = NSTextField(labelWithString: title)
+        self.shortcutBadge = AppKitShortcutKeycapView(style: accentTinted ? .accent : .inline)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 8
@@ -3851,6 +3930,8 @@ private final class RailNewTabFooterButton: NSView {
         titleLabel.textColor = .secondaryLabelColor
         titleLabel.lineBreakMode = .byTruncatingTail
         addSubview(titleLabel)
+
+        addSubview(shortcutBadge)
 
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
@@ -3885,6 +3966,7 @@ private final class RailNewTabFooterButton: NSView {
                 plusIcon.contentTintColor = textColor
                 titleLabel.textColor = textColor
             }
+            shortcutBadge.refreshAppearance()
             CATransaction.commit()
         }
     }
@@ -3892,7 +3974,11 @@ private final class RailNewTabFooterButton: NSView {
     override func layout() {
         super.layout()
         let iconSize: CGFloat = 12
+        let hasBadge = !shortcutBadge.isHidden
+        let badgeSize = hasBadge ? shortcutBadge.intrinsicContentSize : .zero
+
         if showsTitle {
+            plusIcon.alphaValue = 1.0
             plusIcon.frame = CGRect(
                 x: 10,
                 y: floor((bounds.height - iconSize) * 0.5),
@@ -3900,13 +3986,35 @@ private final class RailNewTabFooterButton: NSView {
                 height: iconSize
             )
             let textX = plusIcon.frame.maxX + 6
+            var trailingLimit = bounds.width - 10
+            if hasBadge && bounds.width >= textX + badgeSize.width + 26 {
+                shortcutBadge.frame = CGRect(
+                    x: bounds.width - badgeSize.width - 7,
+                    y: floor((bounds.height - badgeSize.height) * 0.5),
+                    width: badgeSize.width,
+                    height: badgeSize.height
+                )
+                trailingLimit = shortcutBadge.frame.minX - 5
+            } else if hasBadge {
+                let bw = min(badgeSize.width, max(0, bounds.width - 6))
+                shortcutBadge.frame = CGRect(
+                    x: floor((bounds.width - bw) * 0.5),
+                    y: floor((bounds.height - badgeSize.height) * 0.5),
+                    width: bw,
+                    height: badgeSize.height
+                )
+                titleLabel.frame = .zero
+                plusIcon.alphaValue = 0.16
+                return
+            }
             titleLabel.frame = CGRect(
                 x: textX,
                 y: floor((bounds.height - 15) * 0.5),
-                width: max(0, bounds.width - textX - 10),
+                width: max(0, trailingLimit - textX),
                 height: 15
             )
         } else {
+            plusIcon.alphaValue = hasBadge ? 0.16 : 1.0
             plusIcon.frame = CGRect(
                 x: floor((bounds.width - iconSize) * 0.5),
                 y: floor((bounds.height - iconSize) * 0.5),
@@ -3914,6 +4022,15 @@ private final class RailNewTabFooterButton: NSView {
                 height: iconSize
             )
             titleLabel.frame = .zero
+            if hasBadge {
+                let bw = min(badgeSize.width, max(0, bounds.width - 4))
+                shortcutBadge.frame = CGRect(
+                    x: floor((bounds.width - bw) * 0.5),
+                    y: floor((bounds.height - badgeSize.height) * 0.5),
+                    width: bw,
+                    height: badgeSize.height
+                )
+            }
         }
     }
 
@@ -4534,7 +4651,7 @@ final class VerticalTabRowCellView: NSTableCellView {
     var splitSegmentFramesForTesting: [CGRect] {
         splitSegmentLabels.prefix(segments.count).map(\.frame)
     }
-    private let shortcutLabel = NSTextField(labelWithString: "")
+    private let shortcutBadge = AppKitShortcutKeycapView(style: .inline)
     private let reclaimedPill = NSView(frame: .zero)
     private let reclaimedPillLabel = NSTextField(labelWithString: "")
     private let closeButton = NSButton(frame: .zero)
@@ -4582,11 +4699,7 @@ final class VerticalTabRowCellView: NSTableCellView {
         titleLabel.allowsDefaultTighteningForTruncation = false
         pillBackground.addSubview(titleLabel)
 
-        shortcutLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        shortcutLabel.textColor = .secondaryLabelColor
-        shortcutLabel.alignment = .right
-        shortcutLabel.isHidden = true
-        pillBackground.addSubview(shortcutLabel)
+        pillBackground.addSubview(shortcutBadge)
 
         reclaimedPill.wantsLayer = true
         reclaimedPill.layer?.cornerCurve = .continuous
@@ -4708,13 +4821,7 @@ final class VerticalTabRowCellView: NSTableCellView {
     }
 
     func updateShortcutHint(_ hint: String?) {
-        if let hint, !hint.isEmpty {
-            shortcutLabel.stringValue = hint
-            shortcutLabel.isHidden = false
-        } else {
-            shortcutLabel.stringValue = ""
-            shortcutLabel.isHidden = true
-        }
+        shortcutBadge.shortcut = hint ?? ""
         needsLayout = true
     }
 
@@ -4809,6 +4916,7 @@ final class VerticalTabRowCellView: NSTableCellView {
             }
 
             closeButton.isHidden = !isHovered
+            shortcutBadge.refreshAppearance()
             rebuildTitleAttributedString()
             CATransaction.commit()
         }
@@ -4967,21 +5075,22 @@ final class VerticalTabRowCellView: NSTableCellView {
                 height: btnSize
             )
             trailingX = closeButton.frame.minX - 6
-            shortcutLabel.isHidden = true
+            shortcutBadge.isHidden = true
             reclaimedPill.isHidden = true
-        } else if !shortcutLabel.stringValue.isEmpty {
-            shortcutLabel.isHidden = false
+        } else if !shortcutBadge.shortcut.isEmpty {
+            shortcutBadge.isHidden = false
             reclaimedPill.isHidden = true
-            let bw = min(38, AppKitTabRailMetrics.fullTextFieldWidth(shortcutLabel))
-            shortcutLabel.frame = CGRect(
-                x: pb.width - bw - 6,
-                y: floor((pb.height - 14) * 0.5),
+            let sz = shortcutBadge.intrinsicContentSize
+            let bw = min(44, sz.width)
+            shortcutBadge.frame = CGRect(
+                x: pb.width - bw - 5,
+                y: floor((pb.height - sz.height) * 0.5),
                 width: bw,
-                height: 14
+                height: sz.height
             )
-            trailingX = shortcutLabel.frame.minX - 6
+            trailingX = shortcutBadge.frame.minX - 5
         } else if !reclaimedPillLabel.stringValue.isEmpty {
-            shortcutLabel.isHidden = true
+            shortcutBadge.isHidden = true
             reclaimedPill.isHidden = false
             let pillTextW = AppKitTabRailMetrics.fullTextFieldWidth(reclaimedPillLabel)
             let pillW = pillTextW + 6
@@ -4996,7 +5105,7 @@ final class VerticalTabRowCellView: NSTableCellView {
             reclaimedPillLabel.frame = CGRect(x: 0, y: 1, width: pillW, height: pillH - 2)
             trailingX = reclaimedPill.frame.minX - 6
         } else {
-            shortcutLabel.isHidden = true
+            shortcutBadge.isHidden = true
             reclaimedPill.isHidden = true
         }
 
@@ -5043,6 +5152,8 @@ private final class VerticalCompactTabCellView: NSTableCellView {
     private let dashedBorderLayer = CAShapeLayer()
     private let iconView = NSImageView(frame: .zero)
     private let statusDot = NSView(frame: .zero)
+    private let shortcutBadge = AppKitShortcutKeycapView(style: .compactOverlay)
+    private var baseToolTip: String = ""
 
     private var isSelectedVisual = false
     private var isHovered = false
@@ -5078,6 +5189,8 @@ private final class VerticalCompactTabCellView: NSTableCellView {
         statusDot.layer?.cornerRadius = TabRailCompactMetrics.statusDotSize * 0.5
         statusDot.isHidden = true
         tileView.addSubview(statusDot)
+
+        tileView.addSubview(shortcutBadge)
     }
 
     @available(*, unavailable)
@@ -5109,7 +5222,8 @@ private final class VerticalCompactTabCellView: NSTableCellView {
 
         let symbol = tab.residencyState.compactSymbolName
         iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tab.title)
-        toolTip = VerticalTabRail.displayTitle(tab.title, agentSessionTitle: tab.agentSessionTitle)
+        baseToolTip = VerticalTabRail.displayTitle(tab.title, agentSessionTitle: tab.agentSessionTitle)
+        toolTip = baseToolTip
 
         updateShortcutHint(shortcutHint)
         refreshAppearance()
@@ -5129,12 +5243,13 @@ private final class VerticalCompactTabCellView: NSTableCellView {
     }
 
     func updateShortcutHint(_ hint: String?) {
-        if let hint, !hint.isEmpty, let existing = toolTip {
-            let suffix = " (" + hint + ")"
-            if !existing.hasSuffix(suffix) {
-                toolTip = existing + suffix
-            }
-        }
+        let trimmed = hint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        shortcutBadge.shortcut = trimmed
+        iconView.alphaValue = trimmed.isEmpty ? 1.0 : 0.18
+        toolTip = trimmed.isEmpty
+            ? baseToolTip
+            : ShortcutTooltipFormatter.tooltip(baseToolTip, shortcut: trimmed)
+        needsLayout = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -5217,6 +5332,7 @@ private final class VerticalCompactTabCellView: NSTableCellView {
                 statusDot.isHidden = true
             }
 
+            shortcutBadge.refreshAppearance()
             CATransaction.commit()
         }
     }
@@ -5248,6 +5364,16 @@ private final class VerticalCompactTabCellView: NSTableCellView {
         let dotSize = TabRailCompactMetrics.statusDotSize
         let dotPad: CGFloat = isSubGroup ? 3 : TabRailCompactMetrics.statusDotPadding
         statusDot.frame = CGRect(x: tile - dotSize - dotPad, y: dotPad, width: dotSize, height: dotSize)
+        if !shortcutBadge.isHidden {
+            let sz = shortcutBadge.intrinsicContentSize
+            let bw = min(sz.width, tile + 4)
+            shortcutBadge.frame = CGRect(
+                x: floor((tile - bw) * 0.5),
+                y: floor((tile - sz.height) * 0.5),
+                width: bw,
+                height: sz.height
+            )
+        }
     }
 }
 

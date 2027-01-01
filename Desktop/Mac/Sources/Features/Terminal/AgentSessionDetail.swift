@@ -4672,6 +4672,13 @@ struct AgentSessionDetailView: View {
             }
             .buttonStyle(.plain)
             .help(ShortcutTooltipFormatter.tooltip(String(localized: "Toggle Search"), shortcut: "⌘F"))
+            .commandShortcutOverlayBadge(
+                "⌘F",
+                style: .overlay,
+                alignment: .bottom,
+                compact: true,
+                offset: CGSize(width: 0, height: 7)
+            )
             .accessibilityIdentifier("agent-detail-search-button")
 
             let isSessionActive = (liveState != nil) || AgentSessionActions.isActiveSession(rootRecord)
@@ -4851,6 +4858,13 @@ struct AgentSessionDetailView: View {
             }
             .buttonStyle(.plain)
             .help(ShortcutTooltipFormatter.tooltip(String(localized: "View in Terminal"), shortcut: "⇧⌘E"))
+            .commandShortcutOverlayBadge(
+                "⇧⌘E",
+                style: .accent,
+                alignment: .bottomTrailing,
+                compact: true,
+                offset: CGSize(width: 0, height: 7)
+            )
             .accessibilityIdentifier("agent-detail-open-terminal-button")
         }
     }
@@ -4875,6 +4889,18 @@ struct AgentSessionDetailView: View {
                     ?? (allowsEscapeToClose
                         ? ShortcutTooltipFormatter.tooltip(String(localized: "Close"), shortcut: "Esc")
                         : String(localized: "Close"))
+            )
+            .commandShortcutOverlayBadge(
+                !allowsEscapeToClose
+                    ? ShortcutTooltipFormatter.shortcutDisplay(
+                        forGhosttyAction: "close_surface",
+                        fallback: "⌘W"
+                    )
+                    : nil,
+                style: .overlay,
+                alignment: .bottom,
+                compact: true,
+                offset: CGSize(width: 0, height: 7)
             )
             .accessibilityIdentifier("agent-detail-close-button")
         }
@@ -4933,6 +4959,14 @@ struct AgentSessionDetailView: View {
                 .buttonStyle(.plain)
                 .disabled(nativeSearchMatchCount == 0)
                 .help(ShortcutTooltipFormatter.tooltip(String(localized: "Previous Match"), shortcut: "⇧⌘G"))
+                .commandShortcutOverlayBadge(
+                    "⇧⌘G",
+                    style: .overlay,
+                    alignment: .top,
+                    compact: true,
+                    offset: CGSize(width: 0, height: -14),
+                    isEnabled: nativeSearchMatchCount > 0
+                )
 
                 Button(action: selectNextSearchMatch) {
                     Image(systemName: "chevron.down")
@@ -4941,6 +4975,14 @@ struct AgentSessionDetailView: View {
                 .buttonStyle(.plain)
                 .disabled(nativeSearchMatchCount == 0)
                 .help(ShortcutTooltipFormatter.tooltip(String(localized: "Next Match"), shortcut: "⌘G"))
+                .commandShortcutOverlayBadge(
+                    "⌘G",
+                    style: .overlay,
+                    alignment: .top,
+                    compact: true,
+                    offset: CGSize(width: 0, height: -14),
+                    isEnabled: nativeSearchMatchCount > 0
+                )
 
                 Button {
                     if hasSearchQuery {

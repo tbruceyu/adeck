@@ -1399,12 +1399,19 @@ private struct VerticalTabRailContent: View {
                         }
                     }
 
+                let hint = shortcutHint(tab)
                 Image(systemName: state.compactSymbolName)
                     .font(.system(
                         size: size < 30 ? 11.5 : TabRailCompactMetrics.iconFontSize,
                         weight: isEffectivelySelected ? .semibold : .regular))
                     .foregroundStyle(iconColor)
+                    .opacity(hint == nil ? 1 : 0.18)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if let hint {
+                    CommandShortcutKeycapBadge(shortcut: hint, style: .overlay, compact: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
 
                 if let statusColor = compactStatusColor(tab) {
                     Circle()
@@ -1456,6 +1463,16 @@ private struct VerticalTabRailContent: View {
                 ghosttyAction: "new_tab",
                 fallback: "⌘T"
             )
+        )
+        .commandShortcutOverlayBadge(
+            ShortcutTooltipFormatter.shortcutDisplay(
+                forGhosttyAction: "new_tab",
+                fallback: "⌘T",
+                config: ghostty?.config
+            ),
+            style: .overlay,
+            alignment: .center,
+            compact: true
         )
         .padding(.vertical, TabRailCompactMetrics.newTabVerticalPadding)
     }
@@ -2561,6 +2578,14 @@ private struct VerticalTabRailContent: View {
                 Text("New Tab")
                     .font(.system(size: 12))
                 Spacer(minLength: 0)
+                if commandKeyMonitor.isCommandHeld && isTabGroupKey,
+                   let shortcut = ShortcutTooltipFormatter.shortcutDisplay(
+                       forGhosttyAction: "new_tab",
+                       fallback: "⌘T",
+                       config: ghostty?.config
+                   ) {
+                    CommandShortcutKeycapBadge(shortcut: shortcut, style: .inline, compact: true)
+                }
             }
             .padding(.horizontal, 12)
             .frame(height: 36)
@@ -3114,11 +3139,13 @@ struct TabGroup: Identifiable {
 }
 
 /// Tracks whether the Command key is currently held and which window or native
-/// tab group currently owns key focus, so the rail can reveal per-tab keyboard
-/// shortcut hints (⌘1…⌘9) without flickering across intra-group tab switches.
+/// tab group currently owns key focus, so main-window controls and the floating
+/// shortcut bar can reveal keyboard shortcut hints without flickering across
+/// intra-group tab switches.
 @MainActor
 final class CommandKeyMonitor: ObservableObject {
     static let shared = CommandKeyMonitor()
+    static let defaultHintBarDelay: TimeInterval = 0.14
 
     /// Identifies the active key scope without retaining any `NSWindow` or
     /// `NSWindowTabGroup`. Two tabs in the same `NSWindowTabGroup` share the
@@ -3131,13 +3158,24 @@ final class CommandKeyMonitor: ObservableObject {
     }
 
     @Published private(set) var isCommandHeld = false
+    /// Becomes `true` once Command has been held past `hintBarDelay` without an
+    /// intervening chord key press, preventing quick `⌘C`/`⌘V` strokes from
+    /// flashing the bottom floating shortcut bar.
+    @Published private(set) var isCommandHintBarVisible = false
     @Published private(set) var activeKeyScope: ActiveKeyScope = .none
 
+    private let hintBarDelay: TimeInterval
     private var activeLeaseCount = 0
     private var monitor: Any?
+    private var keyDownMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private var keyWindowObservers: [NSObjectProtocol] = []
     private var resignKeyReconcileWorkItem: DispatchWorkItem?
+    private var hintBarShowWorkItem: DispatchWorkItem?
+
+    init(hintBarDelay: TimeInterval = CommandKeyMonitor.defaultHintBarDelay) {
+        self.hintBarDelay = max(0, hintBarDelay)
+    }
 
     static func keyScope(for window: NSWindow?) -> ActiveKeyScope {
         guard let window else { return .none }
@@ -3145,6 +3183,28 @@ final class CommandKeyMonitor: ObservableObject {
             return .tabGroup(ObjectIdentifier(group))
         }
         return .window(ObjectIdentifier(window))
+    }
+
+    func isActive(
+        for window: NSWindow?,
+        isCommandHeldOverride: Bool? = nil,
+        activeKeyScopeOverride: ActiveKeyScope? = nil
+    ) -> Bool {
+        let held = isCommandHeldOverride ?? isCommandHeld
+        guard held, let window else { return false }
+        let scope = activeKeyScopeOverride ?? activeKeyScope
+        return scope == Self.keyScope(for: window)
+    }
+
+    func isHintBarActive(
+        for window: NSWindow?,
+        isHintBarVisibleOverride: Bool? = nil,
+        activeKeyScopeOverride: ActiveKeyScope? = nil
+    ) -> Bool {
+        let visible = isHintBarVisibleOverride ?? isCommandHintBarVisible
+        guard visible, let window else { return false }
+        let scope = activeKeyScopeOverride ?? activeKeyScope
+        return scope == Self.keyScope(for: window)
     }
 
     /// Acquires a shared lease on the monitor, starting it on the first active
@@ -3177,6 +3237,16 @@ final class CommandKeyMonitor: ObservableObject {
                 MainActor.assumeIsolated { self?.updateCommandHeld(held) }
             } else {
                 Task { @MainActor [weak self] in self?.updateCommandHeld(held) }
+            }
+            return event
+        }
+        keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.modifierFlags.contains(.command) {
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { self?.handleKeyDownWhileCommandHeld() }
+                } else {
+                    Task { @MainActor [weak self] in self?.handleKeyDownWhileCommandHeld() }
+                }
             }
             return event
         }
@@ -3228,8 +3298,12 @@ final class CommandKeyMonitor: ObservableObject {
     func stop() {
         resignKeyReconcileWorkItem?.cancel()
         resignKeyReconcileWorkItem = nil
+        hintBarShowWorkItem?.cancel()
+        hintBarShowWorkItem = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        if let keyDownMonitor { NSEvent.removeMonitor(keyDownMonitor) }
+        keyDownMonitor = nil
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
         for observer in keyWindowObservers { NotificationCenter.default.removeObserver(observer) }
@@ -3239,6 +3313,16 @@ final class CommandKeyMonitor: ObservableObject {
     }
 
     var isRunning: Bool { monitor != nil }
+
+    func handleKeyDownWhileCommandHeld() {
+        // Cancel a still-pending bar reveal so quick chords like ⌘C/⌘V never
+        // flash the floating bar, while keeping an already-visible bar open so
+        // users can hold ⌘ and step through ⌘[/⌘] or ⇧⌘E continuously.
+        if !isCommandHintBarVisible {
+            hintBarShowWorkItem?.cancel()
+            hintBarShowWorkItem = nil
+        }
+    }
 
     func handleWindowDidBecomeKey(_ window: NSWindow?, commandHeldOverride: Bool? = nil) {
         resignKeyReconcileWorkItem?.cancel()
@@ -3274,6 +3358,29 @@ final class CommandKeyMonitor: ObservableObject {
     func updateCommandHeld(_ held: Bool) {
         guard held != isCommandHeld else { return }
         isCommandHeld = held
+        hintBarShowWorkItem?.cancel()
+        hintBarShowWorkItem = nil
+        if held {
+            if hintBarDelay <= 0 {
+                if !isCommandHintBarVisible {
+                    isCommandHintBarVisible = true
+                }
+            } else {
+                let work = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.isCommandHeld else { return }
+                        self.hintBarShowWorkItem = nil
+                        if !self.isCommandHintBarVisible {
+                            self.isCommandHintBarVisible = true
+                        }
+                    }
+                }
+                hintBarShowWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + hintBarDelay, execute: work)
+            }
+        } else if isCommandHintBarVisible {
+            isCommandHintBarVisible = false
+        }
     }
 
     private func updateActiveKeyScope(_ scope: ActiveKeyScope) {
@@ -3288,7 +3395,9 @@ final class CommandKeyMonitor: ObservableObject {
 
     deinit {
         resignKeyReconcileWorkItem?.cancel()
+        hintBarShowWorkItem?.cancel()
         if let monitor { NSEvent.removeMonitor(monitor) }
+        if let keyDownMonitor { NSEvent.removeMonitor(keyDownMonitor) }
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         for observer in keyWindowObservers { NotificationCenter.default.removeObserver(observer) }
     }
@@ -4063,12 +4172,14 @@ private struct TabRow: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
             } else if let shortcutHint {
-                Text(shortcutHint)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                    .accessibilityLabel("Keyboard shortcut")
-                    .accessibilityValue(shortcutHint)
+                CommandShortcutKeycapBadge(
+                    shortcut: shortcutHint,
+                    style: .inline,
+                    compact: true
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Keyboard shortcut")
+                .accessibilityValue(shortcutHint)
             } else if let badgeTitle = tab.residencyState.badgeTitle {
                 reclaimedBadge(title: badgeTitle)
             }

@@ -1218,6 +1218,14 @@ struct AdeckDaemonConversationTranscriptView: View {
                 .buttonStyle(.plain)
                 .disabled(nativeSearchMatchCount == 0)
                 .help(ShortcutTooltipFormatter.tooltip(String(localized: "Previous Match"), shortcut: "⇧⌘G"))
+                .commandShortcutOverlayBadge(
+                    "⇧⌘G",
+                    style: .overlay,
+                    alignment: .top,
+                    compact: true,
+                    offset: CGSize(width: 0, height: -14),
+                    isEnabled: nativeSearchMatchCount > 0
+                )
 
                 Button(action: selectNextSearchMatch) {
                     Image(systemName: "chevron.down")
@@ -1226,6 +1234,14 @@ struct AdeckDaemonConversationTranscriptView: View {
                 .buttonStyle(.plain)
                 .disabled(nativeSearchMatchCount == 0)
                 .help(ShortcutTooltipFormatter.tooltip(String(localized: "Next Match"), shortcut: "⌘G"))
+                .commandShortcutOverlayBadge(
+                    "⌘G",
+                    style: .overlay,
+                    alignment: .top,
+                    compact: true,
+                    offset: CGSize(width: 0, height: -14),
+                    isEnabled: nativeSearchMatchCount > 0
+                )
 
                 Button {
                     if hasSearchQuery {
@@ -3467,6 +3483,13 @@ struct AdeckDaemonInlineSessionView: View {
             }
             .buttonStyle(.plain)
             .help(ShortcutTooltipFormatter.tooltip(String(localized: "Toggle Search"), shortcut: "⌘F"))
+            .commandShortcutOverlayBadge(
+                "⌘F",
+                style: .overlay,
+                alignment: .bottom,
+                compact: true,
+                offset: CGSize(width: 0, height: 7)
+            )
 
             AgentSessionCopyMenuButton(
                 latestResponseText: store.latestAssistantReply(forConversationID: conversationID),

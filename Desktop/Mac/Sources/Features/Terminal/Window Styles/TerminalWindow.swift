@@ -1650,26 +1650,41 @@ extension TerminalWindow {
 
         var body: some View {
             if viewModel.isSurfaceZoomed {
-                VStack {
-                    Button(action: action) {
-                        Image("ResetZoom")
-                            .foregroundColor(viewModel.isMainWindow ? AdeckHighlight.foreground : .secondary)
+                WindowCommandKeyActiveContainer { isCommandActive in
+                    VStack {
+                        HStack(spacing: 4) {
+                            if isCommandActive,
+                               let shortcut = ShortcutTooltipFormatter.shortcutDisplay(
+                                   forGhosttyAction: "toggle_split_zoom",
+                                   fallback: "⇧⌘⏎"
+                               ) {
+                                CommandShortcutKeycapBadge(
+                                    shortcut: shortcut,
+                                    style: .overlay,
+                                    compact: true
+                                )
+                            }
+                            Button(action: action) {
+                                Image("ResetZoom")
+                                    .foregroundColor(viewModel.isMainWindow ? AdeckHighlight.foreground : .secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(
+                                ShortcutTooltipFormatter.tooltip(
+                                    String(localized: "Reset Split Zoom"),
+                                    ghosttyAction: "toggle_split_zoom"
+                                )
+                            )
+                            .frame(width: 20, height: 20)
+                        }
+                        Spacer()
                     }
-                    .buttonStyle(.plain)
-                    .help(
-                        ShortcutTooltipFormatter.tooltip(
-                            String(localized: "Reset Split Zoom"),
-                            ghosttyAction: "toggle_split_zoom"
-                        )
-                    )
-                    .frame(width: 20, height: 20)
-                    Spacer()
+                    // With a toolbar, the window title is taller, so we need more padding
+                    // to properly align.
+                    .padding(.top, viewModel.accessoryTopPadding)
+                    // We always need space at the end of the titlebar
+                    .padding(.trailing, 10)
                 }
-                // With a toolbar, the window title is taller, so we need more padding
-                // to properly align.
-                .padding(.top, viewModel.accessoryTopPadding)
-                // We always need space at the end of the titlebar
-                .padding(.trailing, 10)
             }
         }
     }

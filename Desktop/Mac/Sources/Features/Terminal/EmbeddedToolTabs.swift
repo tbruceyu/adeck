@@ -2885,137 +2885,160 @@ struct EmbeddedToolTabBarView: View {
         return !lhsElevated && !rhsElevated
     }
 
+    private func resolvedNavigationTargets(isCommandActive: Bool) -> SplitAndToolTabShortcutResolver.ResolvedTargets {
+        guard isCommandActive else { return .empty }
+        let bindings = MainWindowCommandShortcutBindings.live(config: deck.controller?.ghostty.config)
+        let leaves = deck.controller?.surfaceTree.root?.leaves() ?? []
+        let activeSurfaceID = deck.controller?.focusedSurface?.id ?? leaves.first?.id
+        let entries = deck.orderedNavigationEntries(terminalSplitIDs: leaves.map(\.id))
+        let currentTab: EmbeddedToolTabSlotID = deck.activeTabID.map { .tool($0) } ?? .terminal
+        let currentSplit: UUID? = deck.isFocusedGroupShowingToolTab ? nil : activeSurfaceID
+        return SplitAndToolTabShortcutResolver.resolveUnified(
+            entries: entries,
+            currentTab: currentTab,
+            currentSplit: currentSplit,
+            previousShortcut: bindings.previousSplit,
+            nextShortcut: bindings.nextSplit
+        )
+    }
+
     var body: some View {
         let sessions = groupSessions
-        VStack(spacing: 0) {
-            if topInset > 0 {
-                Color.clear.frame(height: topInset)
-            }
-
-            // Refined 1.5pt top focus hairline when split so the active pane is clear at a glance.
-            if deck.isSplit {
-                Rectangle()
-                    .fill(isFocusedGroup ? palette.accent.opacity(0.8) : Color.clear)
-                    .frame(height: 1.5)
-            }
-
-            HStack(spacing: 0) {
-                if group.containsTerminal {
-                    pinnedTerminalTab
-
-                    if !sessions.isEmpty {
-                        Rectangle()
-                            .fill(
-                                shouldShowTerminalSeparator(firstSession: sessions.first)
-                                    ? palette.tabSeparator
-                                    : Color.clear
-                            )
-                            .frame(width: 1, height: 13)
-                            .padding(.horizontal, 5)
-                    }
+        WindowCommandKeyActiveContainer { isCommandActive in
+            let navTargets = resolvedNavigationTargets(isCommandActive: isCommandActive)
+            VStack(spacing: 0) {
+                if topInset > 0 {
+                    Color.clear.frame(height: topInset)
                 }
 
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) {
-                            let distinctMap = fileDistinctFolders
-                            ForEach(Array(sessions.enumerated()), id: \.element.id) { index, tab in
-                                if index > 0 {
-                                    let prev = sessions[index - 1]
-                                    Rectangle()
-                                        .fill(
-                                            shouldShowSeparator(between: prev, and: tab)
-                                                ? palette.tabSeparator
-                                                : Color.clear
-                                        )
-                                        .frame(width: 1, height: 13)
-                                        .padding(.horizontal, 2)
-                                }
+                // Refined 1.5pt top focus hairline when split so the active pane is clear at a glance.
+                if deck.isSplit {
+                    Rectangle()
+                        .fill(isFocusedGroup ? palette.accent.opacity(0.8) : Color.clear)
+                        .frame(height: 1.5)
+                }
 
-                                EmbeddedToolTabItemView(
-                                    deck: deck,
-                                    session: tab,
-                                    groupID: group.id,
-                                    tabIndex: index,
-                                    isActive: group.activeTabID == tab.id,
-                                    isFocusedGroup: isFocusedGroup,
-                                    isHovered: hoveredTabID == tab.id,
-                                    distinctFolder: distinctMap[tab.id],
-                                    workspaceRoot: terminalDirectory,
-                                    palette: palette,
-                                    reduceMotion: reduceMotion,
-                                    canSplit: canSplitActiveItem,
-                                    hasOtherGroups: deck.isSplit,
-                                    hasOtherTabs: sessions.count > 1,
-                                    hasTabsToRight: tab.id != sessions.last?.id,
-                                    onSelect: { deck.selectTab(tab.id) },
-                                    onClose: { deck.closeTab(tab.id) },
-                                    onSplitRight: { deck.splitTab(tab.id, direction: .right) },
-                                    onSplitDown: { deck.splitTab(tab.id, direction: .bottom) },
-                                    onMoveToOtherSplit: { deck.moveTabToSiblingGroup(tab.id) },
-                                    onPopOut: { tab.popOutToFloatingWindow() },
-                                    onJumpToTerminal: { deck.selectTerminal() },
-                                    onCloseOthers: { deck.closeOtherToolTabs(keeping: tab.id) },
-                                    onCloseToRight: { deck.closeToolTabsToRight(of: tab.id) },
-                                    onCloseAllInGroup: { deck.closeAllToolTabs(inGroup: group.id) },
-                                    onMergeSplits: { deck.mergeAllSplits() }
+                HStack(spacing: 0) {
+                    if group.containsTerminal {
+                        pinnedTerminalTab(navigationShortcutHint: navTargets.tabBadges[.terminal])
+
+                        if !sessions.isEmpty {
+                            Rectangle()
+                                .fill(
+                                    shouldShowTerminalSeparator(firstSession: sessions.first)
+                                        ? palette.tabSeparator
+                                        : Color.clear
                                 )
-                                .id(tab.id)
-                                .onHover { inside in
-                                    if inside {
-                                        hoveredTabID = tab.id
-                                    } else if hoveredTabID == tab.id {
-                                        hoveredTabID = nil
+                                .frame(width: 1, height: 13)
+                                .padding(.horizontal, 5)
+                        }
+                    }
+
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 0) {
+                                let distinctMap = fileDistinctFolders
+                                ForEach(Array(sessions.enumerated()), id: \.element.id) { index, tab in
+                                    if index > 0 {
+                                        let prev = sessions[index - 1]
+                                        Rectangle()
+                                            .fill(
+                                                shouldShowSeparator(between: prev, and: tab)
+                                                    ? palette.tabSeparator
+                                                    : Color.clear
+                                            )
+                                            .frame(width: 1, height: 13)
+                                            .padding(.horizontal, 2)
+                                    }
+
+                                    let isActiveTab = group.activeTabID == tab.id
+                                    EmbeddedToolTabItemView(
+                                        deck: deck,
+                                        session: tab,
+                                        groupID: group.id,
+                                        tabIndex: index,
+                                        isActive: isActiveTab,
+                                        isFocusedGroup: isFocusedGroup,
+                                        isHovered: hoveredTabID == tab.id,
+                                        distinctFolder: distinctMap[tab.id],
+                                        workspaceRoot: terminalDirectory,
+                                        palette: palette,
+                                        reduceMotion: reduceMotion,
+                                        canSplit: canSplitActiveItem,
+                                        hasOtherGroups: deck.isSplit,
+                                        hasOtherTabs: sessions.count > 1,
+                                        hasTabsToRight: tab.id != sessions.last?.id,
+                                        navigationShortcutHint: navTargets.tabBadges[.tool(tab.id)],
+                                        closeShortcutHint: (isCommandActive && isFocusedGroup && isActiveTab) ? "⌘W" : nil,
+                                        onSelect: { deck.selectTab(tab.id) },
+                                        onClose: { deck.closeTab(tab.id) },
+                                        onSplitRight: { deck.splitTab(tab.id, direction: .right) },
+                                        onSplitDown: { deck.splitTab(tab.id, direction: .bottom) },
+                                        onMoveToOtherSplit: { deck.moveTabToSiblingGroup(tab.id) },
+                                        onPopOut: { tab.popOutToFloatingWindow() },
+                                        onJumpToTerminal: { deck.selectTerminal() },
+                                        onCloseOthers: { deck.closeOtherToolTabs(keeping: tab.id) },
+                                        onCloseToRight: { deck.closeToolTabsToRight(of: tab.id) },
+                                        onCloseAllInGroup: { deck.closeAllToolTabs(inGroup: group.id) },
+                                        onMergeSplits: { deck.mergeAllSplits() }
+                                    )
+                                    .id(tab.id)
+                                    .onHover { inside in
+                                        if inside {
+                                            hoveredTabID = tab.id
+                                        } else if hoveredTabID == tab.id {
+                                            hoveredTabID = nil
+                                        }
                                     }
                                 }
                             }
+                            .padding(.vertical, 5)
                         }
-                        .padding(.vertical, 5)
-                    }
-                    .onChange(of: group.activeTabID) { _, newID in
-                        guard let newID else { return }
-                        if reduceMotion {
-                            proxy.scrollTo(newID, anchor: .center)
-                        } else {
-                            withAnimation(.easeOut(duration: 0.14)) {
+                        .onChange(of: group.activeTabID) { _, newID in
+                            guard let newID else { return }
+                            if reduceMotion {
                                 proxy.scrollTo(newID, anchor: .center)
+                            } else {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    proxy.scrollTo(newID, anchor: .center)
+                                }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Rectangle()
+                        .fill(palette.tabSeparator)
+                        .frame(width: 1, height: 14)
+                        .padding(.leading, 6)
+                        .padding(.trailing, 4)
+
+                    trailingControls(isCommandActive: isCommandActive)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .frame(height: deck.isSplit ? 34 : 36)
+                .background(
+                    isTabBarDropTargeted
+                        ? palette.accent.opacity(0.14)
+                        : palette.barBg
+                )
+                .onDrop(
+                    of: [.plainText],
+                    delegate: EmbeddedTabBarContainerDropDelegate(
+                        deck: deck,
+                        targetGroupID: group.id,
+                        isTargeted: $isTabBarDropTargeted
+                    )
+                )
 
                 Rectangle()
-                    .fill(palette.tabSeparator)
-                    .frame(width: 1, height: 14)
-                    .padding(.leading, 6)
-                    .padding(.trailing, 4)
-
-                trailingControls
+                    .fill(palette.border)
+                    .frame(height: 1)
             }
-            .padding(.horizontal, 8)
-            .frame(height: deck.isSplit ? 34 : 36)
-            .background(
-                isTabBarDropTargeted
-                    ? palette.accent.opacity(0.14)
-                    : palette.barBg
-            )
-            .onDrop(
-                of: [.plainText],
-                delegate: EmbeddedTabBarContainerDropDelegate(
-                    deck: deck,
-                    targetGroupID: group.id,
-                    isTargeted: $isTabBarDropTargeted
-                )
-            )
-
-            Rectangle()
-                .fill(palette.border)
-                .frame(height: 1)
         }
     }
 
-    private var pinnedTerminalTab: some View {
+    private func pinnedTerminalTab(navigationShortcutHint: String?) -> some View {
         let isActive = group.isShowingTerminal
         let tabShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         return Button {
@@ -3086,6 +3109,12 @@ struct EmbeddedToolTabBarView: View {
                     lineWidth: 0.75
                 )
             )
+            .overlay(alignment: .trailing) {
+                if let hint = navigationShortcutHint, !hint.isEmpty {
+                    CommandShortcutKeycapBadge(shortcut: hint, style: .overlay, compact: true)
+                        .padding(.trailing, 5)
+                }
+            }
             .contentShape(Rectangle())
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isTerminalHovered)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isActive)
@@ -3157,7 +3186,7 @@ struct EmbeddedToolTabBarView: View {
         return parts.joined(separator: "\n")
     }
 
-    private var trailingControls: some View {
+    private func trailingControls(isCommandActive: Bool) -> some View {
         HStack(spacing: 2) {
             if canSplitActiveItem {
                 EmbeddedToolTabToolbarButton(
@@ -3185,11 +3214,19 @@ struct EmbeddedToolTabBarView: View {
                     iconSize: 11,
                     isHighlighted: isZoomed,
                     palette: palette,
-                    help: isZoomed
-                        ? String(localized: "Restore Split Layout")
-                        : String(localized: "Expand Split Pane")
+                    help: ShortcutTooltipFormatter.tooltip(
+                        isZoomed
+                            ? String(localized: "Restore Split Layout")
+                            : String(localized: "Expand Split Pane"),
+                        shortcut: "⇧⌘⏎"
+                    )
                 ) {
                     deck.toggleZoom(groupID: group.id)
+                }
+                .overlay(alignment: .center) {
+                    if isCommandActive {
+                        CommandShortcutKeycapBadge(shortcut: "⇧⌘⏎", style: .overlay, compact: true)
+                    }
                 }
             }
 
@@ -3402,6 +3439,8 @@ private struct EmbeddedToolTabItemView: View {
     let hasOtherGroups: Bool
     let hasOtherTabs: Bool
     let hasTabsToRight: Bool
+    let navigationShortcutHint: String?
+    let closeShortcutHint: String?
     let onSelect: () -> Void
     let onClose: () -> Void
     let onSplitRight: () -> Void
@@ -3522,6 +3561,12 @@ private struct EmbeddedToolTabItemView: View {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(palette.accent)
                     .frame(width: 2, height: 18)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if let badge = navigationShortcutHint ?? closeShortcutHint, !badge.isEmpty {
+                CommandShortcutKeycapBadge(shortcut: badge, style: .overlay, compact: true)
+                    .padding(.trailing, 5)
             }
         }
         .contentShape(Rectangle())

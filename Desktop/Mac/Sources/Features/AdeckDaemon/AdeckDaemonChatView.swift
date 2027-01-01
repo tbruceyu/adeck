@@ -1116,6 +1116,13 @@ struct AdeckDaemonChatView: View {
             }
             .buttonStyle(.plain)
             .help(ShortcutTooltipFormatter.tooltip(String(localized: "Toggle Search"), shortcut: "⌘F"))
+            .commandShortcutOverlayBadge(
+                "⌘F",
+                style: .overlay,
+                alignment: .bottom,
+                compact: true,
+                offset: CGSize(width: 0, height: 7)
+            )
 
             if let copyConvID = store.selectedConversationID ?? store.snapshot?.id,
                !copyConvID.isEmpty {

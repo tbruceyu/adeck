@@ -3107,8 +3107,16 @@ struct WincGitChangesPanelView: View {
                     .help(
                         ShortcutTooltipFormatter.tooltip(
                             commitAmend ? String(localized: "Amend") : String(localized: "Commit"),
-                            shortcut: "⌘↩"
+                            shortcut: "⌘⏎"
                         )
+                    )
+                    .commandShortcutOverlayBadge(
+                        "⌘⏎",
+                        style: .overlay,
+                        alignment: .topTrailing,
+                        compact: true,
+                        offset: CGSize(width: 4, height: -8),
+                        isEnabled: canCommit
                     )
 
                     Rectangle()

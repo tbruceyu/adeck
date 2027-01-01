@@ -89,6 +89,15 @@ window code (full tab-layering & floating-pinning mechanics:
     keyboard shortcut MUST expose that shortcut in its tooltip/hint via
     `ShortcutTooltipFormatter` (`"<Action> (<Shortcut>)"`, resolving Ghostty
     keybinds dynamically so user overrides and unbindings stay honest).
+  - Holding `⌘` in the active main `TerminalWindow` reveals in-place keycap
+    badges across wired main-window controls (`CommandKeyMonitor.shared` +
+    `CommandShortcutHints`: left rail `⌘1…⌘9`, `⇧⌘[ / ]`, `⌥⌘T`, `⌘T`, top
+    embedded tool tabs & split panes `⌘[`/`⌘]`, `⌘W`, `⇧⌘⏎`, Agent switch
+    `⇧⌘E`, search `⌘F`/`⇧⌘G`/`⌘G`, Git Commit `⌘⏎`, and titlebar Reset Zoom)
+    with zero layout shift, plus a passive hit-test-transparent bottom floating
+    shortcut bar after a short hold delay (~140 ms, cancelled on early chord
+    `keyDown` so quick `⌘C`/`⌘V` strokes never flash it) listing only actions
+    currently valid for the active workspace mode.
   - Never display a shortcut hint in a button, menu, or tooltip unless that
     exact shortcut is wired and works in that focus state.
 
