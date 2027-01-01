@@ -475,5 +475,28 @@ struct EmbeddedToolTabsTests {
         #expect(lightResolved.resolvedBaseBg.isLightColor)
         #expect(!lightResolved.resolvedBaseFg.isLightColor)
     }
+
+    @Test
+    func darkActiveTabStaysFlushWithTerminalCanvasAndAboveBarStrip() throws {
+        let slateBg = Color(red: 0x1C / 255.0, green: 0x20 / 255.0, blue: 0x26 / 255.0)
+        let slateFg = Color(red: 0xE6 / 255.0, green: 0xEB / 255.0, blue: 0xF2 / 255.0)
+
+        let palette = EmbeddedToolTabPalette.resolve(
+            themeBackground: slateBg,
+            themeForeground: slateFg,
+            colorScheme: .dark
+        )
+
+        let base = palette.resolvedBaseBg
+        let bar = try #require(NSColor(palette.barBg).usingColorSpace(.sRGB))
+        let hover = try #require(NSColor(palette.hoverTabBg).usingColorSpace(.sRGB))
+        let active = try #require(NSColor(palette.activeTabBg).usingColorSpace(.sRGB))
+
+        // Active tab stays nearly seamless with the terminal background (no bright gray pill)
+        // while remaining clearly brighter than the recessed bar strip.
+        #expect(active.luminance > bar.luminance)
+        #expect(hover.luminance > bar.luminance)
+        #expect(abs(active.luminance - base.luminance) < 0.025)
+    }
 }
 #endif

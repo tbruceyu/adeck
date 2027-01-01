@@ -2680,11 +2680,8 @@ struct EmbeddedToolTabPalette {
     let barBg: Color
     let activeTabBg: Color
     let activeTabBgUnfocused: Color
-    let activeTabTopSheen: Color
-    let activeTabBorder: Color
-    let activeTabBorderUnfocused: Color
-    let activeTabShadow: Color
     let hoverBg: Color
+    let hoverTabBg: Color
     let closeHoverBg: Color
     let pillBg: Color
     let textActive: Color
@@ -2741,9 +2738,12 @@ struct EmbeddedToolTabPalette {
         let pureWhite = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
 
         if isDark {
-            let barSurface = blendSRGB(from: bg, to: pureBlack, fraction: 0.16)
-            let activeSurface = blendSRGB(from: bg, to: fg, fraction: 0.085)
-            let unfocusedSurface = blendSRGB(from: bg, to: fg, fraction: 0.045)
+            // Recessed bar strip with a flush active tab that blends seamlessly
+            // into the terminal/editor surface below (no raised gray pill).
+            let barSurface = blendSRGB(from: bg, to: pureBlack, fraction: 0.22)
+            let activeSurface = blendSRGB(from: bg, to: fg, fraction: 0.015)
+            let unfocusedSurface = blendSRGB(from: bg, to: pureBlack, fraction: 0.08)
+            let hoverSurface = blendSRGB(from: barSurface, to: fg, fraction: 0.045)
             return Self(
                 isDark: true,
                 resolvedBaseBg: bg,
@@ -2751,29 +2751,27 @@ struct EmbeddedToolTabPalette {
                 barBg: Color(nsColor: barSurface),
                 activeTabBg: Color(nsColor: activeSurface),
                 activeTabBgUnfocused: Color(nsColor: unfocusedSurface),
-                activeTabTopSheen: fgColor.opacity(0.075),
-                activeTabBorder: fgColor.opacity(0.13),
-                activeTabBorderUnfocused: fgColor.opacity(0.065),
-                activeTabShadow: Color.black.opacity(0.28),
-                hoverBg: fgColor.opacity(0.06),
-                closeHoverBg: fgColor.opacity(0.12),
-                pillBg: fgColor.opacity(0.09),
-                textActive: fgColor.opacity(0.95),
-                textActiveUnfocused: fgColor.opacity(0.72),
-                textInactive: fgColor.opacity(0.55),
+                hoverBg: fgColor.opacity(0.055),
+                hoverTabBg: Color(nsColor: hoverSurface),
+                closeHoverBg: fgColor.opacity(0.11),
+                pillBg: fgColor.opacity(0.085),
+                textActive: fgColor.opacity(0.94),
+                textActiveUnfocused: fgColor.opacity(0.68),
+                textInactive: fgColor.opacity(0.54),
                 textHovered: fgColor.opacity(0.84),
-                textDim: fgColor.opacity(0.38),
-                iconActive: fgColor.opacity(0.86),
-                iconInactive: fgColor.opacity(0.46),
+                textDim: fgColor.opacity(0.36),
+                iconActive: AdeckHighlight.darkForeground,
+                iconInactive: fgColor.opacity(0.44),
                 iconHovered: fgColor.opacity(0.76),
-                tabSeparator: fgColor.opacity(0.10),
+                tabSeparator: fgColor.opacity(0.08),
                 border: fgColor.opacity(0.085),
                 accent: AdeckHighlight.darkAccent
             )
         } else {
-            let barSurface = blendSRGB(from: bg, to: fg, fraction: 0.055)
-            let activeSurface = blendSRGB(from: bg, to: pureWhite, fraction: 0.68)
+            let barSurface = blendSRGB(from: bg, to: fg, fraction: 0.06)
+            let activeSurface = blendSRGB(from: bg, to: pureWhite, fraction: 0.72)
             let unfocusedSurface = blendSRGB(from: bg, to: pureWhite, fraction: 0.36)
+            let hoverSurface = blendSRGB(from: barSurface, to: fg, fraction: 0.04)
             return Self(
                 isDark: false,
                 resolvedBaseBg: bg,
@@ -2781,22 +2779,19 @@ struct EmbeddedToolTabPalette {
                 barBg: Color(nsColor: barSurface),
                 activeTabBg: Color(nsColor: activeSurface),
                 activeTabBgUnfocused: Color(nsColor: unfocusedSurface),
-                activeTabTopSheen: Color.clear,
-                activeTabBorder: fgColor.opacity(0.11),
-                activeTabBorderUnfocused: fgColor.opacity(0.065),
-                activeTabShadow: Color.black.opacity(0.075),
                 hoverBg: fgColor.opacity(0.05),
+                hoverTabBg: Color(nsColor: hoverSurface),
                 closeHoverBg: fgColor.opacity(0.095),
                 pillBg: fgColor.opacity(0.075),
                 textActive: fgColor.opacity(0.92),
-                textActiveUnfocused: fgColor.opacity(0.68),
+                textActiveUnfocused: fgColor.opacity(0.66),
                 textInactive: fgColor.opacity(0.56),
                 textHovered: fgColor.opacity(0.82),
-                textDim: fgColor.opacity(0.42),
-                iconActive: fgColor.opacity(0.82),
+                textDim: fgColor.opacity(0.40),
+                iconActive: AdeckHighlight.lightForeground,
                 iconInactive: fgColor.opacity(0.48),
                 iconHovered: fgColor.opacity(0.74),
-                tabSeparator: fgColor.opacity(0.11),
+                tabSeparator: fgColor.opacity(0.095),
                 border: fgColor.opacity(0.09),
                 accent: AdeckHighlight.lightAccent
             )
@@ -2902,6 +2897,12 @@ struct EmbeddedToolTabBarView: View {
         )
     }
 
+    static let tabBarHeight: CGFloat = 32
+    static let terminalTabMinWidth: CGFloat = 84
+    static let terminalTabMaxWidth: CGFloat = 176
+    static let toolTabMinWidth: CGFloat = 96
+    static let toolTabMaxWidth: CGFloat = 224
+
     var body: some View {
         let sessions = groupSessions
         WindowCommandKeyActiveContainer { isCommandActive in
@@ -2911,26 +2912,14 @@ struct EmbeddedToolTabBarView: View {
                     Color.clear.frame(height: topInset)
                 }
 
-                // Refined 1.5pt top focus hairline when split so the active pane is clear at a glance.
-                if deck.isSplit {
-                    Rectangle()
-                        .fill(isFocusedGroup ? palette.accent.opacity(0.8) : Color.clear)
-                        .frame(height: 1.5)
-                }
-
                 HStack(spacing: 0) {
                     if group.containsTerminal {
                         pinnedTerminalTab(navigationShortcutHint: navTargets.tabBadges[.terminal])
 
-                        if !sessions.isEmpty {
+                        if !sessions.isEmpty, shouldShowTerminalSeparator(firstSession: sessions.first) {
                             Rectangle()
-                                .fill(
-                                    shouldShowTerminalSeparator(firstSession: sessions.first)
-                                        ? palette.tabSeparator
-                                        : Color.clear
-                                )
-                                .frame(width: 1, height: 13)
-                                .padding(.horizontal, 5)
+                                .fill(palette.tabSeparator)
+                                .frame(width: 1, height: 14)
                         }
                     }
 
@@ -2941,23 +2930,22 @@ struct EmbeddedToolTabBarView: View {
                                 ForEach(Array(sessions.enumerated()), id: \.element.id) { index, tab in
                                     if index > 0 {
                                         let prev = sessions[index - 1]
-                                        Rectangle()
-                                            .fill(
-                                                shouldShowSeparator(between: prev, and: tab)
-                                                    ? palette.tabSeparator
-                                                    : Color.clear
-                                            )
-                                            .frame(width: 1, height: 13)
-                                            .padding(.horizontal, 2)
+                                        if shouldShowSeparator(between: prev, and: tab) {
+                                            Rectangle()
+                                                .fill(palette.tabSeparator)
+                                                .frame(width: 1, height: 14)
+                                        }
                                     }
 
                                     let isActiveTab = group.activeTabID == tab.id
+                                    let isFlushLeftEdge = !group.containsTerminal && index == 0
                                     EmbeddedToolTabItemView(
                                         deck: deck,
                                         session: tab,
                                         groupID: group.id,
                                         tabIndex: index,
                                         isActive: isActiveTab,
+                                        isFlushLeftEdge: isFlushLeftEdge,
                                         isFocusedGroup: isFocusedGroup,
                                         isHovered: hoveredTabID == tab.id,
                                         distinctFolder: distinctMap[tab.id],
@@ -2992,7 +2980,6 @@ struct EmbeddedToolTabBarView: View {
                                     }
                                 }
                             }
-                            .padding(.vertical, 5)
                         }
                         .onChange(of: group.activeTabID) { _, newID in
                             guard let newID else { return }
@@ -3014,14 +3001,19 @@ struct EmbeddedToolTabBarView: View {
                         .padding(.trailing, 4)
 
                     trailingControls(isCommandActive: isCommandActive)
+                        .padding(.trailing, 6)
                 }
-                .padding(.horizontal, 8)
-                .frame(height: deck.isSplit ? 34 : 36)
-                .background(
-                    isTabBarDropTargeted
-                        ? palette.accent.opacity(0.14)
-                        : palette.barBg
-                )
+                .frame(height: Self.tabBarHeight)
+                .background(alignment: .bottom) {
+                    ZStack(alignment: .bottom) {
+                        isTabBarDropTargeted
+                            ? palette.accent.opacity(0.12)
+                            : palette.barBg
+                        Rectangle()
+                            .fill(palette.border)
+                            .frame(height: 1)
+                    }
+                }
                 .onDrop(
                     of: [.plainText],
                     delegate: EmbeddedTabBarContainerDropDelegate(
@@ -3030,17 +3022,20 @@ struct EmbeddedToolTabBarView: View {
                         isTargeted: $isTabBarDropTargeted
                     )
                 )
-
-                Rectangle()
-                    .fill(palette.border)
-                    .frame(height: 1)
             }
         }
     }
 
     private func pinnedTerminalTab(navigationShortcutHint: String?) -> some View {
         let isActive = group.isShowingTerminal
-        let tabShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let surfaceColor: Color = if isActive {
+            isFocusedGroup ? palette.activeTabBg : palette.activeTabBgUnfocused
+        } else if isTerminalHovered {
+            palette.hoverTabBg
+        } else {
+            palette.barBg
+        }
+
         return Button {
             deck.selectTerminal()
         } label: {
@@ -3074,50 +3069,42 @@ struct EmbeddedToolTabBarView: View {
                         )
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .frame(maxWidth: 210)
+            .padding(.horizontal, 12)
+            .frame(minWidth: Self.terminalTabMinWidth, maxWidth: Self.terminalTabMaxWidth, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(height: Self.tabBarHeight)
             .background {
                 if isActive {
-                    ZStack {
-                        tabShape.fill(isFocusedGroup ? palette.activeTabBg : palette.activeTabBgUnfocused)
-                        if palette.isDark && isFocusedGroup {
-                            tabShape.fill(
-                                LinearGradient(
-                                    colors: [palette.activeTabTopSheen, Color.clear],
-                                    startPoint: .top,
-                                    endPoint: .center
-                                )
-                            )
-                        }
-                    }
-                    .shadow(
-                        color: isFocusedGroup ? palette.activeTabShadow : Color.clear,
-                        radius: palette.isDark ? 2 : 1.5,
-                        x: 0,
-                        y: palette.isDark ? 1 : 0.5
-                    )
+                    surfaceColor
                 } else if isTerminalHovered {
-                    tabShape.fill(palette.hoverBg)
+                    // Preserve the 1pt bottom bar hairline under hovered inactive tabs.
+                    palette.hoverTabBg.padding(.bottom, 1)
                 }
             }
-            .overlay(
-                tabShape.strokeBorder(
-                    isActive
-                        ? (isFocusedGroup ? palette.activeTabBorder : palette.activeTabBorderUnfocused)
-                        : Color.clear,
-                    lineWidth: 0.75
-                )
-            )
+            .overlay(alignment: .top) {
+                if isActive {
+                    Rectangle()
+                        .fill(isFocusedGroup ? palette.accent : palette.border)
+                        .frame(height: 1.5)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if isActive {
+                    Rectangle()
+                        .fill(palette.border)
+                        .frame(width: 1)
+                }
+            }
             .overlay(alignment: .trailing) {
                 if let hint = navigationShortcutHint, !hint.isEmpty {
-                    CommandShortcutKeycapBadge(shortcut: hint, style: .overlay, compact: true)
-                        .padding(.trailing, 5)
+                    EmbeddedToolTabShortcutOverlay(badge: hint, surfaceColor: surfaceColor)
+                        .padding(.top, isActive ? 1.5 : 0)
+                        .padding(.bottom, isActive ? 0 : 1)
+                        .padding(.trailing, isActive ? 1 : 0)
                 }
             }
             .contentShape(Rectangle())
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isTerminalHovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isActive)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: isTerminalHovered)
         }
         .buttonStyle(.plain)
         .onHover { isTerminalHovered = $0 }
@@ -3271,9 +3258,9 @@ private struct EmbeddedToolTabToolbarButton: View {
                         ? palette.accent
                         : (isHovered ? palette.textActive : palette.iconInactive)
                 )
-                .frame(width: 24, height: 24)
+                .frame(width: 22, height: 22)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(isHovered ? palette.hoverBg : Color.clear)
                 )
                 .contentShape(Rectangle())
@@ -3338,9 +3325,9 @@ private struct EmbeddedToolTabOverflowMenu: View {
             Image(systemName: "chevron.down")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(isHovered ? palette.textActive : palette.iconInactive)
-                .frame(width: 22, height: 24)
+                .frame(width: 22, height: 22)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(isHovered ? palette.hoverBg : Color.clear)
                 )
                 .contentShape(Rectangle())
@@ -3423,12 +3410,40 @@ private struct EmbeddedTabItemDropDelegate: DropDelegate {
     }
 }
 
+/// Trailing Command-hold keycap overlay with a surface-matched fade scrim so
+/// truncated tab titles fade cleanly into the keycap without overlapping text
+/// or causing horizontal layout jitter.
+private struct EmbeddedToolTabShortcutOverlay: View {
+    let badge: String
+    let surfaceColor: Color
+
+    var body: some View {
+        HStack(spacing: 0) {
+            LinearGradient(
+                colors: [surfaceColor.opacity(0), surfaceColor],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(width: 18)
+
+            CommandShortcutKeycapBadge(shortcut: badge, style: .inline, compact: true)
+                .padding(.trailing, 7)
+                .frame(maxHeight: .infinity)
+                .background(surfaceColor)
+        }
+        .frame(maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct EmbeddedToolTabItemView: View {
     let deck: EmbeddedToolTabDeck
     @ObservedObject var session: EmbeddedToolTabSession
     let groupID: UUID
     let tabIndex: Int
     let isActive: Bool
+    let isFlushLeftEdge: Bool
     let isFocusedGroup: Bool
     let isHovered: Bool
     let distinctFolder: String?
@@ -3457,7 +3472,15 @@ private struct EmbeddedToolTabItemView: View {
     @State private var isDropTargeted = false
 
     var body: some View {
-        let tabShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let surfaceColor: Color = if isActive {
+            isFocusedGroup ? palette.activeTabBg : palette.activeTabBgUnfocused
+        } else if isHovered {
+            palette.hoverTabBg
+        } else {
+            palette.barBg
+        }
+        let trailingBadge = navigationShortcutHint ?? closeShortcutHint
+
         HStack(spacing: 6) {
             Image(systemName: session.iconName)
                 .font(.system(size: 11, weight: isActive ? .medium : .regular))
@@ -3511,7 +3534,7 @@ private struct EmbeddedToolTabItemView: View {
                 }
                 .frame(width: 16, height: 16)
                 .background(
-                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(isCloseHovered ? palette.closeHoverBg : Color.clear)
                 )
                 .contentShape(Rectangle())
@@ -3520,58 +3543,56 @@ private struct EmbeddedToolTabItemView: View {
             .onHover { isCloseHovered = $0 }
             .help(String(localized: "Close Tab (⌘W)"))
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .frame(height: 26)
-        .frame(minWidth: 88, maxWidth: 240)
+        .padding(.leading, 11)
+        .padding(.trailing, 7)
+        .frame(
+            minWidth: EmbeddedToolTabBarView.toolTabMinWidth,
+            maxWidth: EmbeddedToolTabBarView.toolTabMaxWidth,
+            alignment: .leading
+        )
+        .frame(height: EmbeddedToolTabBarView.tabBarHeight)
         .background {
             if isActive {
-                ZStack {
-                    tabShape.fill(isFocusedGroup ? palette.activeTabBg : palette.activeTabBgUnfocused)
-                    if palette.isDark && isFocusedGroup {
-                        tabShape.fill(
-                            LinearGradient(
-                                colors: [palette.activeTabTopSheen, Color.clear],
-                                startPoint: .top,
-                                endPoint: .center
-                            )
-                        )
-                    }
-                }
-                .shadow(
-                    color: isFocusedGroup ? palette.activeTabShadow : Color.clear,
-                    radius: palette.isDark ? 2 : 1.5,
-                    x: 0,
-                    y: palette.isDark ? 1 : 0.5
-                )
+                surfaceColor
             } else if isHovered {
-                tabShape.fill(palette.hoverBg)
+                palette.hoverTabBg.padding(.bottom, 1)
             }
         }
-        .overlay(
-            tabShape.strokeBorder(
-                isActive
-                    ? (isFocusedGroup ? palette.activeTabBorder : palette.activeTabBorderUnfocused)
-                    : Color.clear,
-                lineWidth: 0.75
-            )
-        )
+        .overlay(alignment: .top) {
+            if isActive {
+                Rectangle()
+                    .fill(isFocusedGroup ? palette.accent : palette.border)
+                    .frame(height: 1.5)
+            }
+        }
         .overlay(alignment: .leading) {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(palette.accent)
                     .frame(width: 2, height: 18)
+            } else if isActive && !isFlushLeftEdge {
+                Rectangle()
+                    .fill(palette.border)
+                    .frame(width: 1)
             }
         }
         .overlay(alignment: .trailing) {
-            if let badge = navigationShortcutHint ?? closeShortcutHint, !badge.isEmpty {
-                CommandShortcutKeycapBadge(shortcut: badge, style: .overlay, compact: true)
-                    .padding(.trailing, 5)
+            if isActive {
+                Rectangle()
+                    .fill(palette.border)
+                    .frame(width: 1)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if let badge = trailingBadge, !badge.isEmpty {
+                EmbeddedToolTabShortcutOverlay(badge: badge, surfaceColor: surfaceColor)
+                    .padding(.top, isActive ? 1.5 : 0)
+                    .padding(.bottom, isActive ? 0 : 1)
+                    .padding(.trailing, isActive ? 1 : 0)
             }
         }
         .contentShape(Rectangle())
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isActive)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: isHovered)
         .onTapGesture(perform: onSelect)
         .onDrag {
             deck.beginDrag(.tool(tabID: session.id, sourceGroupID: groupID))
