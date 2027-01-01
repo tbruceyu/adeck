@@ -6114,6 +6114,22 @@
         }
       }
     },
+    "Headless AdeckDaemon connected. Interactive terminal Agents require Adeck on desktop; you can use Bots, Files, or History now.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headless AdeckDaemon connected. Interactive terminal Agents require Adeck on desktop; you can use Bots, Files, or History now."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接无头 AdeckDaemon。交互式终端 Agent 需要桌面端挂载；现在可直接与 Bot 对话、浏览文件或查看历史会话。"
+          }
+        }
+      }
+    },
     "Hide keyboard": {
       "localizations": {
         "en": {

@@ -64,7 +64,7 @@ struct SettingsView: View {
 
                 accountHeroCard
                 appearanceSection
-                connectionSection
+                SettingsConnectionSection(store: store, deviceChannel: store.deviceChannel)
                 preferencesSection
                 logoutSection
                 versionFooter
@@ -224,86 +224,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Connection
-
-    private var connectionSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center) {
-                SettingsSectionHeader(title: "Connection")
-                Spacer()
-                MobileE2EEBadge(
-                    mode: store.deviceChannel.transport != .none
-                        ? MobileE2EEConnectionMode(deviceTransport: store.deviceChannel.transport)
-                        : (store.mode == "relay" ? .relay : .ready),
-                    fingerprint: store.deviceChannel.hostKeyFingerprint
-                        ?? store.devices.first(where: { $0.id == store.selectedDeviceID })?.e2ee_key_fingerprint,
-                    style: .settings
-                )
-                .padding(.trailing, 4)
-            }
-
-            SettingsCard {
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        SettingsSegmentedControl(
-                            options: ["auto", "relay"],
-                            selection: $store.mode,
-                            title: { $0 == "auto" ? LocalizedStringKey("Automatic") : LocalizedStringKey("Server relay") }
-                        )
-
-                        Text(
-                            store.mode == "auto"
-                                ? "Try P2P first, then use Server relay if unavailable."
-                                : "Connect through Server without attempting P2P."
-                        )
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textTertiary)
-                        .padding(.horizontal, 4)
-                    }
-                    .padding(12)
-
-                    if store.selectedDeviceID != nil {
-                        SettingsHairline(leadingInset: 16)
-                        HStack(spacing: 9) {
-                            Circle()
-                                .fill(connectionStatusColor)
-                                .frame(width: 7, height: 7)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(connectionStatusSummary)
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(Theme.textPrimary)
-                                if store.deviceChannel.isP2PCircuitOpen && store.mode == "auto" {
-                                    Text("Using encrypted relay on this network for stability.")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(Theme.textTertiary)
-                                }
-                            }
-
-                            Spacer(minLength: 8)
-
-                            Button {
-                                store.deviceChannel.forceReconnect()
-                                MobileHaptics.light()
-                            } label: {
-                                Text("Reconnect")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(Theme.accentForeground)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Theme.accent.opacity(0.11))
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: - Preferences
 
     private var preferencesSection: some View {
@@ -433,29 +353,6 @@ struct SettingsView: View {
             fromByteCount: imageCacheBytes + sessionCacheStats.totalBytes,
             countStyle: .file
         )
-    }
-
-    private var connectionStatusColor: Color {
-        switch store.deviceChannel.state {
-        case .connected: Theme.success
-        case .connecting: Theme.warning
-        case .disconnected: Theme.textTertiary
-        }
-    }
-
-    private var connectionStatusSummary: String {
-        switch store.deviceChannel.state {
-        case .connected:
-            switch store.deviceChannel.transport {
-            case .p2p: return String(localized: "Connected · Direct P2P (E2EE)")
-            case .wsRelay: return String(localized: "Connected · Encrypted Relay (E2EE)")
-            case .none: return String(localized: "Connected")
-            }
-        case .connecting:
-            return store.deviceChannel.stage.localizedDescription
-        case .disconnected:
-            return String(localized: "Disconnected")
-        }
     }
 
     private var logoutAlertTitle: String {
@@ -646,5 +543,113 @@ struct SettingsSegmentedControl<Option: Hashable>: View {
         .padding(3)
         .background(Theme.surfaceDeep)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// Dedicated subview so SwiftUI directly observes `MobileDeviceChannelManager`
+/// transitions (connecting -> P2P / encrypted relay) when toggling transport mode.
+private struct SettingsConnectionSection: View {
+    @ObservedObject var store: MobileStore
+    @ObservedObject var deviceChannel: MobileDeviceChannelManager
+
+    private var connectionStatusColor: Color {
+        switch deviceChannel.state {
+        case .connected: Theme.success
+        case .connecting: Theme.warning
+        case .disconnected: Theme.textTertiary
+        }
+    }
+
+    private var connectionStatusSummary: String {
+        switch deviceChannel.state {
+        case .connected:
+            switch deviceChannel.transport {
+            case .p2p: return String(localized: "Connected · Direct P2P (E2EE)")
+            case .wsRelay: return String(localized: "Connected · Encrypted Relay (E2EE)")
+            case .none: return String(localized: "Connected")
+            }
+        case .connecting:
+            return deviceChannel.stage.localizedDescription
+        case .disconnected:
+            return String(localized: "Disconnected")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center) {
+                SettingsSectionHeader(title: "Connection")
+                Spacer()
+                MobileE2EEBadge(
+                    mode: deviceChannel.transport != .none
+                        ? MobileE2EEConnectionMode(deviceTransport: deviceChannel.transport)
+                        : (store.mode == "relay" ? .relay : .ready),
+                    fingerprint: deviceChannel.hostKeyFingerprint
+                        ?? store.devices.first(where: { $0.id == store.selectedDeviceID })?.e2ee_key_fingerprint,
+                    style: .settings
+                )
+                .padding(.trailing, 4)
+            }
+
+            SettingsCard {
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SettingsSegmentedControl(
+                            options: ["auto", "relay"],
+                            selection: $store.mode,
+                            title: { $0 == "auto" ? LocalizedStringKey("Automatic") : LocalizedStringKey("Server relay") }
+                        )
+
+                        Text(
+                            store.mode == "auto"
+                                ? "Try P2P first, then use Server relay if unavailable."
+                                : "Connect through Server without attempting P2P."
+                        )
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                        .padding(.horizontal, 4)
+                    }
+                    .padding(12)
+
+                    if store.selectedDeviceID != nil {
+                        SettingsHairline(leadingInset: 16)
+                        HStack(spacing: 9) {
+                            Circle()
+                                .fill(connectionStatusColor)
+                                .frame(width: 7, height: 7)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(connectionStatusSummary)
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                                if deviceChannel.isP2PCircuitOpen && store.mode == "auto" {
+                                    Text("Using encrypted relay on this network for stability.")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.textTertiary)
+                                }
+                            }
+
+                            Spacer(minLength: 8)
+
+                            Button {
+                                deviceChannel.forceReconnect()
+                                MobileHaptics.light()
+                            } label: {
+                                Text("Reconnect")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Theme.accentForeground)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Theme.accent.opacity(0.11))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+                }
+            }
+        }
     }
 }

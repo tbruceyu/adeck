@@ -5084,10 +5084,46 @@ private struct CodexNewThreadCanvasView: View {
             }
 
             if catalog.agents.isEmpty && observer.hasReceivedInitialSnapshot {
-                Text("No Agent CLIs detected on this remote host.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.textSecondary)
+                if let device = selectedDevice,
+                   device.online,
+                   (device.capabilities?.contains("bots_v1") == true
+                       || device.capabilities?.contains("adeck_daemon_v1") == true) {
+                    VStack(spacing: 12) {
+                        Text("Headless AdeckDaemon connected. Interactive terminal Agents require Adeck on desktop; you can use Bots, Files, or History now.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 12)
+
+                        Button {
+                            onOpenBots(device.id)
+                            MobileHaptics.light()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Open Bots")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .foregroundStyle(Theme.accentForeground)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Theme.accent.opacity(0.12), in: Capsule())
+                            .overlay(
+                                Capsule().stroke(Theme.accent.opacity(0.28), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("headless-open-bots-button")
+                    }
                     .padding(.top, 4)
+                } else {
+                    Text("No Agent CLIs detected on this remote host.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.top, 4)
+                }
             } else if let device = selectedDevice,
                       device.online,
                       catalog.agents.contains(where: { RemoteAgent.supportsSessionResume(agentID: $0.id) }) {

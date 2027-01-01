@@ -437,6 +437,18 @@ struct RemoteBotAttention: Codable, Identifiable, Sendable, Equatable {
         session_id = try c.decodeIfPresent(String.self, forKey: .session_id)
         options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
     }
+
+    /// Trimmed, deduplicated preset answer options suitable for inline tap buttons.
+    var normalizedOptions: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in options {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
 }
 
 struct BotConversationSnapshot: Codable, Sendable, Equatable {

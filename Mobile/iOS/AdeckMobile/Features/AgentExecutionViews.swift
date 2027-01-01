@@ -1332,6 +1332,10 @@ struct BotInlineAttentionCard: View {
         attention.kind.lowercased().contains("ask") || attention.kind.lowercased().contains("question")
     }
 
+    private var presetOptions: [String] {
+        attention.normalizedOptions
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
@@ -1357,6 +1361,41 @@ struct BotInlineAttentionCard: View {
                     .padding(8)
                     .background(Theme.codeBg)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if !presetOptions.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(presetOptions.enumerated()), id: \.offset) { idx, option in
+                        Button {
+                            MobileHaptics.light()
+                            replyText = ""
+                            showingReply = false
+                            onResolve(true, option)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "arrow.turn.down.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.accentForeground)
+                                Text(option)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Theme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Theme.accent.opacity(0.32), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("bot-attention-option-\(idx)")
+                    }
+                }
             }
 
             if showingReply || isQuestion {

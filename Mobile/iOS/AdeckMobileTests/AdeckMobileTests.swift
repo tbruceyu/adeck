@@ -8132,4 +8132,15 @@ struct AdeckMobileTests {
         #expect(fallback.contains(where: { $0.name == "goal" }))
         #expect(fallback.contains(where: { $0.name == "grill-me" }))
     }
+
+    @Test func botAttentionNormalizesPresetOptions() throws {
+        let attention = RemoteBotAttention(
+            id: "att-2",
+            kind: "worker_ask",
+            title: "Select Environment",
+            detail: "Pick target",
+            options: ["  Approve E2EE Test ", "", "Dry Run Only", "Approve E2EE Test", "   "]
+        )
+        #expect(attention.normalizedOptions == ["Approve E2EE Test", "Dry Run Only"])
+    }
 }
