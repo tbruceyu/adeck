@@ -34,6 +34,7 @@ struct BotChatSheet: View {
     @State private var workspaceFiles: [String] = []
     @State private var workspaceFilesLoadedKey: String?
     @State private var workspaceFilesTask: Task<Void, Never>?
+    @State private var botProfilesRefreshTask: Task<Void, Never>?
     @State private var historyNavigator = CodexMobileHistoryNavigator()
     @State private var renamingSession: BotConversationSummary?
     @State private var renameDraft = ""
@@ -246,6 +247,8 @@ struct BotChatSheet: View {
                 noticeTask = nil
                 workspaceFilesTask?.cancel()
                 workspaceFilesTask = nil
+                botProfilesRefreshTask?.cancel()
+                botProfilesRefreshTask = nil
                 botStreamReveal.finishImmediately()
             }
     }
@@ -1448,6 +1451,7 @@ struct BotChatSheet: View {
                 attachments: attachments,
                 completionHeader: completion.header,
                 completionItems: completion.items,
+                supportsBotMentions: !mentionableBots.isEmpty,
                 recentPrompts: promptHistory,
                 isDictationListening: dictation.isListening,
                 sendAccessibilityLabel: bots.availability == .offline
@@ -1565,10 +1569,16 @@ struct BotChatSheet: View {
         )
     }
 
+    private var mentionableBots: [CodexMobileBotMention] {
+        guard bots.availability != .unsupported else { return [] }
+        return CodexMobileBotMention.fromProfiles(bots.botProfiles)
+    }
+
     private var inlineCompletions: (header: String, items: [CodexMobileCompletionItem]) {
         BotComposerSupport.inlineCompletions(
             trigger: activeTrigger,
             engineID: effectiveExecution.coordinatorCLI,
+            availableBots: mentionableBots,
             workspaceFiles: workspaceFiles,
             slashCommands: slashCommands,
             skills: availableSkills
@@ -1584,7 +1594,16 @@ struct BotChatSheet: View {
         )
         activeTrigger = detected
         if case .fileMention = detected {
+            ensureBotProfilesLoaded()
             ensureWorkspaceFilesLoaded()
+        }
+    }
+
+    private func ensureBotProfilesLoaded() {
+        guard bots.availability == .available else { return }
+        botProfilesRefreshTask?.cancel()
+        botProfilesRefreshTask = Task {
+            await bots.refreshBotProfiles()
         }
     }
 

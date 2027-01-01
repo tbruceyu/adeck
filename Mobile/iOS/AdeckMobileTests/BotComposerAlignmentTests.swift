@@ -149,5 +149,18 @@ struct BotComposerAlignmentTests {
         )
         #expect(fileCompletion.items.count == 1)
         #expect(fileCompletion.items[0].title == "BotChatSheet.swift")
+
+        // Inline `@` mention ranks enabled Bots ahead of workspace files in Bot chat too.
+        let botAndFile = BotComposerSupport.inlineCompletions(
+            trigger: .fileMention(range: NSRange(location: 0, length: 4), query: "cod"),
+            engineID: "claude",
+            availableBots: CodexMobileBotMention.fromProfiles(RemoteBotProfile.builtInDefaults),
+            workspaceFiles: ["CodexComposerView.swift", "README.md"],
+            slashCommands: [],
+            skills: []
+        )
+        #expect(botAndFile.header == String(localized: "Bots & Files"))
+        #expect(botAndFile.items.first?.kind == .bot(id: "coder", handle: "coder"))
+        #expect(botAndFile.items.contains { $0.isFile })
     }
 }

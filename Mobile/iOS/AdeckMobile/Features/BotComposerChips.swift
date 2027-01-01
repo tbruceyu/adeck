@@ -141,6 +141,7 @@ enum BotComposerSupport {
     static func inlineCompletions(
         trigger: CodexMobileTrigger?,
         engineID: String,
+        availableBots: [CodexMobileBotMention] = [],
         workspaceFiles: [String],
         slashCommands: [AgentSlashCommandOption],
         skills: [RemoteAgentSkill]
@@ -149,17 +150,13 @@ enum BotComposerSupport {
         let caps = CodexMobileAgentCapabilities.forAgent(engineID)
         switch trigger {
         case .fileMention(_, let query):
-            let matches = CodexMobileWorkspaceFileCache.search(query: query, in: workspaceFiles, limit: 8)
-            let items = matches.map { name in
-                CodexMobileCompletionItem(
-                    id: "file::\(name)",
-                    title: name,
-                    subtitle: nil,
-                    iconName: name.hasSuffix("/") ? "folder" : "doc.text",
-                    kind: .file(relativePath: name)
-                )
-            }
-            return (String(localized: "Workspace Files"), items)
+            return CodexMobileMentionCompletionBuilder.build(
+                query: query,
+                availableBots: availableBots,
+                workspaceFiles: workspaceFiles,
+                botLimit: 8,
+                fileLimit: 8
+            )
 
         case .slashCommand(_, let query):
             let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
