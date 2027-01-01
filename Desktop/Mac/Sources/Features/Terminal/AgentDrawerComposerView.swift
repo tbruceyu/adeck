@@ -3245,35 +3245,6 @@ struct AgentDrawerComposerView: View {
         return Date().timeIntervalSince(since) >= 0.9
     }
 
-    private var statusDotColor: Color {
-        if isInteractivePromptActive {
-            return .orange
-        }
-        if liveState.isBusy {
-            return AdeckHighlight.accent
-        }
-        return palette.diffAdded
-    }
-
-    private var statusTooltip: String {
-        if onOpenTerminal != nil {
-            if isInteractivePromptActive {
-                return String(localized: "Agent is waiting for confirmation — click to view in terminal")
-            }
-            if liveState.isBusy {
-                return String(localized: "Agent is running — click to view in terminal")
-            }
-            return String(localized: "View in Terminal")
-        }
-        if isInteractivePromptActive {
-            return String(localized: "Agent is waiting for confirmation — click to focus terminal")
-        }
-        if liveState.isBusy {
-            return String(localized: "Agent is running — click to focus terminal")
-        }
-        return String(localized: "Focus live terminal")
-    }
-
     var body: some View {
         AgentComposerBaseView(
             controller: composer,
@@ -3381,33 +3352,6 @@ struct AgentDrawerComposerView: View {
                         sendCompactContext()
                     } : nil
                 )
-
-                Button {
-                    if let onOpenTerminal {
-                        onOpenTerminal()
-                    } else if !AgentSessionActions.focusLiveSession(agentID: agentID, sessionID: record.id, liveSurfaceID: record.boundLiveSurfaceID) {
-                        handleSessionEnded()
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(statusDotColor)
-                            .frame(width: 6.5, height: 6.5)
-                        Image(systemName: "terminal")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .foregroundStyle(palette.textSecondary)
-                    .padding(.horizontal, 7)
-                    .frame(height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(palette.hoverBg.opacity(0.65))
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(statusTooltip)
-                .accessibilityIdentifier("agent-composer-focus-terminal-button")
 
                 if canInterruptSession {
                     Button {
