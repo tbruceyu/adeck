@@ -5608,10 +5608,12 @@ fn maybePromptClick(self: *Surface) !bool {
 }
 
 /// App-agnostic click-to-move. When there's no shell integration prompt
-/// information (e.g. TUIs like Claude Code), translate a click on the
-/// cursor's row into horizontal arrow-key presses so the click moves the
-/// insertion point. This is best-effort and intentionally conservative so
-/// it can't disrupt applications that handle their own input.
+/// information (e.g. TUIs such as agy, Claude Code, Codex, Gemini CLI, or
+/// plain shells without OSC 133), translate a click inside the cursor's
+/// editable input block (single-line, terminal-wrapped, or TUI multi-line)
+/// into horizontal arrow-key presses. This is best-effort and intentionally
+/// conservative so it never emits vertical arrows or disrupts unrelated
+/// output/footer rows or alternate-screen applications.
 ///
 /// Requires the renderer state mutex is held.
 fn cursorClickMove(
@@ -5629,51 +5631,54 @@ fn cursorClickMove(
     // keys would be destructive.
     if (t.screens.active_key == .alternate) return false;
 
-    // We only translate clicks on the same row as the terminal cursor.
-    // Moving across rows would require vertical arrows, which many TUIs map
-    // to history/line navigation, so we conservatively skip them.
-    const cursor_pin = screen.cursor.page_pin.*;
-    if (click_pin.node != cursor_pin.node or click_pin.y != cursor_pin.y) {
-        return false;
-    }
-
-    // Translate the column distance into caret moves. Arrow keys move the
-    // application's caret one character at a time, but a single character can
-    // span two grid cells: a wide glyph (CJK, many emoji) occupies a `wide`
-    // cell followed by a `spacer_tail`. Counting raw columns would overshoot
-    // by one move per wide glyph crossed (the cause of broken CJK movement),
-    // so we count caret stops instead — the cells that begin a character,
-    // i.e. everything except the spacer cells that pad wide glyphs.
-    const cursor_x: usize = cursor_pin.x;
-    const click_x: usize = click_pin.x;
-    if (click_x == cursor_x) return false;
-
-    const lo = @min(cursor_x, click_x);
-    const hi = @max(cursor_x, click_x);
-    const row_cells = cursor_pin.cells(.all);
-    var moves: usize = 0;
-    for (row_cells[lo..@min(hi, row_cells.len)]) |cell| {
-        // Caret stops are real glyphs only. Skip the `spacer` cells that pad
-        // wide glyphs (they aren't separate caret stops), AND skip blank,
-        // never-written cells. Counting trailing blanks as moves would flood
-        // the app with arrow keys past the end of its input — which some TUIs
-        // mis-handle by leaking a stray character (the reported bug: a
-        // double-click on the empty area after the text typed a "c", the tail
-        // byte of the right-arrow sequence ESC[C / ESC O C).
-        if (cell.wide == .spacer_tail or cell.wide == .spacer_head) continue;
-        if (!cell.hasText()) continue;
-        moves += 1;
-    }
-    if (moves == 0) return false;
+    const move = terminal.cursor_click.resolve(screen, click_pin);
+    if (move.isZero()) return false;
 
     const left_arrow = if (t.modes.get(.cursor_keys)) "\x1bOD" else "\x1b[D";
     const right_arrow = if (t.modes.get(.cursor_keys)) "\x1bOC" else "\x1b[C";
-    const arrow = if (click_x > cursor_x) right_arrow else left_arrow;
-    for (0..moves) |_| {
-        self.queueIo(.{ .write_stable = arrow }, .locked);
+    if (move.right > 0) {
+        self.queueRepeatedArrow(right_arrow, move.right);
+    } else if (move.left > 0) {
+        self.queueRepeatedArrow(left_arrow, move.left);
     }
 
     return true;
+}
+
+/// Queue `count` repetitions of an escape sequence (such as left/right arrow)
+/// packed into `write_small` chunks so long multi-line cursor jumps avoid
+/// saturating the termio mailbox or issuing one syscall per arrow key.
+///
+/// Requires the renderer state mutex is held.
+fn queueRepeatedArrow(
+    self: *Surface,
+    arrow: []const u8,
+    count: usize,
+) void {
+    if (count == 0 or arrow.len == 0) return;
+
+    const max_len = @typeInfo(termio.Message.WriteReq.Small.Array).array.len;
+    const per_chunk = max_len / arrow.len;
+    if (per_chunk == 0) {
+        for (0..count) |_| {
+            self.queueIo(.{ .write_stable = arrow }, .locked);
+        }
+        return;
+    }
+
+    var remaining = count;
+    while (remaining > 0) {
+        const batch = @min(remaining, per_chunk);
+        var data: termio.Message.WriteReq.Small.Array = undefined;
+        for (0..batch) |i| {
+            @memcpy(data[i * arrow.len .. (i + 1) * arrow.len], arrow);
+        }
+        self.queueIo(.{ .write_small = .{
+            .data = data,
+            .len = @intCast(batch * arrow.len),
+        } }, .locked);
+        remaining -= batch;
+    }
 }
 
 const CjkWordAction = enum {

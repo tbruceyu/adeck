@@ -921,13 +921,15 @@ palette: Palette = .{},
 /// directly to the shell.
 ///
 /// When no prompt marking is available, a best-effort, app-agnostic fallback
-/// is used: a click on the same row as the terminal cursor is translated into
+/// is used: clicks inside the cursor's active input block (same row,
+/// terminal-wrapped lines, or TUI multi-line input boxes) are translated into
 /// horizontal arrow key movements relative to the cursor. This enables
-/// click-to-move in TUIs such as Claude Code. The fallback is intentionally
-/// conservative — it only applies on the primary screen and when the
-/// application is not reading mouse events — so it won't disrupt full-screen
-/// applications. In all cases some unexpected behavior around edge cases
-/// (e.g. wide characters, wrapped input) is possible.
+/// click-to-move in TUIs such as agy, Claude Code, Codex, and Gemini CLI.
+/// The fallback is intentionally conservative — it only applies on the
+/// primary screen and when the application is not reading mouse events — so
+/// it won't disrupt full-screen applications. In all cases some unexpected
+/// behavior around edge cases (e.g. wide characters, wrapped input) is
+/// possible.
 @"cursor-click-to-move": bool = true,
 
 /// Show inline command autosuggestions at the shell prompt.
