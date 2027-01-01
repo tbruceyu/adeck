@@ -567,8 +567,7 @@
         "Desktop/AdeckDeskCore/crates/**",
         "Desktop/Vendor/winc-embed/src/**",
         ".agents/rules/rust-ffi-safety.md",
-        ".agents/skills/rust-ffi-craft/SKILL.md",
-        ".github/workflows/ci.yml"
+        ".agents/skills/rust-ffi-craft/SKILL.md"
       ],
       "update_triggers": [
         "Rust unsafe/FFI invariants, error-handling policies, Tokio resource limits, or Clippy CI gates change"

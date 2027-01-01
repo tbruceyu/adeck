@@ -114,9 +114,9 @@ locally at gitignored `Private/Cloud/`).
   through `ADECK_RELEASE_NOTES_HTML` or `ADECK_RELEASE_NOTES_HTML_FILE` so the
   in-app Update Adeck dialog displays key changes directly inside the release
   notes card instead of a bare GitHub link.
-- Do not push a source repository `vX.Y.Z` tag for local-only publication; source
-  tags can trigger GitHub Actions remote builds. Publish the locally produced
-  artifacts directly to the release repository instead.
+- Do not push a source repository `vX.Y.Z` tag for local-only publication;
+  publish the locally produced artifacts directly to the release repository
+  instead.
 - Stable builds must use a clean Zig version string such as
   `-Dversion-string=X.Y.Z`. A pre-release suffix makes the running app select
   the nightly/tip update channel.

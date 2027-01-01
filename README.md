@@ -17,7 +17,6 @@
   <a href="https://github.com/tbruceyu/adeck/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/tbruceyu/adeck?color=2485A8&label=Release" /></a>
   <a href="https://github.com/tbruceyu/adeck/releases/latest"><img alt="macOS DMG Size" src="https://img.shields.io/badge/macOS%20DMG-23.7%20MB-2485A8" /></a>
   <img alt="No Electron" src="https://img.shields.io/badge/Runtime-No%20Electron%20%C2%B7%20No%20Chromium-16a34a" />
-  <a href="https://github.com/tbruceyu/adeck/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/tbruceyu/adeck/ci.yml?label=CI" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache%202.0-2485A8" /></a>
   <br />
   <img alt="Stack" src="https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20Rust%202024%20%C2%B7%20Zig-b7410e" />

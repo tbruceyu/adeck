@@ -97,40 +97,6 @@ Then build, sign, notarize, staple, and install locally:
   --notary-profile=adeck-notary
 ```
 
-### 3. Configure GitHub Actions
-
-Add these repository secrets:
-
-| Secret | Value |
-| --- | --- |
-| `DEVELOPER_ID_APPLICATION_P12_BASE64` | `base64 -i DeveloperIDApplication.p12 | pbcopy` |
-| `DEVELOPER_ID_APPLICATION_P12_PASSWORD` | Password used when exporting the `.p12` |
-| `APPLE_NOTARY_KEY_P8_BASE64` | `base64 -i AuthKey_KEYID.p8 | pbcopy` |
-| `APPLE_NOTARY_KEY_ID` | App Store Connect API Key ID |
-| `APPLE_NOTARY_ISSUER_ID` | App Store Connect API Issuer ID |
-
-Example with GitHub CLI:
-
-```bash
-base64 -i DeveloperIDApplication.p12 \
-  | gh secret set DEVELOPER_ID_APPLICATION_P12_BASE64
-printf '%s' 'YOUR_P12_PASSWORD' \
-  | gh secret set DEVELOPER_ID_APPLICATION_P12_PASSWORD
-base64 -i AuthKey_KEYID.p8 \
-  | gh secret set APPLE_NOTARY_KEY_P8_BASE64
-printf '%s' 'KEYID' | gh secret set APPLE_NOTARY_KEY_ID
-printf '%s' 'ISSUER_UUID' | gh secret set APPLE_NOTARY_ISSUER_ID
-```
-
-`SPARKLE_PRIVATE_KEY` remains required for the ZIP update feed. The stable
-workflow fails closed when Developer ID or notarization secrets are missing;
-it never silently publishes an unnotarized stable DMG.
-
-For publishing Standalone releases from CI, store `ADECK_RELEASES_TOKEN` as a
-fine-grained personal access token scoped to `tbruceyu/adeck-standalone` with
-repository **Contents: Read and write** permission. Official releases publish
-directly to `tbruceyu/adeck`.
-
 ## EdDSA keys
 
 Public key is in `Desktop/Mac/Adeck-Info.plist` as `SUPublicEDKey`.
@@ -149,12 +115,6 @@ chmod 600 ~/.config/adeck/sparkle_ed_private_key
 Default local path for scripts: `~/.config/adeck/sparkle_ed_private_key`.
 Override with `SPARKLE_PRIVATE_KEY_FILE` or set `SPARKLE_PRIVATE_KEY` to the
 file contents.
-
-### GitHub Actions
-
-Add repository secret **`SPARKLE_PRIVATE_KEY`** with the exact contents of the
-private key file (single line, base64). Nightly and stable publish workflows
-fail if the secret is missing.
 
 ## Scripts
 
