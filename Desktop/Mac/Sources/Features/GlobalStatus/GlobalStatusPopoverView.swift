@@ -595,7 +595,7 @@ struct GlobalStatusPopoverView: View {
                         .fill(Color.primary.opacity(0.08))
                     if fraction > 0 {
                         Capsule()
-                            .fill(quotaBarColor(usedPercent: window.usedPercent))
+                            .fill(Self.quotaBarColor(usedPercent: window.usedPercent))
                             .frame(width: max(4, proxy.size.width * fraction))
                     }
                 }
@@ -616,7 +616,7 @@ struct GlobalStatusPopoverView: View {
                 .frame(width: width, height: 5)
             if fraction > 0 {
                 Capsule()
-                    .fill(quotaBarColor(usedPercent: usedPercent))
+                    .fill(Self.quotaBarColor(usedPercent: usedPercent))
                     .frame(width: max(4, width * fraction), height: 5)
             }
         }
@@ -663,10 +663,10 @@ struct GlobalStatusPopoverView: View {
         return .primary
     }
 
-    private func quotaBarColor(usedPercent: Double) -> Color {
+    static func quotaBarColor(usedPercent: Double) -> Color {
         if usedPercent >= 90 { return .red }
         if usedPercent >= 75 { return .orange }
-        return Color.primary.opacity(0.45)
+        return AdeckHighlight.accent
     }
 
     // MARK: - Tab 2: Resources

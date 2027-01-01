@@ -1,4 +1,6 @@
+import AdeckHUD
 import Foundation
+import SwiftUI
 import Testing
 @testable import Adeck
 
@@ -318,5 +320,16 @@ struct QuotaProvidersParsingTests {
         #expect(snapshot.secondaryWindows.count == 1)
         #expect(snapshot.secondaryWindows.first?.id == "gemini-weekly")
         #expect(Int((snapshot.secondaryWindows.first?.usedPercent ?? 0).rounded()) == 15)
+    }
+
+    @Test("Quota progress bar uses AdeckHighlight accent below warning thresholds")
+    func quotaProgressBarColorUsesBrandAccentBelowWarningThresholds() {
+        #expect(GlobalStatusPopoverView.quotaBarColor(usedPercent: 0) == AdeckHighlight.accent)
+        #expect(GlobalStatusPopoverView.quotaBarColor(usedPercent: 12) == AdeckHighlight.accent)
+        #expect(GlobalStatusPopoverView.quotaBarColor(usedPercent: 74.9) == AdeckHighlight.accent)
+        #expect(GlobalStatusPopoverView.quotaBarColor(usedPercent: 75) == .orange)
+        #expect(GlobalStatusPopoverView.quotaBarColor(usedPercent: 89.9) == .orange)
+        #expect(GlobalStatusPopoverView.quotaBarColor(usedPercent: 90) == .red)
+        #expect(GlobalStatusPopoverView.quotaBarColor(usedPercent: 100) == .red)
     }
 }
