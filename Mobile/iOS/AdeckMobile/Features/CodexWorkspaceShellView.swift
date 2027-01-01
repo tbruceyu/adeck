@@ -142,10 +142,11 @@ enum CodexHistoryDirectoryGrouper {
         searchQuery: String
     ) -> [CodexHistoryDirectoryGroup] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonBotRecords = records.filter { !$0.agent.isBotExecutionRecord }
         let filtered: [SavedAgentSessionRecord] = if query.isEmpty {
-            records
+            nonBotRecords
         } else {
-            records.filter { record in
+            nonBotRecords.filter { record in
                 let agent = record.agent
                 return agent.title.localizedCaseInsensitiveContains(query)
                     || agent.taskSummary.localizedCaseInsensitiveContains(query)

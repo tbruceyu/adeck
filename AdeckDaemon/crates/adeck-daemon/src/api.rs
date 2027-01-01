@@ -2043,7 +2043,13 @@ async fn get_mounted_agent_history(
     } else {
         serde_json::json!({})
     };
-    let result = crate::remote_host::resolve_agent_history_packet(&ctx.agent_core, &params).await;
+    let result = crate::remote_host::resolve_agent_history_packet(
+        &ctx.agent_core,
+        &ctx.store,
+        &ctx.config.data_dir,
+        &params,
+    )
+    .await;
     if result.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
         let err = result
             .get("error")
@@ -2064,14 +2070,38 @@ async fn get_mounted_agent_sessions(
     let provider_id = map
         .remove("provider_id")
         .and_then(|v| v.as_str().map(ToString::to_string));
+    let requested_cwd = map
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let home_dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let exclusion = crate::agent_api::BotExecutionExclusionFilter::from_store(
+        &ctx.store,
+        &ctx.config.data_dir,
+        &home_dir,
+    );
+    if exclusion.is_managed_bot_path(&requested_cwd) {
+        return Ok(Json(serde_json::json!({ "ok": true, "sessions": [] })));
+    }
     map.insert(
         "type".to_string(),
         serde_json::Value::String("agent_sessions_command".to_string()),
     );
-    let result = ctx
+    let mut result = ctx
         .providers
         .forward_command_packet("agents", map, provider_id.as_deref(), None, None)
         .await;
+    if let Some(arr) = result
+        .get_mut("sessions")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        arr.retain(|entry| {
+            let sid = entry.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let title = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            !exclusion.matches(sid, &requested_cwd, "", title)
+        });
+    }
     if result.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
         let err = result
             .get("error")

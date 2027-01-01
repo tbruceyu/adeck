@@ -1614,6 +1614,15 @@ struct RemoteHistorySessionSummary: Codable, Identifiable, Equatable, Sendable {
         Date(timeIntervalSince1970: TimeInterval(last_modified_secs))
     }
 
+    /// Returns `true` when this historical index record belongs to an AdeckDaemon
+    /// Bot execution (managed `bot` / `runtime-homes` / `worktrees` path or
+    /// AdeckDaemon Coordinator prompt) so it is excluded from Agent History Sessions.
+    var isBotExecutionRecord: Bool {
+        RemoteAgent.isBotManagedPath(cwd)
+            || RemoteAgent.isBotManagedPath(transcript_path)
+            || RemoteAgent.isBotCoordinatorPromptTitle(title)
+    }
+
     func toRemoteAgent(deviceID: String) -> RemoteAgent {
         let iso = last_modified_secs > 0
             ? lastModifiedDate.ISO8601Format()
@@ -1663,6 +1672,72 @@ struct RemoteHistoryIndexResponse: Decodable, Equatable, Sendable {
     let total: Int
     let truncated: Bool
     let items: [RemoteHistorySessionSummary]?
+}
+
+// MARK: - Bot Execution History Exclusion Helpers
+
+extension RemoteAgent {
+    /// Returns `true` when `rawPath` points inside AdeckDaemon's internal managed
+    /// Bot directories (`~/.adeck/daemon/bot`, `~/.adeck/daemon-debug/bot`,
+    /// `runtime-homes`, or `worktrees`), matching strict path components so user
+    /// repos containing "bot" in their name are never excluded.
+    static func isBotManagedPath(_ rawPath: String?) -> Bool {
+        guard var trimmed = rawPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return false
+        }
+        if let hashIdx = trimmed.firstIndex(of: "#") {
+            trimmed = String(trimmed[..<hashIdx])
+        }
+        let components = trimmed
+            .split(separator: "/")
+            .map { $0.lowercased() }
+        guard components.count >= 3 else { return false }
+        for idx in 0...(components.count - 3) {
+            if components[idx] == ".adeck" {
+                let profile = components[idx + 1]
+                let leaf = components[idx + 2]
+                if (profile == "daemon" || profile == "daemon-debug"),
+                   (leaf == "bot" || leaf == "runtime-homes" || leaf == "worktrees") {
+                    return true
+                }
+                if profile == "adeck-daemon" && leaf == "runtime-homes" {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` when `rawTitle` begins with AdeckDaemon's Coordinator system
+    /// prompt prefix (`"You are AdeckDaemon Coordinator"`).
+    static func isBotCoordinatorPromptTitle(_ rawTitle: String?) -> Bool {
+        guard let trimmed = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return false
+        }
+        return trimmed.lowercased().hasPrefix("you are adeckdaemon coordinator")
+    }
+
+    /// Returns `true` when this agent record represents a Bot execution rather
+    /// than an interactive CLI Agent thread.
+    var isBotExecutionRecord: Bool {
+        if let origin = origin?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           ["adeck_daemon", "bot", "bot_delegation", "cron"].contains(origin) {
+            return true
+        }
+        return Self.isBotManagedPath(cwd)
+            || Self.isBotManagedPath(transcript_path)
+            || Self.isBotCoordinatorPromptTitle(title)
+            || Self.isBotCoordinatorPromptTitle(last_user_prompt)
+    }
+}
+
+extension RemoteAgentSession {
+    func isBotExecutionRecord(cwd: String?) -> Bool {
+        RemoteAgent.isBotManagedPath(cwd)
+            || RemoteAgent.isBotCoordinatorPromptTitle(title)
+    }
 }
 
 struct CachedHistoryIndexRecord: Codable, Equatable, Sendable {

@@ -1211,6 +1211,8 @@ impl RemoteHostManager {
             | "file_stat_command"
             | "file_chunk_command" => {
                 let providers = Arc::clone(&self.providers);
+                let store = Arc::clone(&self.store);
+                let data_dir = self.data_dir.clone();
                 let out = out_tx.clone();
                 let kind_owned = kind.to_string();
                 tokio::spawn(async move {
@@ -1236,7 +1238,39 @@ impl RemoteHostManager {
                         .map(ToString::to_string);
                     let result_type = kind_owned.replace("_command", "_result");
                     let packet_map = msg.as_object().cloned().unwrap_or_default();
-                    let mut reply = if capability == "files"
+                    let requested_cwd = packet_map
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let mut reply = if kind_owned == "agent_sessions_command" {
+                        let home_dir = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                        let exclusion = crate::agent_api::BotExecutionExclusionFilter::from_store(
+                            &store, &data_dir, &home_dir,
+                        );
+                        if exclusion.is_managed_bot_path(&requested_cwd) {
+                            json!({"ok": true, "sessions": []})
+                        } else {
+                            let mut fwd = providers
+                                .forward_command_packet(
+                                    capability,
+                                    packet_map,
+                                    None,
+                                    session_hint.as_deref(),
+                                    terminal_hint.as_deref(),
+                                )
+                                .await;
+                            if let Some(arr) = fwd.get_mut("sessions").and_then(Value::as_array_mut) {
+                                arr.retain(|entry| {
+                                    let sid = entry.get("id").and_then(Value::as_str).unwrap_or("");
+                                    let title =
+                                        entry.get("title").and_then(Value::as_str).unwrap_or("");
+                                    !exclusion.matches(sid, &requested_cwd, "", title)
+                                });
+                            }
+                            fwd
+                        }
+                    } else if capability == "files"
                         && providers
                             .resolve_provider_for_capability("files", None)
                             .is_none()
@@ -2935,16 +2969,48 @@ impl RemoteHostManager {
                 wrap_command_rpc_reply(req_id, res, "detail")
             }
             "agents.history" => {
-                let res = resolve_agent_history_packet(&self.agent_core, &params).await;
+                let res = resolve_agent_history_packet(
+                    &self.agent_core,
+                    &self.store,
+                    &self.data_dir,
+                    &params,
+                )
+                .await;
                 wrap_command_rpc_reply(req_id, res, "history")
             }
             "agents.sessions" => {
                 let mut map = params.as_object().cloned().unwrap_or_default();
+                let requested_cwd = map
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let home_dir = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let exclusion = crate::agent_api::BotExecutionExclusionFilter::from_store(
+                    &self.store,
+                    &self.data_dir,
+                    &home_dir,
+                );
+                if exclusion.is_managed_bot_path(&requested_cwd) {
+                    return json!({
+                        "type": "rpc_response",
+                        "id": req_id,
+                        "ok": true,
+                        "data": [],
+                    });
+                }
                 map.insert("type".into(), Value::String("agent_sessions_command".into()));
-                let res = self
+                let mut res = self
                     .providers
                     .forward_command_packet("agents", map, provider_id, None, None)
                     .await;
+                if let Some(arr) = res.get_mut("sessions").and_then(Value::as_array_mut) {
+                    arr.retain(|entry| {
+                        let sid = entry.get("id").and_then(Value::as_str).unwrap_or("");
+                        let title = entry.get("title").and_then(Value::as_str).unwrap_or("");
+                        !exclusion.matches(sid, &requested_cwd, "", title)
+                    });
+                }
                 wrap_command_rpc_reply(req_id, res, "sessions")
             }
             "terminals.list" => json!({
@@ -3300,9 +3366,12 @@ pub(crate) async fn resolve_agent_detail_packet(
 }
 
 /// Resolves `agents.history` natively inside `adeck-daemon` via `adeck-agent-core`,
-/// returning a lightweight metadata index for all historical CLI sessions on this host.
+/// returning a lightweight metadata index for all historical CLI sessions on this host
+/// while excluding AdeckDaemon Bot execution records.
 pub(crate) async fn resolve_agent_history_packet(
     agent_core: &AgentCoreService,
+    store: &adeck_daemon_core::StateStore,
+    data_dir: &Path,
     params: &Value,
 ) -> Value {
     let req = crate::agent_api::LocalHistoryIndexRequest {
@@ -3317,7 +3386,12 @@ pub(crate) async fn resolve_agent_history_packet(
         known_signature: params.get("known_signature").and_then(Value::as_i64),
     };
     let home_dir = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    match agent_core.load_local_history_index(req, home_dir).await {
+    let exclusion =
+        crate::agent_api::BotExecutionExclusionFilter::from_store(store, data_dir, &home_dir);
+    match agent_core
+        .load_local_history_index(req, home_dir, &exclusion)
+        .await
+    {
         Ok(history) => json!({
             "type": "agent_history_result",
             "ok": true,

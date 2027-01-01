@@ -1159,6 +1159,29 @@ impl StateStore {
         Ok(ws_str)
     }
 
+    /// Returns all underlying CLI session IDs owned by AdeckDaemon Bot sessions
+    /// (`sessions.coordinator_cli_session_id`) and Bot worker dispatches
+    /// (`dispatches.cli_session_id`) so historical CLI Agent listings can
+    /// exclude Bot execution runs even when a Bot operated inside a user repo.
+    pub fn list_bot_execution_cli_session_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut ids = std::collections::HashSet::new();
+        for sql in [
+            "SELECT coordinator_cli_session_id FROM sessions WHERE coordinator_cli_session_id IS NOT NULL AND trim(coordinator_cli_session_id) != ''",
+            "SELECT cli_session_id FROM dispatches WHERE cli_session_id IS NOT NULL AND trim(cli_session_id) != ''",
+        ] {
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                let id = row?.trim().to_string();
+                if !id.is_empty() {
+                    ids.insert(id);
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn update_session_coordinator_cli_session_id(
         &self,
         session_id: &str,

@@ -95,7 +95,9 @@ struct RemoteHistoryResumeSheet: View {
         var seen = Set<String>()
         var result: [String] = []
         func add(_ raw: String?) {
-            guard var path = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
+            guard var path = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !path.isEmpty,
+                  !RemoteAgent.isBotManagedPath(path) else {
                 return
             }
             while path.count > 1 && path.hasSuffix("/") {

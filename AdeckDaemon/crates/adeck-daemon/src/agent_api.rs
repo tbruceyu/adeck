@@ -564,10 +564,16 @@ impl AgentCoreService {
     /// directories on this machine (zero turns/messages/diffs/tools), cached with
     /// a short TTL and supporting conditional `known_signature` revalidation so
     /// mobile clients can sync the full directory-grouped history index cheaply.
+    ///
+    /// Bot execution records matching `exclusion` (Bot `coordinator_cli_session_id`
+    /// / dispatch `cli_session_id`, AdeckDaemon-managed `bot`/`runtime-homes`/
+    /// `worktrees` workspaces, or Coordinator prompt titles) are filtered out so
+    /// they never pollute interactive Agent History Sessions.
     pub(crate) async fn load_local_history_index(
         &self,
         req: LocalHistoryIndexRequest,
         home_dir: PathBuf,
+        exclusion: &BotExecutionExclusionFilter,
     ) -> Result<Value, ApiError> {
         let now = Instant::now();
         let cached = {
@@ -601,14 +607,26 @@ impl AgentCoreService {
             .clamp(1, HARD_HISTORY_INDEX_MAX_TOTAL);
         let limit_per_dir = req.limit_per_dir.filter(|&n| n > 0);
 
-        let mut selected = Vec::with_capacity(sessions.len().min(max_total));
+        let filtered_sessions: Vec<&_> = sessions
+            .iter()
+            .filter(|sess| {
+                !sess.workspace_path.is_empty()
+                    && !sess.session_id.is_empty()
+                    && !sess.is_bot_coordinator
+                    && !exclusion.matches(
+                        &sess.session_id,
+                        &sess.workspace_path,
+                        &sess.transcript_path,
+                        &sess.title,
+                    )
+            })
+            .collect();
+
+        let mut selected = Vec::with_capacity(filtered_sessions.len().min(max_total));
         let mut counts_by_dir: HashMap<String, usize> = HashMap::new();
         let mut truncated = false;
 
-        for sess in &sessions {
-            if sess.workspace_path.is_empty() || sess.session_id.is_empty() {
-                continue;
-            }
+        for sess in &filtered_sessions {
             if let Some(per_dir) = limit_per_dir {
                 let count = counts_by_dir.entry(sess.canonical_key.clone()).or_insert(0);
                 if *count >= per_dir {
@@ -621,10 +639,10 @@ impl AgentCoreService {
                 truncated = true;
                 break;
             }
-            selected.push(sess);
+            selected.push(*sess);
         }
 
-        let total = sessions.len();
+        let total = filtered_sessions.len();
         let mut sig_buf = String::with_capacity(selected.len().saturating_mul(48));
         for sess in &selected {
             sig_buf.push_str(&sess.provider);
@@ -4028,6 +4046,121 @@ pub struct LocalHistoryIndexRequest {
     pub known_signature: Option<i64>,
 }
 
+/// Authoritative filter identifying CLI sessions produced by AdeckDaemon Bot
+/// executions so they are excluded from interactive Agent History Sessions.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BotExecutionExclusionFilter {
+    pub bot_cli_session_ids: HashSet<String>,
+    pub managed_roots: Vec<PathBuf>,
+}
+
+impl BotExecutionExclusionFilter {
+    pub(crate) fn from_store(
+        store: &adeck_daemon_core::StateStore,
+        data_dir: &Path,
+        home_dir: &Path,
+    ) -> Self {
+        let bot_cli_session_ids = store
+            .list_bot_execution_cli_session_ids()
+            .unwrap_or_default();
+        let mut managed_roots = Vec::new();
+        let mut push_root = |p: PathBuf| {
+            if !p.as_os_str().is_empty() {
+                if let Ok(canon) = std::fs::canonicalize(&p)
+                    && !managed_roots.contains(&canon)
+                {
+                    managed_roots.push(canon);
+                }
+                if !managed_roots.contains(&p) {
+                    managed_roots.push(p);
+                }
+            }
+        };
+
+        for sub in ["bot", "runtime-homes", "worktrees"] {
+            push_root(data_dir.join(sub));
+        }
+        if !home_dir.as_os_str().is_empty() {
+            for profile in ["daemon", "daemon-debug"] {
+                for sub in ["bot", "runtime-homes", "worktrees"] {
+                    push_root(home_dir.join(".adeck").join(profile).join(sub));
+                }
+            }
+            push_root(home_dir.join(".adeck").join("adeck-daemon").join("runtime-homes"));
+        }
+
+        Self {
+            bot_cli_session_ids,
+            managed_roots,
+        }
+    }
+
+    pub(crate) fn is_managed_bot_path(&self, raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let file_part = trimmed.split_once('#').map(|(p, _)| p).unwrap_or(trimmed);
+        let path = Path::new(file_part);
+        if self.managed_roots.iter().any(|root| path.starts_with(root)) {
+            return true;
+        }
+        if let Ok(canon) = std::fs::canonicalize(path)
+            && self.managed_roots.iter().any(|root| canon.starts_with(root))
+        {
+            return true;
+        }
+        has_adeck_bot_path_segments(path)
+    }
+
+    pub(crate) fn matches(
+        &self,
+        session_id: &str,
+        workspace_path: &str,
+        transcript_path: &str,
+        title: &str,
+    ) -> bool {
+        let sid = session_id.trim();
+        if !sid.is_empty() && self.bot_cli_session_ids.contains(sid) {
+            return true;
+        }
+        if self.is_managed_bot_path(workspace_path) || self.is_managed_bot_path(transcript_path) {
+            return true;
+        }
+        is_bot_coordinator_title(title)
+    }
+}
+
+fn has_adeck_bot_path_segments(path: &Path) -> bool {
+    let comps: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(os) => Some(os.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for window in comps.windows(3) {
+        if window[0] == ".adeck" {
+            let is_daemon_profile = window[1] == "daemon" || window[1] == "daemon-debug";
+            let is_managed_leaf = matches!(
+                window[2].as_str(),
+                "bot" | "runtime-homes" | "worktrees"
+            );
+            if is_daemon_profile && is_managed_leaf {
+                return true;
+            }
+            if window[1] == "adeck-daemon" && window[2] == "runtime-homes" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_bot_coordinator_title(title: &str) -> bool {
+    adeck_agent_core::project_catalog::is_bot_coordinator_prompt_text(title)
+}
+
 fn truncate_chars(input: &str, max_chars: usize) -> String {
     let mut out = String::new();
     for (idx, ch) in input.chars().enumerate() {
@@ -5220,8 +5353,9 @@ mod tests {
         .unwrap();
 
         let svc = AgentCoreService::new().unwrap();
+        let no_exclusion = BotExecutionExclusionFilter::default();
         let first = svc
-            .load_local_history_index(LocalHistoryIndexRequest::default(), tmp.clone())
+            .load_local_history_index(LocalHistoryIndexRequest::default(), tmp.clone(), &no_exclusion)
             .await
             .unwrap();
         assert_eq!(first["unchanged"], false);
@@ -5239,11 +5373,79 @@ mod tests {
                     ..Default::default()
                 },
                 tmp.clone(),
+                &no_exclusion,
             )
             .await
             .unwrap();
         assert_eq!(second["unchanged"], true);
         assert!(second.get("items").is_none());
+
+        // Bot execution records (daemon/bot workspace, Coordinator prompt title, or
+        // state.db coordinator_cli_session_id inside a normal repo) are excluded.
+        let bot_ws = tmp.join(".adeck/daemon/bot/Assistant/Session1-270101-18_00_00");
+        std::fs::create_dir_all(&bot_ws).unwrap();
+        std::fs::write(
+            claude_proj.join("sess-bot-ws.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u3\",\"cwd\":{},\"timestamp\":\"2026-12-26T12:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"Summarize today\"}}}}\n",
+                serde_json::to_string(&bot_ws.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            claude_proj.join("sess-bot-prompt.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u4\",\"cwd\":{},\"timestamp\":\"2026-12-26T13:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"You are AdeckDaemon Coordinator for isolated session s1\"}}}}\n",
+                serde_json::to_string(&ws_a.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        // Normal user session discussing broker.rs must NOT be falsely filtered even if
+        // assistant text quotes the Coordinator preamble string.
+        std::fs::write(
+            claude_proj.join("sess-normal-adeck-dev.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u5\",\"cwd\":{},\"timestamp\":\"2026-12-26T14:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"Review broker prompt logic\"}}}}\n{{\"type\":\"assistant\",\"timestamp\":\"2026-12-26T14:00:05Z\",\"message\":{{\"id\":\"m5\",\"content\":[{{\"type\":\"text\",\"text\":\"Line 2867 writes You are AdeckDaemon Coordinator.\"}}]}}}}\n",
+                serde_json::to_string(&ws_a.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        let store = adeck_daemon_core::StateStore::open_in_memory().unwrap();
+        let (bot_sess, _) = store
+            .resolve_or_create_session(
+                "mac:bot-filter-test",
+                &[],
+                None,
+                adeck_daemon_core::ChannelKind::MacClient,
+                &json!({}),
+                Some("Bot Session"),
+                Some("local"),
+                Some(&ws_b.to_string_lossy()),
+                None,
+            )
+            .unwrap();
+        store
+            .update_session_coordinator_cli_session_id(&bot_sess.id, Some("sess-beta-1"))
+            .unwrap();
+
+        let svc_filtered = AgentCoreService::new().unwrap();
+        let exclusion = BotExecutionExclusionFilter::from_store(
+            &store,
+            &tmp.join(".adeck/daemon"),
+            &tmp,
+        );
+        let filtered = svc_filtered
+            .load_local_history_index(LocalHistoryIndexRequest::default(), tmp.clone(), &exclusion)
+            .await
+            .unwrap();
+        let mut filtered_ids: Vec<&str> = filtered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["session_id"].as_str())
+            .collect();
+        filtered_ids.sort_unstable();
+        assert_eq!(filtered_ids, vec!["sess-alpha-1", "sess-normal-adeck-dev"]);
 
         // Lazy detail lookup for a non-running historical session using transcript_path succeeds.
         let alpha_item = items

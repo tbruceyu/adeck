@@ -42,6 +42,20 @@ pub struct DiscoveredCliSession {
     pub last_modified_secs: i64,
     /// Underlying transcript file size in bytes (used for incremental change detection).
     pub file_size: u64,
+    /// True when the session's first user prompt (or summary title) carries the
+    /// AdeckDaemon Bot Coordinator preamble rather than an interactive user turn.
+    #[serde(default)]
+    pub is_bot_coordinator: bool,
+}
+
+/// Returns `true` when `raw` starts with the AdeckDaemon Coordinator system
+/// preamble injected at the beginning of Bot Coordinator turns.
+pub fn is_bot_coordinator_prompt_text(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    const PREFIX: &str = "you are adeckdaemon coordinator";
+    trimmed
+        .get(..PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
 }
 
 impl DiscoveredCliSession {
@@ -443,7 +457,7 @@ fn scan_claude_sessions(
             if file_size == 0 {
                 continue;
             }
-            let Some(raw_cwd) = extract_claude_head_cwd(&path) else {
+            let Some((raw_cwd, head_is_bot_coordinator)) = extract_claude_head_info(&path) else {
                 continue;
             };
             let Some((workspace_path, canonical_key)) =
@@ -459,6 +473,8 @@ fn scan_claude_sessions(
                 .resolve_title("claude", &session_id, Some(&workspace_path), Some(&path_str), None)
                 .map(|t| t.title)
                 .unwrap_or_else(|| short_session_fallback(&session_id));
+            let is_bot_coordinator =
+                head_is_bot_coordinator || is_bot_coordinator_prompt_text(&title);
             out.push(DiscoveredCliSession {
                 provider: "claude".to_string(),
                 session_id,
@@ -468,15 +484,18 @@ fn scan_claude_sessions(
                 transcript_path: path_str,
                 last_modified_secs: mtime_secs,
                 file_size,
+                is_bot_coordinator,
             });
         }
     }
 }
 
-fn extract_claude_head_cwd(path: &Path) -> Option<String> {
+fn extract_claude_head_info(path: &Path) -> Option<(String, bool)> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.take(CLAUDE_CWD_HEAD_BYTES as u64));
     let mut line = String::new();
+    let mut cwd: Option<String> = None;
+    let mut first_user_is_bot: Option<bool> = None;
     for _ in 0..64 {
         line.clear();
         let n = reader.read_line(&mut line).ok()?;
@@ -484,14 +503,59 @@ fn extract_claude_head_cwd(path: &Path) -> Option<String> {
             break;
         }
         let trimmed = line.trim();
-        if trimmed.is_empty() || !trimmed.contains("\"cwd\"") {
+        if trimmed.is_empty() {
             continue;
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed)
-            && let Some(cwd) = val.get("cwd").and_then(Value::as_str)
-            && !cwd.trim().is_empty()
+        let needs_cwd = cwd.is_none() && trimmed.contains("\"cwd\"");
+        let needs_user = first_user_is_bot.is_none() && trimmed.contains("\"user\"");
+        if !needs_cwd && !needs_user {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if cwd.is_none()
+            && let Some(found) = val.get("cwd").and_then(Value::as_str)
+            && !found.trim().is_empty()
         {
-            return Some(cwd.trim().to_string());
+            cwd = Some(found.trim().to_string());
+        }
+        if first_user_is_bot.is_none()
+            && val.get("type").and_then(Value::as_str) == Some("user")
+            && val.get("isMeta").and_then(Value::as_bool) != Some(true)
+            && val.get("isSidechain").and_then(Value::as_bool) != Some(true)
+            && let Some(first_text) = extract_claude_user_text(&val)
+        {
+            first_user_is_bot = Some(is_bot_coordinator_prompt_text(&first_text));
+        }
+        if cwd.is_some() && first_user_is_bot.is_some() {
+            break;
+        }
+    }
+    cwd.map(|c| (c, first_user_is_bot.unwrap_or(false)))
+}
+
+fn extract_claude_head_cwd(path: &Path) -> Option<String> {
+    extract_claude_head_info(path).map(|(cwd, _)| cwd)
+}
+
+fn extract_claude_user_text(val: &Value) -> Option<String> {
+    let content = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .or_else(|| val.get("content"))?;
+    if let Some(s) = content.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if let Some(arr) = content.as_array() {
+        for block in arr {
+            if block.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(s) = block.get("text").and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                return Some(s.trim().to_string());
+            }
         }
     }
     None
@@ -578,10 +642,16 @@ fn scan_rollout_provider(
                 if !seen_keys.insert((provider.to_string(), session_id.clone())) {
                     continue;
                 }
-                let title = titles
-                    .get(&session_id)
-                    .map(|t| t.title.clone())
-                    .unwrap_or_else(|| short_session_fallback(&session_id));
+                let resolved_title = titles.get(&session_id).map(|t| t.title.clone());
+                let is_bot_coordinator = resolved_title
+                    .as_deref()
+                    .map(is_bot_coordinator_prompt_text)
+                    .unwrap_or_else(|| {
+                        extract_transcript_title(provider, &path)
+                            .as_deref()
+                            .is_some_and(is_bot_coordinator_prompt_text)
+                    });
+                let title = resolved_title.unwrap_or_else(|| short_session_fallback(&session_id));
                 out.push(DiscoveredCliSession {
                     provider: provider.to_string(),
                     session_id,
@@ -591,6 +661,7 @@ fn scan_rollout_provider(
                     transcript_path: path.to_string_lossy().into_owned(),
                     last_modified_secs: mtime_secs,
                     file_size,
+                    is_bot_coordinator,
                 });
             }
         }
@@ -650,6 +721,7 @@ fn scan_agy_sessions(
             .as_deref()
             .and_then(clean_summary_title)
             .unwrap_or_else(|| short_session_fallback(&row.conversation_id));
+        let is_bot_coordinator = is_bot_coordinator_prompt_text(&title);
         out.push(DiscoveredCliSession {
             provider: "agy".to_string(),
             session_id: row.conversation_id,
@@ -659,6 +731,7 @@ fn scan_agy_sessions(
             transcript_path: transcript.to_string_lossy().into_owned(),
             last_modified_secs: mtime_secs,
             file_size,
+            is_bot_coordinator,
         });
     }
 }
@@ -724,6 +797,7 @@ fn scan_cursor_sessions(
                 transcript_path: transcript.to_string_lossy().into_owned(),
                 last_modified_secs: mtime_secs,
                 file_size,
+                is_bot_coordinator: false,
             });
         }
     }
@@ -803,6 +877,7 @@ fn scan_gemini_sessions(
                 transcript_path: path.to_string_lossy().into_owned(),
                 last_modified_secs: mtime_secs,
                 file_size,
+                is_bot_coordinator: false,
             });
         }
     }
@@ -838,6 +913,7 @@ fn scan_opencode_sessions(
         } else {
             row.title.trim().to_string()
         };
+        let is_bot_coordinator = is_bot_coordinator_prompt_text(&title);
         out.push(DiscoveredCliSession {
             provider: "opencode".to_string(),
             session_id: row.id.clone(),
@@ -847,6 +923,7 @@ fn scan_opencode_sessions(
             transcript_path: format!("{db_str}#{}", row.id),
             last_modified_secs: row.time_updated_ms / 1000,
             file_size: db_size,
+            is_bot_coordinator,
         });
     }
 }
@@ -1946,6 +2023,7 @@ mod tests {
             transcript_path: format!("/tmp/{id}.jsonl"),
             last_modified_secs: mtime,
             file_size: 128,
+            is_bot_coordinator: false,
         }
     }
 

@@ -131,12 +131,12 @@ final class MobileAgentObserver: ObservableObject {
         let cachedDetailIDs = cachedDetailSessionIDsByDevice[deviceID] ?? []
 
         var allCandidates: [SavedAgentSessionRecord] = savedSessions.filter { record in
-            record.deviceID == deviceID
+            record.deviceID == deviceID && !record.agent.isBotExecutionRecord
         }
 
         if let synced = syncedHistoryByDevice[deviceID], !synced.isEmpty {
             allCandidates.reserveCapacity(allCandidates.count + synced.count)
-            for item in synced {
+            for item in synced where !item.isBotExecutionRecord {
                 let key = "\(deviceID)::\(item.session_id)"
                 let hasDetail = executionDetailCache[key] != nil || cachedDetailIDs.contains(item.session_id)
                 allCandidates.append(SavedAgentSessionRecord(
@@ -400,13 +400,14 @@ final class MobileAgentObserver: ObservableObject {
                 guard !Task.isCancelled, let self, self.generation == currentGen else { return }
                 self.syncedHistorySignatureByDevice[deviceID] = resp.signature
                 if !resp.unchanged, let items = resp.items {
-                    self.syncedHistoryByDevice[deviceID] = items
+                    let filteredItems = items.filter { !$0.isBotExecutionRecord }
+                    self.syncedHistoryByDevice[deviceID] = filteredItems
                     if let cache = self.sessionCache {
                         let record = CachedHistoryIndexRecord(
                             signature: resp.signature,
-                            total: resp.total,
+                            total: filteredItems.count,
                             truncated: resp.truncated,
-                            items: items,
+                            items: filteredItems,
                             syncedAt: Date()
                         )
                         Task {
@@ -450,11 +451,11 @@ final class MobileAgentObserver: ObservableObject {
             async let cachedDetailIDs = sessionCache.loadCachedAgentDetailSessionIDs(deviceID: deviceID)
             let (snap, saved, historyIndex, detailIDs) = await (cachedSnap, cachedSaved, cachedHistory, cachedDetailIDs)
             guard !Task.isCancelled, let self, self.generation == currentGen || self.watchedDeviceIDs.contains(deviceID) || self.watchedDeviceIDs.isEmpty else { return }
-            self.savedSessions = saved
+            self.savedSessions = saved.filter { !$0.agent.isBotExecutionRecord }
             self.cachedDetailSessionIDsByDevice[deviceID] = detailIDs
             if let historyIndex {
                 if self.syncedHistoryByDevice[deviceID] == nil {
-                    self.syncedHistoryByDevice[deviceID] = historyIndex.items
+                    self.syncedHistoryByDevice[deviceID] = historyIndex.items.filter { !$0.isBotExecutionRecord }
                 }
                 if self.syncedHistorySignatureByDevice[deviceID] == nil {
                     self.syncedHistorySignatureByDevice[deviceID] = historyIndex.signature
@@ -1148,9 +1149,10 @@ final class MobileAgentObserver: ObservableObject {
     }
 
     func sessions(deviceID: String, agentID: String, cwd: String) async throws -> [RemoteAgentSession] {
+        guard !RemoteAgent.isBotManagedPath(cwd) else { return [] }
         guard let api = currentAPI else { throw RemoteAPIError(code: "network", status: 0) }
         let params: [String: Any] = ["agent_id": agentID, "cwd": cwd, "limit": 30]
-        return try await executeRequest {
+        let list: [RemoteAgentSession] = try await executeRequest {
             if let rpc: [RemoteAgentSession] = try await self.deviceChannel?.callDecodable(
                 deviceID: deviceID,
                 method: "agents.sessions",
@@ -1164,6 +1166,7 @@ final class MobileAgentObserver: ObservableObject {
                 body: params
             )
         }
+        return list.filter { !$0.isBotExecutionRecord(cwd: cwd) }
     }
 
     func resolve(_ prompt: RemoteAgentPrompt, decision: String, answer: String? = nil) async throws {
@@ -1758,7 +1761,7 @@ final class MobileAgentObserver: ObservableObject {
                 guard let self else { return }
                 self.snapshotPersistTasks.removeValue(forKey: deviceID)
                 if self.watchedDeviceIDs.contains(deviceID) || self.watchedDeviceIDs.isEmpty {
-                    self.savedSessions = updatedSaved
+                    self.savedSessions = updatedSaved.filter { !$0.agent.isBotExecutionRecord }
                 }
             }
         }

@@ -8144,4 +8144,122 @@ struct AdeckMobileTests {
         )
         #expect(attention.normalizedOptions == ["Approve E2EE Test", "Dry Run Only"])
     }
+
+    @Test func historyExcludesBotExecutionRecordsWhileKeepingNormalRepos() throws {
+        let now = Date()
+        func makeRecord(
+            id: String,
+            title: String,
+            cwd: String?,
+            transcriptPath: String? = nil,
+            origin: String? = nil
+        ) -> SavedAgentSessionRecord {
+            let agent = RemoteAgent(
+                id: "dev::history::claude::\(id)",
+                session_id: id,
+                device_id: "dev",
+                source: "claude",
+                display_name: "Claude Code",
+                title: title,
+                cwd: cwd,
+                status: .idle,
+                terminal_id: nil,
+                foreground_pid: 0,
+                agent_pid: 0,
+                current_tool: nil,
+                tool_description: nil,
+                last_user_prompt: nil,
+                last_assistant_message: nil,
+                messages: nil,
+                last_activity: now.ISO8601Format(),
+                prompt_submitted_at: now.ISO8601Format(),
+                interrupted: false,
+                is_remote: false,
+                remote_host_id: nil,
+                remote_host_name: nil,
+                model: nil,
+                reasoning_effort: nil,
+                permission_mode: nil,
+                provider_id: nil,
+                provider_name: nil,
+                origin: origin,
+                hook_session_id: nil,
+                provider_session_id: id,
+                transcript_path: transcriptPath,
+                pending_launch: nil
+            )
+            return SavedAgentSessionRecord(
+                deviceID: "dev",
+                sessionID: id,
+                deviceName: "Mac",
+                agent: agent,
+                lastSeenLiveAt: now,
+                hasCachedDetail: false
+            )
+        }
+
+        let records = [
+            makeRecord(
+                id: "normal-repo",
+                title: "Refactor auth middleware",
+                cwd: "/Users/dev/Projects/my-bot-app"
+            ),
+            makeRecord(
+                id: "bot-ws",
+                title: "Daily summary",
+                cwd: "/Users/dev/.adeck/daemon/bot/Assistant/Session1-270101-18_00_00"
+            ),
+            makeRecord(
+                id: "bot-debug-ws",
+                title: "Debug bot task",
+                cwd: "/Users/dev/.adeck/daemon-debug/bot/Coder/Session2-270101-18_10_00"
+            ),
+            makeRecord(
+                id: "bot-runtime-transcript",
+                title: "Background check",
+                cwd: "/Users/dev/Projects/my-bot-app",
+                transcriptPath: "/Users/dev/.adeck/daemon/runtime-homes/abc/coord-claude/state/projects/sess.jsonl"
+            ),
+            makeRecord(
+                id: "bot-prompt-title",
+                title: "You are AdeckDaemon Coordinator for isolated session s1 (key: mac:123)",
+                cwd: "/Users/dev/Projects/my-bot-app"
+            ),
+            makeRecord(
+                id: "bot-origin",
+                title: "Scheduled check",
+                cwd: "/Users/dev/Projects/my-bot-app",
+                origin: "adeck_daemon"
+            ),
+        ]
+
+        let groups = CodexHistoryDirectoryGrouper.group(records: records, searchQuery: "")
+        #expect(groups.count == 1)
+        #expect(groups[0].cwd == "/Users/dev/Projects/my-bot-app")
+        #expect(groups[0].sessions.map(\.sessionID) == ["normal-repo"])
+
+        let botSummary = RemoteHistorySessionSummary(
+            session_id: "bot-h1",
+            source: "codex",
+            display_name: "Codex",
+            title: "Run check",
+            cwd: "/Users/dev/.adeck/daemon/worktrees/wt-1",
+            last_modified_secs: 1_700_000_000,
+            transcript_path: nil,
+            supports_resume: true
+        )
+        #expect(botSummary.isBotExecutionRecord == true)
+
+        let normalSummary = RemoteHistorySessionSummary(
+            session_id: "user-h1",
+            source: "codex",
+            display_name: "Codex",
+            title: "Fix tests",
+            cwd: "/Users/dev/Projects/my-bot-app",
+            last_modified_secs: 1_700_000_000,
+            transcript_path: "/Users/dev/.codex/sessions/rollout.jsonl",
+            supports_resume: true
+        )
+        #expect(normalSummary.isBotExecutionRecord == false)
+    }
 }
