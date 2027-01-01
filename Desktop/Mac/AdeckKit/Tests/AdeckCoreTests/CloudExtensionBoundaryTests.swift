@@ -97,10 +97,49 @@ private final class MockCloudAccountExtensionService: CloudAccountExtensionServi
 }
 
 @MainActor
+private final class MockCloudSyncExtensionService: CloudSyncExtensionService {
+    var isAvailable: Bool { true }
+    var dismissCount = 0
+
+    func makeTitlebarSyncButton(
+        bridge: MacCloudSyncStoreBridge,
+        isMainWindow: Bool
+    ) -> AnyView? {
+        _ = bridge
+        _ = isMainWindow
+        return AnyView(EmptyView())
+    }
+
+    func makeProjectWhitelistSection(
+        bridge: MacCloudSyncStoreBridge,
+        searchQuery: Binding<String>,
+        compact: Bool,
+        maxListHeight: CGFloat
+    ) -> AnyView? {
+        _ = bridge
+        _ = searchQuery
+        _ = compact
+        _ = maxListHeight
+        return AnyView(EmptyView())
+    }
+
+    func dismissTitlebarPanel(for hostWindow: NSWindow) {
+        _ = hostWindow
+        dismissCount += 1
+    }
+
+    func dismissTitlebarPanel(restoreFocus: Bool) {
+        _ = restoreFocus
+        dismissCount += 1
+    }
+}
+
+@MainActor
 final class CloudExtensionBoundaryTests: XCTestCase {
     override func tearDown() async throws {
         CloudExtensionRegistry.shared.resetToOpenSourceDefault()
         CloudAccountExtensionRegistry.shared.resetToOpenSourceDefault()
+        CloudSyncExtensionRegistry.shared.resetToOpenSourceDefault()
         try await super.tearDown()
     }
 
@@ -208,6 +247,24 @@ final class CloudExtensionBoundaryTests: XCTestCase {
                 daemonTokenProvider: { nil }
             )
         )
+        XCTAssertTrue(CloudSyncExtensionRegistry.shared.isCloudSyncAvailable)
+        let syncBridge = MacCloudSyncStoreBridge()
+        var whitelistQuery = ""
+        let whitelistBinding = Binding(get: { whitelistQuery }, set: { whitelistQuery = $0 })
+        XCTAssertNotNil(
+            CloudSyncExtensionRegistry.shared.service.makeTitlebarSyncButton(
+                bridge: syncBridge,
+                isMainWindow: true
+            )
+        )
+        XCTAssertNotNil(
+            CloudSyncExtensionRegistry.shared.service.makeProjectWhitelistSection(
+                bridge: syncBridge,
+                searchQuery: whitelistBinding,
+                compact: true,
+                maxListHeight: 264
+            )
+        )
         #else
         let loginCtx = sampleLoginContext(server: "https://relay.example.com")
         let callbacks = sampleAccountCallbacks(server: "https://relay.example.com")
@@ -264,6 +321,24 @@ final class CloudExtensionBoundaryTests: XCTestCase {
                 daemonTokenProvider: { nil }
             )
         )
+        XCTAssertFalse(CloudSyncExtensionRegistry.shared.isCloudSyncAvailable)
+        let syncBridge = MacCloudSyncStoreBridge()
+        var whitelistQuery = ""
+        let whitelistBinding = Binding(get: { whitelistQuery }, set: { whitelistQuery = $0 })
+        XCTAssertNil(
+            CloudSyncExtensionRegistry.shared.service.makeTitlebarSyncButton(
+                bridge: syncBridge,
+                isMainWindow: true
+            )
+        )
+        XCTAssertNil(
+            CloudSyncExtensionRegistry.shared.service.makeProjectWhitelistSection(
+                bridge: syncBridge,
+                searchQuery: whitelistBinding,
+                compact: true,
+                maxListHeight: 264
+            )
+        )
         #endif
     }
 
@@ -306,5 +381,48 @@ final class CloudExtensionBoundaryTests: XCTestCase {
             SettingsSearchCatalog.search("Adeck Cloud", l10n: L10n.shared)
                 .contains(where: { $0.id == "experimental.aiVault" })
         )
+    }
+
+    func testCloudSyncExtensionSPISwitchesBetweenNoopAndRegisteredService() {
+        let syncBridge = MacCloudSyncStoreBridge()
+        var query = ""
+        let binding = Binding(get: { query }, set: { query = $0 })
+
+        CloudSyncExtensionRegistry.shared.resetToOpenSourceDefault()
+        XCTAssertFalse(CloudSyncExtensionRegistry.shared.isCloudSyncAvailable)
+        XCTAssertNil(
+            CloudSyncExtensionRegistry.shared.service.makeTitlebarSyncButton(
+                bridge: syncBridge,
+                isMainWindow: true
+            )
+        )
+        XCTAssertNil(
+            CloudSyncExtensionRegistry.shared.service.makeProjectWhitelistSection(
+                bridge: syncBridge,
+                searchQuery: binding,
+                compact: false,
+                maxListHeight: 240
+            )
+        )
+
+        let mock = MockCloudSyncExtensionService()
+        CloudSyncExtensionRegistry.shared.register(mock)
+        XCTAssertTrue(CloudSyncExtensionRegistry.shared.isCloudSyncAvailable)
+        XCTAssertNotNil(
+            CloudSyncExtensionRegistry.shared.service.makeTitlebarSyncButton(
+                bridge: syncBridge,
+                isMainWindow: true
+            )
+        )
+        XCTAssertNotNil(
+            CloudSyncExtensionRegistry.shared.service.makeProjectWhitelistSection(
+                bridge: syncBridge,
+                searchQuery: binding,
+                compact: false,
+                maxListHeight: 240
+            )
+        )
+        CloudSyncExtensionRegistry.shared.service.dismissTitlebarPanel(restoreFocus: false)
+        XCTAssertEqual(mock.dismissCount, 1)
     }
 }

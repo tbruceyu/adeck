@@ -74,6 +74,11 @@ TRANSCRIPT_PATH_RE = re.compile(
 SEMAPHORE_RE = re.compile(r"\bDispatchSemaphore\s*\(")
 # Match standalone Swift `print(` or `NSLog(` calls (not `foo.print(` or `func print(`).
 RAW_PRINT_RE = re.compile(r"(?:^|[;\s{(])(?:Swift\.)?(?:print|NSLog)\s*\(")
+# Cloud Sync titlebar / popover / whitelist UI MUST live inside Private/Cloud
+# (`AdeckCloudMacUI`) behind `CloudSyncExtensionSPI`, never back in public `Desktop/Mac/Sources`.
+PUBLIC_CLOUD_SYNC_UI_RE = re.compile(
+    r"\b(?:struct|class|enum)\s+(?:VaultSyncTitlebarButton|VaultSyncPanelController|VaultSyncPopoverView|VaultProjectWhitelistSection)\b"
+)
 
 
 def strip_swift_comment(
@@ -151,6 +156,7 @@ def scan_repository(repo_root: Path = REPO_ROOT) -> dict[str, dict[str, list[int
         "upper-layer-transcript-path": {},
         "sync-semaphore-wait": {},
         "raw-print-nslog": {},
+        "public-cloud-sync-ui": {},
     }
 
     swift_files: list[tuple[Path, bool]] = []
@@ -195,6 +201,9 @@ def scan_repository(repo_root: Path = REPO_ROOT) -> dict[str, dict[str, list[int
                     # Ignore method declarations like `func print(...)` and `#selector(print:)`.
                     if not re.search(r"\bfunc\s+print\b", code):
                         findings["raw-print-nslog"].setdefault(rel, []).append(lineno)
+
+                if PUBLIC_CLOUD_SYNC_UI_RE.search(code):
+                    findings["public-cloud-sync-ui"].setdefault(rel, []).append(lineno)
 
     return findings
 

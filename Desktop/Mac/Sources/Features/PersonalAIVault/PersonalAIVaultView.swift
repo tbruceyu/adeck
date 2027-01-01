@@ -39,6 +39,7 @@ struct PersonalAIVaultView: View {
     @ObservedObject private var vault = PersonalAIVaultService.shared
     @ObservedObject private var remote = RemoteAccessController.shared
     @ObservedObject private var cloudAccountRegistry = CloudAccountExtensionRegistry.shared
+    @ObservedObject private var cloudSyncRegistry = CloudSyncExtensionRegistry.shared
 
     @State private var selectedTab: PersonalAIVaultTab = .memories
     @State private var searchText = ""
@@ -1209,12 +1210,14 @@ struct PersonalAIVaultView: View {
 
                     Divider()
 
-                    VaultProjectWhitelistSection(
-                        vault: vault,
+                    if let whitelistView = cloudSyncRegistry.service.makeProjectWhitelistSection(
+                        bridge: PersonalAIVaultCloudSyncBridge.shared.bridge,
                         searchQuery: $whitelistSearchQuery,
                         compact: false,
                         maxListHeight: 260
-                    )
+                    ) {
+                        whitelistView
+                    }
 
                     if !vault.syncedDevices.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {

@@ -267,7 +267,7 @@ final class PersonalAIVaultService: ObservableObject {
         guard enabled != lastHandledFeatureEnabled else { return }
         lastHandledFeatureEnabled = enabled
         if !enabled {
-            VaultSyncPanelController.shared.dismiss(restoreFocus: false)
+            CloudSyncExtensionRegistry.shared.service.dismissTitlebarPanel(restoreFocus: false)
             debouncedSyncTask?.cancel()
             debouncedSyncTask = nil
             Task { [weak self] in

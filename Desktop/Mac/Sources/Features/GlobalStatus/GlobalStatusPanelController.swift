@@ -1,4 +1,5 @@
 #if os(macOS)
+import AdeckHUD
 import AppKit
 import SwiftUI
 
@@ -188,7 +189,7 @@ final class GlobalStatusPanelController {
         hostWindow: NSWindow,
         capsuleAnchors: GlobalStatusCapsuleAnchors? = nil
     ) {
-        VaultSyncPanelController.shared.dismiss(restoreFocus: false)
+        CloudSyncExtensionRegistry.shared.service.dismissTitlebarPanel(restoreFocus: false)
         dismiss(restoreFocus: false)
 
         self.parentWindow = hostWindow

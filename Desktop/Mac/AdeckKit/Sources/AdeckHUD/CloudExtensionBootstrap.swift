@@ -1,4 +1,6 @@
 import AdeckCore
+import AppKit
+import Combine
 import SwiftUI
 
 #if ADECK_CLOUD_PRIVATE
@@ -174,6 +176,156 @@ private final class PrivateAdeckCloudAccountExtensionService: CloudAccountExtens
         AdeckCloudMacExtension.openCloudConsole(forServer: server)
     }
 }
+
+@MainActor
+private enum PrivateCloudSyncSnapshotMapper {
+    static func convert(_ phase: MacCloudSyncPhase) -> AdeckCloudMacSyncPhase {
+        switch phase {
+        case .unconfigured: .unconfigured
+        case .idle: .idle
+        case .syncing: .syncing
+        case .synced: .synced
+        case .error: .error
+        }
+    }
+
+    static func convert(_ progress: MacCloudSyncProgress?) -> AdeckCloudMacSyncProgress? {
+        guard let progress else { return nil }
+        return AdeckCloudMacSyncProgress(
+            totalSessions: progress.totalSessions,
+            completedSessions: progress.completedSessions,
+            currentProject: progress.currentProject
+        )
+    }
+
+    static func convert(_ project: MacCloudSyncProjectItem) -> AdeckCloudMacSyncProjectItem {
+        AdeckCloudMacSyncProjectItem(
+            path: project.path,
+            displayName: project.displayName,
+            abbreviatedPath: project.abbreviatedPath,
+            exists: project.exists,
+            whitelisted: project.whitelisted,
+            sessionCount: project.sessionCount,
+            uploadedSessionCount: project.uploadedSessionCount,
+            pendingSessionCount: project.pendingSessionCount,
+            providers: project.providers
+        )
+    }
+
+    static func convert(_ snap: MacCloudSyncSnapshot) -> AdeckCloudMacSyncSnapshot {
+        AdeckCloudMacSyncSnapshot(
+            daemonReachable: snap.daemonReachable,
+            isSignedIn: snap.isSignedIn,
+            username: snap.username,
+            syncPhase: convert(snap.syncPhase),
+            isSyncing: snap.isSyncing,
+            isLoadingProjects: snap.isLoadingProjects,
+            isUpdatingWhitelist: snap.isUpdatingWhitelist,
+            syncRevision: snap.syncRevision,
+            lastSyncedRelativeLabel: snap.lastSyncedRelativeLabel,
+            lastError: snap.lastError,
+            progress: convert(snap.progress),
+            autoSyncEnabled: snap.autoSyncEnabled,
+            whitelistedProjectsCount: snap.whitelistedProjectsCount,
+            uploadedSessionsCount: snap.uploadedSessionsCount,
+            pendingSessionsCount: snap.pendingSessionsCount,
+            projects: snap.projects.map(convert)
+        )
+    }
+}
+
+/// Bridges a host `MacCloudSyncStoreBridge` into a private `AdeckCloudMacSyncStore`
+/// with reactive snapshot forwarding and automatic cleanup on view teardown.
+private struct PrivateCloudSyncBridgeHostView<Content: View>: View {
+    @ObservedObject var bridge: MacCloudSyncStoreBridge
+    @StateObject private var privateStore: AdeckCloudMacSyncStore
+    private let content: (AdeckCloudMacSyncStore) -> Content
+
+    init(
+        bridge: MacCloudSyncStoreBridge,
+        @ViewBuilder content: @escaping (AdeckCloudMacSyncStore) -> Content
+    ) {
+        self.bridge = bridge
+        self.content = content
+        _privateStore = StateObject(
+            wrappedValue: AdeckCloudMacSyncStore(
+                snapshot: PrivateCloudSyncSnapshotMapper.convert(bridge.snapshot),
+                languageProvider: { bridge.languageProvider() },
+                isFeatureEnabled: { bridge.isFeatureEnabled() },
+                syncNow: { force in await bridge.syncNow(force) },
+                refresh: { force in await bridge.refresh(force) },
+                setProjectWhitelisted: { path, enabled in
+                    await bridge.setProjectWhitelisted(path, enabled)
+                },
+                setAutoSyncEnabled: { enabled in bridge.setAutoSyncEnabled(enabled) },
+                startDaemon: { await bridge.startDaemon() },
+                openCloudWorkspace: { bridge.openCloudWorkspace() }
+            )
+        )
+    }
+
+    var body: some View {
+        content(privateStore)
+            .onAppear {
+                syncSnapshot(bridge.snapshot)
+            }
+            .onChange(of: bridge.snapshot) { _, next in
+                syncSnapshot(next)
+            }
+    }
+
+    private func syncSnapshot(_ next: MacCloudSyncSnapshot) {
+        let converted = PrivateCloudSyncSnapshotMapper.convert(next)
+        if privateStore.snapshot != converted {
+            privateStore.snapshot = converted
+        }
+    }
+}
+
+@MainActor
+private final class PrivateAdeckCloudSyncExtensionService: CloudSyncExtensionService {
+    var isAvailable: Bool { AdeckCloudMacExtension.isAvailable }
+
+    func makeTitlebarSyncButton(
+        bridge: MacCloudSyncStoreBridge,
+        isMainWindow: Bool
+    ) -> AnyView? {
+        AnyView(
+            PrivateCloudSyncBridgeHostView(bridge: bridge) { store in
+                AdeckCloudMacExtension.makeTitlebarSyncButton(
+                    store: store,
+                    isMainWindow: isMainWindow
+                )
+            }
+        )
+    }
+
+    func makeProjectWhitelistSection(
+        bridge: MacCloudSyncStoreBridge,
+        searchQuery: Binding<String>,
+        compact: Bool,
+        maxListHeight: CGFloat
+    ) -> AnyView? {
+        AnyView(
+            PrivateCloudSyncBridgeHostView(bridge: bridge) { store in
+                AdeckCloudMacExtension.makeProjectWhitelistSection(
+                    store: store,
+                    searchQuery: searchQuery,
+                    compact: compact,
+                    maxListHeight: maxListHeight
+                )
+            }
+        )
+    }
+
+    func dismissTitlebarPanel(for hostWindow: NSWindow) {
+        AdeckCloudMacExtension.dismissTitlebarSyncPanel(for: hostWindow)
+    }
+
+    func dismissTitlebarPanel(restoreFocus: Bool) {
+        AdeckCloudMacExtension.dismissTitlebarSyncPanel(restoreFocus: restoreFocus)
+    }
+}
 #endif
 
 /// Bootstraps optional Private Cloud extension registration at startup and
@@ -188,9 +340,11 @@ public enum CloudExtensionBootstrap {
         #if ADECK_CLOUD_PRIVATE
         CloudExtensionRegistry.shared.register(PrivateAdeckCloudExtensionProvider())
         CloudAccountExtensionRegistry.shared.register(PrivateAdeckCloudAccountExtensionService())
+        CloudSyncExtensionRegistry.shared.register(PrivateAdeckCloudSyncExtensionService())
         #else
         CloudExtensionRegistry.shared.resetToOpenSourceDefault()
         CloudAccountExtensionRegistry.shared.resetToOpenSourceDefault()
+        CloudSyncExtensionRegistry.shared.resetToOpenSourceDefault()
         #endif
     }
 

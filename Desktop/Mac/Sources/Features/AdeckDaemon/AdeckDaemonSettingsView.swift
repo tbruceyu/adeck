@@ -15,6 +15,7 @@ struct AdeckDaemonSettingsView: View {
     @ObservedObject private var remote = RemoteAccessController.shared
     @ObservedObject private var experimental = ExperimentalFeaturesSettings.shared
     @ObservedObject private var cloudAccountRegistry = CloudAccountExtensionRegistry.shared
+    @ObservedObject private var cloudSyncRegistry = CloudSyncExtensionRegistry.shared
     @ObservedObject private var daemonSupervisor = AdeckDaemonSupervisor.shared
 
     private var isCloudVaultTabAvailable: Bool {
@@ -972,13 +973,15 @@ struct AdeckDaemonSettingsView: View {
                 }
                 .padding(.vertical, 2)
 
-                VaultProjectWhitelistSection(
-                    vault: vault,
+                if let whitelistView = cloudSyncRegistry.service.makeProjectWhitelistSection(
+                    bridge: PersonalAIVaultCloudSyncBridge.shared.bridge,
                     searchQuery: $vaultWhitelistFilter,
                     compact: false,
                     maxListHeight: 220
-                )
-                .padding(.vertical, 4)
+                ) {
+                    whitelistView
+                        .padding(.vertical, 4)
+                }
 
                 HStack {
                     Text(String(localized: "Cloud Sync Status"))

@@ -1077,7 +1077,7 @@ class TerminalWindow: NSWindow {
     /// switching between normal and native fullscreen titlebar containers.
     func handleFullscreenContainerChange() {
         GlobalStatusPanelController.shared.dismiss(for: self)
-        VaultSyncPanelController.shared.dismiss(for: self)
+        CloudSyncExtensionRegistry.shared.service.dismissTitlebarPanel(for: self)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.installLeftSidebarTitlebarButtonIfNeeded()
@@ -1771,18 +1771,19 @@ extension TerminalWindow {
         @ObservedObject var viewModel: ViewModel
         @ObservedObject var visibility: RightSidebarVisibility
         @ObservedObject private var globalStatus = GlobalStatusStore.shared
-        @ObservedObject private var vault = PersonalAIVaultService.shared
         @ObservedObject private var experimental = ExperimentalFeaturesSettings.shared
         @ObservedObject private var cloudRegistry = CloudExtensionRegistry.shared
+        @ObservedObject private var cloudSyncRegistry = CloudSyncExtensionRegistry.shared
         let sidebarAction: () -> Void
 
         var body: some View {
             HStack(spacing: TitlebarLayout.controlSpacing) {
-                if cloudRegistry.isCloudAvailable && experimental.personalAIVaultEnabled {
-                    VaultSyncTitlebarButton(
-                        vault: vault,
-                        isMainWindow: viewModel.isMainWindow
-                    )
+                if cloudRegistry.isCloudAvailable && experimental.personalAIVaultEnabled,
+                   let syncButton = cloudSyncRegistry.service.makeTitlebarSyncButton(
+                       bridge: PersonalAIVaultCloudSyncBridge.shared.bridge,
+                       isMainWindow: viewModel.isMainWindow
+                   ) {
+                    syncButton
                 }
 
                 GlobalStatusTitlebarCapsule(
