@@ -33,6 +33,22 @@
         }
       }
     },
+    "\"%@\" has uncommitted changes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "\"%@\" has uncommitted changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”包含未提交更改"
+          }
+        }
+      }
+    },
     "\"%@\" was removed from disk": {
       "localizations": {
         "en": {
@@ -1222,6 +1238,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "已选 %lld / 4 项"
+          }
+        }
+      }
+    },
+    "%lld open tab(s) are currently inside this worktree.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld open tab(s) are currently inside this worktree."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前有 %lld 个已打开的标签页位于此 Worktree 中。"
+          }
+        }
+      }
+    },
+    "%lld open tab(s) are using this worktree (active Agent: %@).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld open tab(s) are using this worktree (active Agent: %@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前有 %lld 个已打开的标签页正在使用此 Worktree（活跃 Agent：%@）。"
           }
         }
       }
@@ -4250,6 +4298,22 @@
         }
       }
     },
+    "Agent starting up · will send automatically": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent starting up · will send automatically"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 启动中 · 就绪后自动发送"
+          }
+        }
+      }
+    },
     "Agent terminal opened": {
       "localizations": {
         "en": {
@@ -4741,6 +4805,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前已处于 %@"
+          }
+        }
+      }
+    },
+    "Also delete merged local branch \"%@\"": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also delete merged local branch \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时删除已合并的本地分支“%@”"
           }
         }
       }
@@ -7512,6 +7592,22 @@
         }
       }
     },
+    "Branch \"%@\" is checked out in another worktree": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Branch \"%@\" is checked out in another worktree"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分支“%@”已在另一个 Worktree 中检出"
+          }
+        }
+      }
+    },
     "Branch %@": {
       "localizations": {
         "zh-Hans": {
@@ -8830,6 +8926,22 @@
         }
       }
     },
+    "Checked out in worktree \"%@\"": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checked out in worktree \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Worktree“%@”中检出"
+          }
+        }
+      }
+    },
     "Checked out tag %@": {
       "localizations": {
         "zh-Hans": {
@@ -9906,6 +10018,22 @@
         }
       }
     },
+    "Close Overlay & Send": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Overlay & Send"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭面板并发送"
+          }
+        }
+      }
+    },
     "Close Search": {
       "localizations": {
         "zh-Hans": {
@@ -9964,6 +10092,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭标签页？"
+          }
+        }
+      }
+    },
+    "Close Tabs & Remove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Tabs & Remove"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭关联标签并移除"
           }
         }
       }
@@ -12397,6 +12541,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已复制识别到的文字"
+          }
+        }
+      }
+    },
+    "Copied remote cd command to clipboard": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied remote cd command to clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制远端 cd 命令到剪贴板"
           }
         }
       }
@@ -15017,6 +15177,22 @@
         }
       }
     },
+    "Create a linked Git worktree for %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create a linked Git worktree for %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为 %@ 创建关联的 Git Worktree 目录。"
+          }
+        }
+      }
+    },
     "Create a new Git worktree": {
       "localizations": {
         "zh-Hans": {
@@ -15698,6 +15874,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "DAG 大纲"
+          }
+        }
+      }
+    },
+    "Daemon": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daemon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daemon"
           }
         }
       }
@@ -17128,6 +17320,22 @@
         }
       }
     },
+    "Detected .adeck/worktree-setup.sh — will run transparently when opening the new tab.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detected .adeck/worktree-setup.sh — will run transparently when opening the new tab."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到 .adeck/worktree-setup.sh，打开新标签时将自动透明执行初始化。"
+          }
+        }
+      }
+    },
     "Detected Conversation": {
       "localizations": {
         "zh-Hans": {
@@ -17668,6 +17876,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已拒绝。"
+          }
+        }
+      }
+    },
+    "Dismissing terminal overlay and sending…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismissing terminal overlay and sending…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在关闭终端面板并发送…"
           }
         }
       }
@@ -20750,6 +20974,23 @@
         }
       }
     },
+    "Failed to steer queued message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to steer queued message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强插排队消息失败"
+          }
+        }
+      }
+    },
     "Failed to update commit message": {
       "localizations": {
         "en": {
@@ -22103,6 +22344,22 @@
         }
       }
     },
+    "Force Remove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Force Remove"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强制移除"
+          }
+        }
+      }
+    },
     "Force delete \"%@\"?": {
       "localizations": {
         "zh-Hans": {
@@ -22141,6 +22398,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "强制推送 (--force-with-lease)"
+          }
+        }
+      }
+    },
+    "Force removing this worktree will permanently discard uncommitted and untracked files.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Force removing this worktree will permanently discard uncommitted and untracked files."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强制移除此 Worktree 将永久丢弃未提交和未追踪的文件。"
           }
         }
       }
@@ -22665,6 +22938,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 上的 Git 改动"
+          }
+        }
+      }
+    },
+    "Git does not allow the same branch to be checked out twice. Open worktree \"%@\" in a new tab?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Git does not allow the same branch to be checked out twice. Open worktree \"%@\" in a new tab?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Git 不允许同一分支在两个目录同时检出。是否在新标签中打开 Worktree“%@”？"
           }
         }
       }
@@ -23800,6 +24089,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "图片导航缩略图"
+          }
+        }
+      }
+    },
+    "Image exceeds the %lld MB upload limit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image exceeds the %lld MB upload limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片大小超出 %lld MB 上传限制"
           }
         }
       }
@@ -25360,6 +25665,22 @@
         }
       }
     },
+    "Isolates this repository only; configured sub-projects remain in their original directories.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Isolates this repository only; configured sub-projects remain in their original directories."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅隔离当前仓库；已配置的子项目仍保留在各自原目录中。"
+          }
+        }
+      }
+    },
     "J": {
       "localizations": {
         "zh-Hans": {
@@ -26291,6 +26612,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "最新回复"
+          }
+        }
+      }
+    },
+    "Launch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动"
+          }
+        }
+      }
+    },
+    "Launch Agent Here": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch Agent Here"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此启动 Agent"
           }
         }
       }
@@ -32994,6 +33347,22 @@
         }
       }
     },
+    "Open Worktree \"%@\"": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Worktree \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Worktree“%@”"
+          }
+        }
+      }
+    },
     "Open a new terminal tab.": {
       "localizations": {
         "en": {
@@ -33203,6 +33572,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "在终端中打开"
+          }
+        }
+      }
+    },
+    "Open in new tab after creating": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in new tab after creating"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建后在新标签中打开"
           }
         }
       }
@@ -34634,6 +35019,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "将光标置于任意行并点击 + 行（⌘⇧C）添加批注，随后可一键打包发给 Agent。"
+          }
+        }
+      }
+    },
+    "Placed outside the enclosing repository/workspace to avoid untracked clutter.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Placed outside the enclosing repository/workspace to avoid untracked clutter."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已自动选择外层安全路径，避免污染父仓库或工作区目录。"
           }
         }
       }
@@ -36290,6 +36691,23 @@
         }
       }
     },
+    "Queue a follow-up… (Enter to queue, ⌘↩ or ⌥M to steer)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queue a follow-up… (Enter to queue, ⌘↩ or ⌥M to steer)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入下一条指令…（回车排队，⌘↩ 或 ⌥M 立即强插）"
+          }
+        }
+      }
+    },
     "Queue a follow-up… (Enter to queue, ⌘↩ to steer)": {
       "localizations": {
         "en": {
@@ -36376,6 +36794,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已加入队列，将在当前轮完成后自动发送"
+          }
+        }
+      }
+    },
+    "Queued on host — will send when ready": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued on host — will send when ready"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Mac 端暂存 — 就绪后自动发送"
           }
         }
       }
@@ -37909,22 +38343,6 @@
         }
       }
     },
-    "Image exceeds the %lld MB upload limit": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Image exceeds the %lld MB upload limit"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "图片大小超出 %lld MB 上传限制"
-          }
-        }
-      }
-    },
     "Remote upload unavailable (SSH ControlMaster connection is not ready)": {
       "localizations": {
         "en": {
@@ -38034,6 +38452,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除渠道…"
+          }
+        }
+      }
+    },
+    "Remove Only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅移除目录"
           }
         }
       }
@@ -38320,6 +38754,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "已移除 Worktree“%@”"
+          }
+        }
+      }
+    },
+    "Removed worktree \"%@\" (branch \"%@\" kept: not fully merged)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed worktree \"%@\" (branch \"%@\" kept: not fully merged)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 Worktree“%@”（分支“%@”尚未完全合并，已保留）"
+          }
+        }
+      }
+    },
+    "Removed worktree \"%@\" and branch \"%@\"": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed worktree \"%@\" and branch \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 Worktree“%@”并删除分支“%@”"
           }
         }
       }
@@ -38881,6 +39347,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "仓库地址"
+          }
+        }
+      }
+    },
+    "Repository: %@ · Base: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repository: %@ · Base: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仓库：%@ · 基于：%@"
           }
         }
       }
@@ -43140,6 +43622,22 @@
         }
       }
     },
+    "Send Esc to close the open terminal panel and deliver queued messages": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send Esc to close the open terminal panel and deliver queued messages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送 Esc 关闭当前终端面板并发送暂存消息"
+          }
+        }
+      }
+    },
     "Send Keyboard Event to Terminal": {
       "localizations": {
         "zh-Hans": {
@@ -43542,6 +44040,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已发送到终端"
+          }
+        }
+      }
+    },
+    "Sent to terminal queue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent to terminal queue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已发送到终端队列"
           }
         }
       }
@@ -46760,6 +47274,23 @@
         }
       }
     },
+    "Steer immediately (⌘↩ or ⌥M)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steer immediately (⌘↩ or ⌥M)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即强插发送（⌘↩ 或 ⌥M）"
+          }
+        }
+      }
+    },
     "Steer immediately (⌘↩)": {
       "localizations": {
         "en": {
@@ -46772,6 +47303,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "立即插队发送（⌘↩）"
+          }
+        }
+      }
+    },
+    "Steer immediately (⌥M)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steer immediately (⌥M)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即强插发送（⌥M）"
           }
         }
       }
@@ -47802,6 +48350,22 @@
         }
       }
     },
+    "Switch to Open Tab": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to Open Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到已打开标签"
+          }
+        }
+      }
+    },
     "Switch to Plan mode": {
       "localizations": {
         "en": {
@@ -47814,6 +48378,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换到计划模式"
+          }
+        }
+      }
+    },
+    "Switch to Worktree Tab": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to Worktree Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到 Worktree 标签"
           }
         }
       }
@@ -48951,6 +49531,55 @@
           "stringUnit": {
             "state": "translated",
             "value": "终端面板"
+          }
+        }
+      }
+    },
+    "Terminal panel is open · staged to avoid misdirected keys": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal panel is open · staged to avoid misdirected keys"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端当前处于面板视图 · 已暂存以防误发按键"
+          }
+        }
+      }
+    },
+    "Terminal panel is open — close it before steering": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal panel is open — close it before steering"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端面板已打开，请关闭后再强插"
+          }
+        }
+      }
+    },
+    "Terminal panel is open — staged until dismissed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal panel is open — staged until dismissed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端面板已打开 — 已暂存，关闭后发送"
           }
         }
       }
@@ -50844,6 +51473,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "这会结束所选终端中的任务。"
+          }
+        }
+      }
+    },
+    "This worktree is managed by AdeckDaemon. Confirm no background task is using it.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This worktree is managed by AdeckDaemon. Confirm no background task is using it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Worktree 由 AdeckDaemon 后台任务创建，请确认没有运行中的任务。"
           }
         }
       }
@@ -52868,6 +53513,55 @@
         }
       }
     },
+    "Unsent draft in terminal · waiting to send": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsent draft in terminal · waiting to send"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端输入框有未发草稿 · 等待发送"
+          }
+        }
+      }
+    },
+    "Unsent draft in terminal — clear it before steering": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsent draft in terminal — clear it before steering"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端输入框仍有未发送草稿，请清空后再强插"
+          }
+        }
+      }
+    },
+    "Unsent draft in terminal — staged safely": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsent draft in terminal — staged safely"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端有未发草稿 — 已安全暂存"
+          }
+        }
+      }
+    },
     "Unstage": {
       "localizations": {
         "en": {
@@ -54657,6 +55351,22 @@
         }
       }
     },
+    "Waiting for terminal prompt · staged safely": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for terminal prompt · staged safely"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待终端交互提示完成 · 已安全暂存"
+          }
+        }
+      }
+    },
     "Wake All": {
       "localizations": {
         "en": {
@@ -55540,12 +56250,44 @@
         }
       }
     },
+    "Worktree \"%@\" is already open in tab \"%@\". Switch to that tab instead?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree \"%@\" is already open in tab \"%@\". Switch to that tab instead?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree“%@”已在标签“%@”中打开，是否直接切换过去？"
+          }
+        }
+      }
+    },
     "Worktree Setup Command": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "Worktree 初始化命令"
+          }
+        }
+      }
+    },
+    "Worktree directory does not exist": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree directory does not exist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree 目录不存在"
           }
         }
       }
@@ -56210,6 +56952,22 @@
         }
       }
     },
+    "feature/worktree": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "feature/worktree"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "feature/worktree"
+          }
+        }
+      }
+    },
     "feature/worktree-branch": {
       "localizations": {
         "zh-Hans": {
@@ -56803,284 +57561,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "🚀 已确认计划，已派发 %lld 个任务（工作区：`%@`）。"
-          }
-        }
-      }
-    },
-    "Close Overlay & Send": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close Overlay & Send"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭面板并发送"
-          }
-        }
-      }
-    },
-    "Dismissing terminal overlay and sending…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dismissing terminal overlay and sending…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在关闭终端面板并发送…"
-          }
-        }
-      }
-    },
-    "Send Esc to close the open terminal panel and deliver queued messages": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send Esc to close the open terminal panel and deliver queued messages"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发送 Esc 关闭当前终端面板并发送暂存消息"
-          }
-        }
-      }
-    },
-    "Terminal panel is open · staged to avoid misdirected keys": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Terminal panel is open · staged to avoid misdirected keys"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端当前处于面板视图 · 已暂存以防误发按键"
-          }
-        }
-      }
-    },
-    "Unsent draft in terminal · waiting to send": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unsent draft in terminal · waiting to send"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端输入框有未发草稿 · 等待发送"
-          }
-        }
-      }
-    },
-    "Waiting for terminal prompt · staged safely": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for terminal prompt · staged safely"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "等待终端交互提示完成 · 已安全暂存"
-          }
-        }
-      }
-    },
-    "Agent starting up · will send automatically": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent starting up · will send automatically"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent 启动中 · 就绪后自动发送"
-          }
-        }
-      }
-    },
-    "Sent to terminal queue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sent to terminal queue"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已发送到终端队列"
-          }
-        }
-      }
-    },
-    "Terminal panel is open — staged until dismissed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Terminal panel is open — staged until dismissed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端面板已打开 — 已暂存，关闭后发送"
-          }
-        }
-      }
-    },
-    "Unsent draft in terminal — staged safely": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unsent draft in terminal — staged safely"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端有未发草稿 — 已安全暂存"
-          }
-        }
-      }
-    },
-    "Queued on host — will send when ready": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Queued on host — will send when ready"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已在 Mac 端暂存 — 就绪后自动发送"
-          }
-        }
-      }
-    },
-    "Queue a follow-up… (Enter to queue, ⌘↩ or ⌥M to steer)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Queue a follow-up… (Enter to queue, ⌘↩ or ⌥M to steer)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入下一条指令…（回车排队，⌘↩ 或 ⌥M 立即强插）"
-          }
-        }
-      }
-    },
-    "Steer immediately (⌘↩ or ⌥M)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Steer immediately (⌘↩ or ⌥M)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "立即强插发送（⌘↩ 或 ⌥M）"
-          }
-        }
-      }
-    },
-    "Steer immediately (⌥M)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Steer immediately (⌥M)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "立即强插发送（⌥M）"
-          }
-        }
-      }
-    },
-    "Unsent draft in terminal — clear it before steering": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unsent draft in terminal — clear it before steering"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端输入框仍有未发送草稿，请清空后再强插"
-          }
-        }
-      }
-    },
-    "Terminal panel is open — close it before steering": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Terminal panel is open — close it before steering"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端面板已打开，请关闭后再强插"
-          }
-        }
-      }
-    },
-    "Failed to steer queued message": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed to steer queued message"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "强插排队消息失败"
           }
         }
       }

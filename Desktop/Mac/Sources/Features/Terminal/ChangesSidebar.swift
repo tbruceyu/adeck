@@ -277,6 +277,32 @@ struct GitWorktreeItem: Identifiable, Equatable, Hashable, Sendable {
     let isLocked: Bool
     let isMissing: Bool
     let isBare: Bool
+    let isMain: Bool
+    let isDaemonManaged: Bool
+
+    init(
+        path: String,
+        name: String,
+        headOid: String?,
+        branch: String?,
+        isCurrent: Bool,
+        isLocked: Bool,
+        isMissing: Bool,
+        isBare: Bool,
+        isMain: Bool = false,
+        isDaemonManaged: Bool = false
+    ) {
+        self.path = path
+        self.name = name
+        self.headOid = headOid
+        self.branch = branch
+        self.isCurrent = isCurrent
+        self.isLocked = isLocked
+        self.isMissing = isMissing
+        self.isBare = isBare
+        self.isMain = isMain
+        self.isDaemonManaged = isDaemonManaged
+    }
 
     var id: String { path }
 }
@@ -497,6 +523,20 @@ final class ChangesSidebarModel: ObservableObject {
     var isVisible: Bool { !activeObservers.isEmpty }
     var isObserving: Bool { isVisible }
     private var recentBranchesByRepo: [String: [String]] = [:]
+    private var worktreeChangeObserver: NSObjectProtocol?
+
+    init() {
+        worktreeChangeObserver = NotificationCenter.default.addObserver(
+            forName: .adeckGitWorktreesDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isVisible else { return }
+                self.requestScan(force: true)
+            }
+        }
+    }
 
     func recentBranches(for section: ProjectChangesScan) -> [String] {
         recentBranchesByRepo[section.worktreeRoot ?? section.id] ?? []
@@ -541,6 +581,9 @@ final class ChangesSidebarModel: ObservableObject {
         remotePollTask?.cancel()
         for obs in remoteObservers {
             NotificationCenter.default.removeObserver(obs)
+        }
+        if let worktreeChangeObserver {
+            NotificationCenter.default.removeObserver(worktreeChangeObserver)
         }
         let coalescer = eventCoalescer
         let watcher = watcher
@@ -626,6 +669,9 @@ final class ChangesSidebarModel: ObservableObject {
         remotePollTask?.cancel()
         for obs in remoteObservers {
             NotificationCenter.default.removeObserver(obs)
+        }
+        if let worktreeChangeObserver {
+            NotificationCenter.default.removeObserver(worktreeChangeObserver)
         }
         remoteObservers = []
         guard remoteEndpoint != nil else { return }
@@ -1532,27 +1578,39 @@ final class ChangesSidebarModel: ObservableObject {
         branchName: String,
         from baseRef: String? = nil,
         directoryPath: String,
-        in section: ProjectChangesScan
+        in section: ProjectChangesScan,
+        onCreated: (@MainActor (String) -> Void)? = nil
     ) {
         let trimmedBranch = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expandedPath = (directoryPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-        guard !trimmedBranch.isEmpty, !expandedPath.isEmpty, let root = section.worktreeRoot else { return }
+        let activeRemote = remoteEndpoint
+        let trimmedDir = directoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedPath = activeRemote != nil
+            ? trimmedDir
+            : (trimmedDir as NSString).expandingTildeInPath
+        guard !trimmedBranch.isEmpty, !resolvedPath.isEmpty, let root = section.worktreeRoot else { return }
         let trimmedBase = baseRef?.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { [weak self] in
             let res = await Task.detached(priority: .userInitiated) { () -> (status: Int32, stdout: String, stderr: String) in
-                let existsLocal = Self.run(["show-ref", "--verify", "--quiet", "refs/heads/\(trimmedBranch)"], cwd: root) != nil
-                if existsLocal {
-                    return Self.runWithStderr(["worktree", "add", expandedPath, trimmedBranch], cwd: root)
+                RemoteGitExecutionContext.$endpoint.withValue(activeRemote) {
+                    let existsLocal = Self.run(["show-ref", "--verify", "--quiet", "refs/heads/\(trimmedBranch)"], cwd: root) != nil
+                    if existsLocal {
+                        return Self.runWithStderr(["worktree", "add", resolvedPath, trimmedBranch], cwd: root)
+                    }
+                    var args = ["worktree", "add", "-b", trimmedBranch, resolvedPath]
+                    if let trimmedBase, !trimmedBase.isEmpty {
+                        args.append(trimmedBase)
+                    }
+                    return Self.runWithStderr(args, cwd: root)
                 }
-                var args = ["worktree", "add", "-b", trimmedBranch, expandedPath]
-                if let trimmedBase, !trimmedBase.isEmpty {
-                    args.append(trimmedBase)
-                }
-                return Self.runWithStderr(args, cwd: root)
             }.value
             guard let self else { return }
             if res.status == 0 {
-                self.flashToast(String(format: String(localized: "Created worktree at %@"), (expandedPath as NSString).abbreviatingWithTildeInPath))
+                let displayPath = activeRemote != nil
+                    ? resolvedPath
+                    : (resolvedPath as NSString).abbreviatingWithTildeInPath
+                self.flashToast(String(format: String(localized: "Created worktree at %@"), displayPath))
+                NotificationCenter.default.post(name: .adeckGitWorktreesDidChange, object: nil)
+                onCreated?(resolvedPath)
             } else {
                 self.flashToast(res.stderr.isEmpty ? String(localized: "Could not create worktree") : res.stderr, isError: true)
             }
@@ -2254,13 +2312,17 @@ final class ChangesSidebarModel: ObservableObject {
 
     func pruneWorktrees(in section: ProjectChangesScan) {
         guard let root = section.worktreeRoot else { return }
+        let activeRemote = remoteEndpoint
         Task { [weak self] in
             let res = await Task.detached(priority: .userInitiated) {
-                Self.runWithStderr(["worktree", "prune"], cwd: root)
+                RemoteGitExecutionContext.$endpoint.withValue(activeRemote) {
+                    Self.runWithStderr(["worktree", "prune"], cwd: root)
+                }
             }.value
             guard let self else { return }
             if res.status == 0 {
                 self.flashToast(String(localized: "Pruned stale worktrees"))
+                NotificationCenter.default.post(name: .adeckGitWorktreesDidChange, object: nil)
             } else {
                 self.flashToast(res.stderr.isEmpty ? String(localized: "Prune worktrees failed") : res.stderr, isError: true)
             }
@@ -2269,29 +2331,87 @@ final class ChangesSidebarModel: ObservableObject {
     }
 
     func removeWorktree(_ worktree: GitWorktreeItem, force: Bool = false, in section: ProjectChangesScan) {
-        guard let root = section.worktreeRoot, !worktree.isCurrent else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(format: String(localized: "Remove worktree \"%@\"?"), worktree.name)
-        alert.informativeText = worktree.path
-        alert.addButton(withTitle: String(localized: "Remove"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let root = section.worktreeRoot, !worktree.isCurrent, !worktree.isMain else { return }
+        let activeRemote = remoteEndpoint
+        let openTabs = WincWorktreeTabLocator.openTabs(
+            matching: worktree.path,
+            remoteEndpoint: activeRemote
+        )
+        let decision = WincWorktreeDialogs.confirmRemoveWorktree(
+            worktree: worktree,
+            openTabs: openTabs
+        )
+        guard case let .remove(closeTabs, deleteMergedBranch) = decision else { return }
 
+        if closeTabs {
+            WincWorktreeTabLocator.closeTabs(openTabs)
+        }
+
+        performRemoveWorktree(
+            worktree,
+            root: root,
+            force: force,
+            deleteMergedBranch: deleteMergedBranch,
+            activeRemote: activeRemote
+        )
+    }
+
+    private func performRemoveWorktree(
+        _ worktree: GitWorktreeItem,
+        root: String,
+        force: Bool,
+        deleteMergedBranch: Bool,
+        activeRemote: RemoteWorkspaceEndpoint?
+    ) {
         Task { [weak self] in
             let res = await Task.detached(priority: .userInitiated) {
-                var args = ["worktree", "remove"]
-                if force { args.append("--force") }
-                args.append(worktree.path)
-                return Self.runWithStderr(args, cwd: root)
+                RemoteGitExecutionContext.$endpoint.withValue(activeRemote) {
+                    var args = ["worktree", "remove"]
+                    if force { args.append("--force") }
+                    args.append(worktree.path)
+                    return Self.runWithStderr(args, cwd: root)
+                }
             }.value
             guard let self else { return }
             if res.status == 0 {
-                self.flashToast(String(format: String(localized: "Removed worktree \"%@\""), worktree.name))
+                if deleteMergedBranch, let branch = worktree.branch, !branch.isEmpty {
+                    let branchRes = await Task.detached(priority: .userInitiated) {
+                        RemoteGitExecutionContext.$endpoint.withValue(activeRemote) {
+                            Self.runWithStderr(["branch", "-d", branch], cwd: root)
+                        }
+                    }.value
+                    if branchRes.status == 0 {
+                        self.flashToast(String(
+                            format: String(localized: "Removed worktree \"%@\" and branch \"%@\""),
+                            worktree.name,
+                            branch
+                        ))
+                    } else {
+                        self.flashToast(String(
+                            format: String(localized: "Removed worktree \"%@\" (branch \"%@\" kept: not fully merged)"),
+                            worktree.name,
+                            branch
+                        ))
+                    }
+                } else {
+                    self.flashToast(String(format: String(localized: "Removed worktree \"%@\""), worktree.name))
+                }
+                NotificationCenter.default.post(name: .adeckGitWorktreesDidChange, object: nil)
+                self.requestScan(force: true)
+            } else if !force && WincWorktreePathResolver.isDirtyRemovalError(res.stderr) {
+                if WincWorktreeDialogs.confirmForceRemoveDirtyWorktree(worktree: worktree, stderr: res.stderr) {
+                    self.performRemoveWorktree(
+                        worktree,
+                        root: root,
+                        force: true,
+                        deleteMergedBranch: deleteMergedBranch,
+                        activeRemote: activeRemote
+                    )
+                }
             } else {
                 self.flashToast(res.stderr.isEmpty ? String(localized: "Remove worktree failed") : res.stderr, isError: true)
+                self.requestScan(force: true)
             }
-            self.requestScan(force: true)
         }
     }
 
@@ -2552,6 +2672,9 @@ final class ChangesSidebarModel: ObservableObject {
         remotePollTask = nil
         for obs in remoteObservers {
             NotificationCenter.default.removeObserver(obs)
+        }
+        if let worktreeChangeObserver {
+            NotificationCenter.default.removeObserver(worktreeChangeObserver)
         }
         remoteObservers = []
         scanInFlight = false
@@ -3250,13 +3373,30 @@ final class ChangesSidebarModel: ObservableObject {
         return items
     }
 
-    nonisolated private static func probeWorktrees(
+    nonisolated static func probeWorktrees(
         cwd: String,
         currentCanonicalRoot: String
     ) -> [GitWorktreeItem] {
         guard let output = run(["worktree", "list", "--porcelain"], cwd: cwd), !output.isEmpty else {
             return []
         }
+        let isRemoteContext = RemoteGitExecutionContext.activeEndpoint(forCwd: cwd) != nil
+        return parseWorktreesPorcelain(
+            output,
+            currentCanonicalRoot: currentCanonicalRoot,
+            isRemoteContext: isRemoteContext
+        )
+    }
+
+    /// Parses `git worktree list --porcelain` output into typed worktree items,
+    /// marking the first entry as `isMain` and tagging AdeckDaemon-managed directories.
+    nonisolated static func parseWorktreesPorcelain(
+        _ output: String,
+        currentCanonicalRoot: String,
+        isRemoteContext: Bool,
+        homeDirectory: String = NSHomeDirectory(),
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> [GitWorktreeItem] {
         var items: [GitWorktreeItem] = []
         var path: String?
         var head: String?
@@ -3266,14 +3406,18 @@ final class ChangesSidebarModel: ObservableObject {
 
         func flush() {
             guard let wtPath = path, !wtPath.isEmpty else { return }
-            let isRemoteContext = RemoteGitExecutionContext.activeEndpoint(forCwd: cwd) != nil
             let canonical = isRemoteContext
                 ? WorkspaceProject.trimmedPath(for: URL(fileURLWithPath: wtPath, isDirectory: true))
                 : WorkspaceProject.trimmedPath(
                     for: URL(fileURLWithPath: wtPath, isDirectory: true).resolvingSymlinksInPath()
                 )
-            let isMissing = isRemoteContext ? false : !FileManager.default.fileExists(atPath: wtPath)
+            let isMissing = isRemoteContext ? false : !fileExists(wtPath)
             let name = URL(fileURLWithPath: wtPath).lastPathComponent
+            let isMain = items.isEmpty
+            let isDaemonManaged = !isRemoteContext && WincWorktreePathResolver.isDaemonManagedWorktree(
+                path: wtPath,
+                homeDirectory: homeDirectory
+            )
             items.append(GitWorktreeItem(
                 path: wtPath,
                 name: name.isEmpty ? wtPath : name,
@@ -3282,7 +3426,9 @@ final class ChangesSidebarModel: ObservableObject {
                 isCurrent: canonical == currentCanonicalRoot,
                 isLocked: isLocked,
                 isMissing: isMissing,
-                isBare: isBare
+                isBare: isBare,
+                isMain: isMain,
+                isDaemonManaged: isDaemonManaged
             ))
             path = nil
             head = nil

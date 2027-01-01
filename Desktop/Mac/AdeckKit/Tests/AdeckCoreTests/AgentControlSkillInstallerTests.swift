@@ -70,6 +70,10 @@ final class AgentControlSkillInstallerTests: XCTestCase {
         XCTAssertTrue(installedText.contains("adeck +ctl bot update"))
         XCTAssertTrue(installedText.contains("adeck +ctl bot delete"))
         XCTAssertTrue(installedText.contains("adeck +ctl bot send"))
+        XCTAssertTrue(installedText.contains("adeck +ctl worktree list"))
+        XCTAssertTrue(installedText.contains("adeck +ctl worktree create"))
+        XCTAssertTrue(installedText.contains("adeck +ctl worktree open"))
+        XCTAssertTrue(installedText.contains("adeck +ctl worktree remove"))
         XCTAssertTrue(installedText.contains("--bot <id|name>"))
         XCTAssertTrue(installedText.contains(ConfigInstaller.agentControlSkillMarker))
 
@@ -125,7 +129,8 @@ final class AgentControlSkillInstallerTests: XCTestCase {
 
         let upgradedText = try String(contentsOf: canonicalSkill, encoding: .utf8)
         XCTAssertTrue(upgradedText.contains("@<bot>"))
-        XCTAssertGreaterThanOrEqual(ConfigInstaller.agentControlSkillVersion(in: upgradedText), 2)
+        XCTAssertTrue(upgradedText.contains("adeck +ctl worktree"))
+        XCTAssertGreaterThanOrEqual(ConfigInstaller.agentControlSkillVersion(in: upgradedText), 3)
 
         // A newer Release skill (higher version tag) must NOT be downgraded by an older Debug build.
         let futureReleaseSkill = """

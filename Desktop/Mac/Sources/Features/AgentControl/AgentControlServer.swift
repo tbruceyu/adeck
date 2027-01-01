@@ -338,6 +338,16 @@ final class AgentControlServer: @unchecked Sendable {
             return removeSubProject(params)
         case "subproject_rename":
             return renameSubProject(params)
+        case "worktree_list":
+            return await listWorktrees(params)
+        case "worktree_create":
+            return await createWorktree(params)
+        case "worktree_open":
+            return await openWorktree(params)
+        case "worktree_remove":
+            return await removeWorktree(params)
+        case "worktree_prune":
+            return await pruneWorktrees(params)
         case "hooks_status":
             return .success(hooksStatus(params))
         case "hooks_repair":
@@ -507,7 +517,7 @@ final class AgentControlServer: @unchecked Sendable {
     // MARK: - Sub Projects (`adeck +ctl subproject`)
 
     @MainActor
-    private static func resolveSubProjectWorkspaceURL(
+    static func resolveSubProjectWorkspaceURL(
         _ params: [String: Any]
     ) -> Result<URL, AgentControlError> {
         let callerSurfaceID = nonEmpty(params["caller_surface_id"] as? String)
@@ -969,7 +979,7 @@ final class AgentControlServer: @unchecked Sendable {
     }
 
     @MainActor
-    private static func launchLiveAgent(_ params: [String: Any]) -> Result<[String: Any], AgentControlError> {
+    static func launchLiveAgent(_ params: [String: Any]) -> Result<[String: Any], AgentControlError> {
         guard let agentID = nonEmpty(params["agent_id"] as? String) else {
             return .failure(AgentControlError("missing agent_id"))
         }
@@ -1801,7 +1811,7 @@ final class AgentControlServer: @unchecked Sendable {
     }
 
     @MainActor
-    private static func surfaceWorkingDirectory(forCoreSurfaceID coreSurfaceID: String) -> String? {
+    static func surfaceWorkingDirectory(forCoreSurfaceID coreSurfaceID: String) -> String? {
         guard let surface = liveSurface(matching: coreSurfaceID) else { return nil }
         return nonEmpty(surface.effectivePwd)
     }
@@ -1890,7 +1900,7 @@ final class AgentControlServer: @unchecked Sendable {
         return trimmed
     }
 
-    private static func canonicalPath(_ raw: String) -> String {
+    static func canonicalPath(_ raw: String) -> String {
         URL(fileURLWithPath: raw).resolvingSymlinksInPath().standardizedFileURL.path
     }
 }

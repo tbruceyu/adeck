@@ -408,7 +408,7 @@ enum WincBranchPickerBuilder {
 // MARK: - Winc Worktree Icon (Matches `icons::worktree_small`)
 
 /// Two 5x5 rounded squares linked by an L-shaped rounded line, matching Winc's worktree glyph.
-private struct WincWorktreeIcon: View {
+struct WincWorktreeIcon: View {
     var body: some View {
         Canvas { context, size in
             let w = size.width
@@ -479,6 +479,14 @@ struct WincBranchAnchorView: NSViewRepresentable {
 final class WincBranchPickerSession: ObservableObject {
     let section: ProjectChangesScan
     let model: ChangesSidebarModel
+    weak var anchorWindow: NSWindow?
+
+    func occupiedWorktree(for item: GitPickerBranchItem) -> GitWorktreeItem? {
+        guard !item.isRemote, !item.isCurrent else { return nil }
+        return section.worktrees.first(where: {
+            !$0.isCurrent && !$0.isMissing && $0.branch == item.name
+        })
+    }
 
     @Published var snapshot: GitBranchPickerSnapshot = .empty
     @Published var isLoading = true
@@ -693,6 +701,40 @@ final class WincBranchPickerSession: ObservableObject {
     func pickBranch(_ item: GitPickerBranchItem) {
         let section = section
         let model = model
+        let anchor = anchorWindow
+        if let occupied = occupiedWorktree(for: item) {
+            onDismiss?()
+            DispatchQueue.main.async {
+                let openTabs = WincWorktreeTabLocator.openTabs(
+                    matching: occupied.path,
+                    remoteEndpoint: model.remoteEndpoint
+                )
+                guard WincWorktreeDialogs.confirmOccupiedBranchJump(
+                    branchName: item.name,
+                    worktree: occupied,
+                    openTabTitle: openTabs.first?.tabTitle
+                ) else { return }
+                let root = section.worktreeRoot ?? section.project.path
+                let outcome = WincWorktreeTabLocator.openWorktree(
+                    path: occupied.path,
+                    repoRoot: root,
+                    branchName: occupied.branch,
+                    remoteEndpoint: model.remoteEndpoint,
+                    action: .newTab,
+                    forceNew: false,
+                    anchorWindow: anchor
+                )
+                switch outcome {
+                case .copiedRemoteFallback:
+                    model.flashToast(String(localized: "Copied remote cd command to clipboard"))
+                case .failed(let message):
+                    model.flashToast(message, isError: true)
+                case .switchedToExisting, .openedNewTab:
+                    break
+                }
+            }
+            return
+        }
         onDismiss?()
         guard !item.isCurrent else { return }
         let trackedCount = section.trackedChanges.count
@@ -750,12 +792,14 @@ final class WincBranchPickerSession: ObservableObject {
     func runNewWorktree(from baseRef: String? = nil) {
         let section = section
         let model = model
+        let anchor = anchorWindow
         onDismiss?()
         DispatchQueue.main.async {
             WincBranchDialogs.promptNewWorktree(
                 baseRef: baseRef,
                 in: section,
-                model: model
+                model: model,
+                anchorWindow: anchor
             )
         }
     }
@@ -845,6 +889,7 @@ final class WincBranchPickerPanelController: ObservableObject {
         panelWidth = min(max(anchorRect.width, 268), 380)
 
         let session = WincBranchPickerSession(section: section, model: model)
+        session.anchorWindow = hostWindow
         self.session = session
         session.onDismiss = { [weak self] in
             self?.dismiss()
@@ -1098,8 +1143,22 @@ final class WincBranchPickerPanelController: ObservableObject {
 
         switch row {
         case .branch(let item, _, _, _):
-            addItem(title: String(localized: "Checkout"), enabled: !item.isCurrent) {
-                session.pickBranch(item)
+            if let occupied = session.occupiedWorktree(for: item) {
+                let isOpen = !WincWorktreeTabLocator.openTabs(
+                    matching: occupied.path,
+                    remoteEndpoint: session.model.remoteEndpoint
+                ).isEmpty
+                addItem(
+                    title: isOpen
+                        ? String(localized: "Switch to Worktree Tab")
+                        : String(format: String(localized: "Open Worktree \"%@\""), occupied.name)
+                ) {
+                    session.pickBranch(item)
+                }
+            } else {
+                addItem(title: String(localized: "Checkout"), enabled: !item.isCurrent) {
+                    session.pickBranch(item)
+                }
             }
             addItem(title: String(localized: "Checkout in New Worktree...")) {
                 session.runNewWorktree(from: item.name)
@@ -1507,9 +1566,16 @@ private struct WincBranchPickerCardView: View {
                                             .padding(.vertical, 3)
                                     }
 
+                                    let occupiedWtName: String? = {
+                                        if case .branch(let item, _, _, _) = row {
+                                            return session.occupiedWorktree(for: item)?.name
+                                        }
+                                        return nil
+                                    }()
                                     WincBranchPickerRowView(
                                         row: row,
                                         query: session.searchText,
+                                        occupiedWorktreeName: occupiedWtName,
                                         isSelected: index == session.selectedIndex && !session.isDefaultSelection,
                                         isDefaultSelected: index == session.selectedIndex && session.isDefaultSelection,
                                         isHovered: session.hoveredRowID == row.id,
@@ -1552,6 +1618,7 @@ private struct WincBranchPickerCardView: View {
 private struct WincBranchPickerRowView: View {
     let row: WincBranchPickerRow
     let query: String
+    var occupiedWorktreeName: String? = nil
     let isSelected: Bool
     let isDefaultSelected: Bool
     let isHovered: Bool
@@ -1751,6 +1818,15 @@ private struct WincBranchPickerRowView: View {
         let trackText = trackBadge(for: item)
 
         HStack(spacing: 6) {
+            if let occupiedWorktreeName, !occupiedWorktreeName.isEmpty {
+                WincWorktreeIcon()
+                    .foregroundStyle(isSelected ? Color.white : palette.accent)
+                    .help(String(
+                        format: String(localized: "Checked out in worktree \"%@\""),
+                        occupiedWorktreeName
+                    ))
+            }
+
             if !trackText.isEmpty {
                 Text(trackText)
                     .font(.system(size: 11, weight: .medium))
@@ -1946,10 +2022,10 @@ enum WincBranchDialogs {
     static func promptNewWorktree(
         baseRef: String? = nil,
         in section: ProjectChangesScan,
-        model: ChangesSidebarModel
+        model: ChangesSidebarModel,
+        anchorWindow: NSWindow? = nil
     ) {
         let repoRoot = section.worktreeRoot ?? section.project.path
-        let repoName = URL(fileURLWithPath: repoRoot, isDirectory: true).lastPathComponent
         let initialBranch: String
         if let baseRef, !baseRef.isEmpty {
             initialBranch = baseRef.split(separator: "/").last.map(String.init) ?? baseRef
@@ -1957,19 +2033,54 @@ enum WincBranchDialogs {
             initialBranch = ""
         }
 
-        guard let res = WincGitDialogs.promptNewWorktree(
+        let isRemote = model.remoteEndpoint != nil
+        let workspaceRoot = model.primaryScan?.project.path
+        let hasSubProjectsConfig = model.isMultiProject && section.project.isPrimary
+        guard let request = WincWorktreeDialogs.promptNewWorktree(
             repoRoot: repoRoot,
-            repoName: repoName,
+            repoName: section.project.name,
+            baseRef: baseRef ?? section.branch,
             initialBranch: initialBranch,
-            informativeText: String(localized: "Create a linked Git worktree directory for a branch."),
+            workspaceRoot: workspaceRoot,
+            isPrimaryProject: section.project.isPrimary,
+            hasSubProjectsConfig: hasSubProjectsConfig,
+            isRemote: isRemote,
             confirmTitle: String(localized: "Create Worktree")
         ) else { return }
 
+        let remote = model.remoteEndpoint
+        let onCreated: (@MainActor (String) -> Void)?
+        if request.openAfterCreate {
+            onCreated = { [weak model] createdPath in
+                let outcome = WincWorktreeTabLocator.openWorktree(
+                    path: createdPath,
+                    repoRoot: repoRoot,
+                    branchName: request.branchName,
+                    remoteEndpoint: remote,
+                    action: .newTab,
+                    forceNew: true,
+                    launchOption: request.launchOption,
+                    runSetupScript: request.runSetupScript,
+                    anchorWindow: anchorWindow
+                )
+                switch outcome {
+                case .copiedRemoteFallback:
+                    model?.flashToast(String(localized: "Copied remote cd command to clipboard"))
+                case .failed(let message):
+                    model?.flashToast(message, isError: true)
+                case .switchedToExisting, .openedNewTab:
+                    break
+                }
+            }
+        } else {
+            onCreated = nil
+        }
         model.createWorktree(
-            branchName: res.branchName,
+            branchName: request.branchName,
             from: baseRef,
-            directoryPath: res.directoryPath,
-            in: section
+            directoryPath: request.directoryPath,
+            in: section,
+            onCreated: onCreated
         )
     }
 

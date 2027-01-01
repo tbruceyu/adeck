@@ -781,7 +781,7 @@ struct WincGitFileRowView: View {
     }
 }
 
-private struct WincRowMiniActionButton: View {
+struct WincRowMiniActionButton: View {
     let systemName: String
     let help: String
     let palette: WincGitPalette
@@ -911,9 +911,13 @@ struct WincGitChangesPanelView: View {
 
     private var aggregatedWorktrees: [(section: ProjectChangesScan, worktree: GitWorktreeItem)] {
         if let single = singleDisplayScan {
+            guard single.isRepo, single.worktrees.count > 1 else { return [] }
             return single.worktrees.map { (single, $0) }
         }
-        return []
+        return model.projectScans.flatMap { scan -> [(section: ProjectChangesScan, worktree: GitWorktreeItem)] in
+            guard scan.isRepo, scan.worktrees.count > 1 else { return [] }
+            return scan.worktrees.map { (scan, $0) }
+        }
     }
 
     var body: some View {
@@ -947,7 +951,7 @@ struct WincGitChangesPanelView: View {
                 historyFooterDrawer
             }
 
-            if aggregatedWorktrees.count > 1 {
+            if !aggregatedWorktrees.isEmpty {
                 worktreesFooterDrawer
             }
 
@@ -1404,16 +1408,36 @@ struct WincGitChangesPanelView: View {
 
                 if !target.worktrees.isEmpty {
                     Divider()
+                    let isRemote = model.remoteEndpoint != nil
                     ForEach(target.worktrees) { wt in
                         let label = wt.branch.map { "\(wt.name) (\($0))" } ?? wt.name
+                        let openTabs = wt.isCurrent || wt.isMissing
+                            ? []
+                            : WincWorktreeTabLocator.openTabs(
+                                matching: wt.path,
+                                remoteEndpoint: model.remoteEndpoint
+                            )
                         Menu(wt.isCurrent ? "✓ \(label)" : label) {
-                            Button(String(localized: "Reveal in Finder")) {
-                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: wt.path)
+                            if !wt.isMissing {
+                                if !openTabs.isEmpty {
+                                    Button(String(localized: "Switch to Open Tab")) {
+                                        openWorktree(wt, in: target, action: .newTab, forceNew: false)
+                                    }
+                                }
+                                Button(String(localized: "Open in New Tab")) {
+                                    openWorktree(wt, in: target, action: .newTab, forceNew: true)
+                                }
+                                Divider()
+                            }
+                            if !isRemote {
+                                Button(String(localized: "Reveal in Finder")) {
+                                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: wt.path)
+                                }
                             }
                             Button(String(localized: "Copy Path")) {
                                 copyToPasteboard(wt.path)
                             }
-                            if !wt.isCurrent {
+                            if !wt.isCurrent && !wt.isMain {
                                 Divider()
                                 Button(String(localized: "Remove Worktree..."), role: .destructive) {
                                     model.removeWorktree(wt, force: false, in: target)
@@ -2775,6 +2799,11 @@ struct WincGitChangesPanelView: View {
 
     private var worktreesFooterDrawer: some View {
         let items = aggregatedWorktrees
+        let distinctSectionCount = Set(items.map(\.section.id)).count
+        let showRepoBadge = isShowingAllSubrepos && distinctSectionCount > 1
+        let isRemote = model.remoteEndpoint != nil
+        let gitRepoScans = model.projectScans.filter(\.isRepo)
+
         return VStack(alignment: .leading, spacing: 0) {
             Rectangle().fill(palette.border).frame(height: 1)
 
@@ -2813,6 +2842,25 @@ struct WincGitChangesPanelView: View {
                         promptNewWorktree(in: target)
                     }
                     .padding(.trailing, 8)
+                } else if isShowingAllSubrepos, !gitRepoScans.isEmpty {
+                    Menu {
+                        ForEach(gitRepoScans) { repoScan in
+                            Button(repoScan.project.name) {
+                                promptNewWorktree(in: repoScan)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.textMuted)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(String(localized: "New Worktree..."))
+                    .padding(.trailing, 8)
                 }
             }
 
@@ -2820,16 +2868,60 @@ struct WincGitChangesPanelView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         ForEach(items, id: \.worktree.id) { pair in
+                            let openTabs = pair.worktree.isCurrent || pair.worktree.isMissing
+                                ? []
+                                : WincWorktreeTabLocator.openTabs(
+                                    matching: pair.worktree.path,
+                                    remoteEndpoint: model.remoteEndpoint
+                                )
+                            let isOpenElsewhere = !openTabs.isEmpty
                             WincWorktreeRowView(
                                 worktree: pair.worktree,
+                                repoBadgeName: showRepoBadge ? pair.section.project.name : nil,
+                                isOpenElsewhere: isOpenElsewhere,
+                                isRemote: isRemote,
                                 palette: palette,
-                                onReveal: {
+                                onPrimaryTap: {
+                                    guard !pair.worktree.isCurrent else { return }
+                                    openWorktree(
+                                        pair.worktree,
+                                        in: pair.section,
+                                        action: .newTab,
+                                        forceNew: false
+                                    )
+                                },
+                                onSwitchToTab: isOpenElsewhere ? {
+                                    openWorktree(
+                                        pair.worktree,
+                                        in: pair.section,
+                                        action: .newTab,
+                                        forceNew: false
+                                    )
+                                } : nil,
+                                onOpenInAction: { action in
+                                    openWorktree(
+                                        pair.worktree,
+                                        in: pair.section,
+                                        action: action,
+                                        forceNew: true
+                                    )
+                                },
+                                onLaunchAgent: isRemote ? nil : { agent in
+                                    openWorktree(
+                                        pair.worktree,
+                                        in: pair.section,
+                                        action: .newTab,
+                                        forceNew: true,
+                                        launchOption: .agent(agent)
+                                    )
+                                },
+                                onReveal: isRemote ? nil : {
                                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: pair.worktree.path)
                                 },
                                 onCopyPath: {
                                     copyToPasteboard(pair.worktree.path)
                                 },
-                                onRemove: pair.worktree.isCurrent ? nil : {
+                                onRemove: (pair.worktree.isCurrent || pair.worktree.isMain) ? nil : {
                                     model.removeWorktree(pair.worktree, force: false, in: pair.section)
                                 }
                             )
@@ -2838,7 +2930,7 @@ struct WincGitChangesPanelView: View {
                     .padding(.horizontal, 6)
                     .padding(.bottom, 6)
                 }
-                .frame(maxHeight: 140)
+                .frame(maxHeight: 160)
             }
         }
         .background(palette.sidebarBg)
@@ -3532,17 +3624,86 @@ struct WincGitChangesPanelView: View {
         model.createTag(name: res.first, message: res.second.isEmpty ? nil : res.second, in: section)
     }
 
+    private func openWorktree(
+        _ worktree: GitWorktreeItem,
+        in section: ProjectChangesScan,
+        action: FileTreeTerminalAction,
+        forceNew: Bool,
+        launchOption: WincWorktreeLaunchOption = .shell,
+        runSetupScript: Bool = false
+    ) {
+        let root = section.worktreeRoot ?? section.project.path
+        let outcome = WincWorktreeTabLocator.openWorktree(
+            path: worktree.path,
+            repoRoot: root,
+            branchName: worktree.branch,
+            remoteEndpoint: model.remoteEndpoint,
+            action: action,
+            forceNew: forceNew,
+            launchOption: launchOption,
+            runSetupScript: runSetupScript,
+            anchorWindow: hostingWindow
+        )
+        switch outcome {
+        case .switchedToExisting, .openedNewTab:
+            break
+        case .copiedRemoteFallback:
+            model.flashToast(String(localized: "Copied remote cd command to clipboard"))
+        case .failed(let message):
+            model.flashToast(message, isError: true)
+        }
+    }
+
     private func promptNewWorktree(in section: ProjectChangesScan) {
         let root = section.worktreeRoot ?? section.project.path
-        guard let res = WincGitDialogs.promptNewWorktree(
+        let isRemote = model.remoteEndpoint != nil
+        let workspaceRoot = model.primaryScan?.project.path
+        let hasSubProjectsConfig = model.isMultiProject && section.project.isPrimary
+        guard let request = WincWorktreeDialogs.promptNewWorktree(
             repoRoot: root,
-            repoName: section.project.name
+            repoName: section.project.name,
+            baseRef: section.branch,
+            workspaceRoot: workspaceRoot,
+            isPrimaryProject: section.project.isPrimary,
+            hasSubProjectsConfig: hasSubProjectsConfig,
+            isRemote: isRemote
         ) else { return }
+
+        let anchor = hostingWindow
+        let remote = model.remoteEndpoint
+        let sidebarModel = model
+        let onCreated: (@MainActor (String) -> Void)?
+        if request.openAfterCreate {
+            onCreated = { [weak sidebarModel] createdPath in
+                let outcome = WincWorktreeTabLocator.openWorktree(
+                    path: createdPath,
+                    repoRoot: root,
+                    branchName: request.branchName,
+                    remoteEndpoint: remote,
+                    action: .newTab,
+                    forceNew: true,
+                    launchOption: request.launchOption,
+                    runSetupScript: request.runSetupScript,
+                    anchorWindow: anchor
+                )
+                switch outcome {
+                case .copiedRemoteFallback:
+                    sidebarModel?.flashToast(String(localized: "Copied remote cd command to clipboard"))
+                case .failed(let message):
+                    sidebarModel?.flashToast(message, isError: true)
+                case .switchedToExisting, .openedNewTab:
+                    break
+                }
+            }
+        } else {
+            onCreated = nil
+        }
         model.createWorktree(
-            branchName: res.branchName,
+            branchName: request.branchName,
             from: section.branch,
-            directoryPath: res.directoryPath,
-            in: section
+            directoryPath: request.directoryPath,
+            in: section,
+            onCreated: onCreated
         )
     }
 
@@ -3928,84 +4089,6 @@ private struct WincCommitHistoryRowView: View {
         .contextMenu {
             Button(String(localized: "View Diff")) { onInspect() }
             Button(String(localized: "Copy Commit Hash")) { onCopyHash() }
-        }
-    }
-}
-
-private struct WincWorktreeRowView: View {
-    let worktree: GitWorktreeItem
-    let palette: WincGitPalette
-    let onReveal: () -> Void
-    let onCopyPath: () -> Void
-    let onRemove: (() -> Void)?
-
-    @State private var isHovered = false
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: worktree.isCurrent ? "checkmark.circle.fill" : "folder")
-                .font(.system(size: 10.5))
-                .foregroundStyle(worktree.isCurrent ? palette.accent : palette.textMuted)
-                .frame(width: 14)
-
-            Text(worktree.name)
-                .font(.system(size: 12, weight: worktree.isCurrent ? .medium : .regular))
-                .foregroundStyle(worktree.isMissing ? palette.gitDeleted : palette.text)
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            if let branch = worktree.branch {
-                Text(branch)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textDim)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Spacer(minLength: 4)
-
-            if isHovered {
-                HStack(spacing: 2) {
-                    WincRowMiniActionButton(
-                        systemName: "folder",
-                        help: String(localized: "Reveal in Finder"),
-                        palette: palette,
-                        action: onReveal
-                    )
-                    if let onRemove {
-                        WincRowMiniActionButton(
-                            systemName: "trash",
-                            help: String(localized: "Remove Worktree..."),
-                            palette: palette,
-                            action: onRemove
-                        )
-                    }
-                }
-                .fixedSize()
-            } else if worktree.isMissing {
-                Text(String(localized: "Missing"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(palette.gitDeleted)
-            }
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .frame(height: 25)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isHovered ? palette.hoverBg : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onReveal)
-        .onHover { isHovered = $0 }
-        .help(worktree.path)
-        .contextMenu {
-            Button(String(localized: "Reveal in Finder")) { onReveal() }
-            Button(String(localized: "Copy Path")) { onCopyPath() }
-            if let onRemove {
-                Divider()
-                Button(String(localized: "Remove Worktree..."), role: .destructive) { onRemove() }
-            }
         }
     }
 }

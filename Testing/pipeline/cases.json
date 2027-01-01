@@ -184,6 +184,7 @@
         "AdeckTests/ChangesSidebarTests",
         "AdeckTests/DiffReviewWindowTests",
         "AdeckTests/WorkspaceSubProjectsTests",
+        "AdeckTests/WincWorktreeTests",
         "AdeckTests/FileTreeSearchEngineTests",
         "AdeckTests/VerticalTabRailTests"
       ],
@@ -211,6 +212,8 @@
         "Desktop/Mac/Sources/Features/Terminal/FileTreeSearchEngine.swift",
         "Desktop/Mac/Sources/Features/Terminal/RightSidebarOrder.swift",
         "Desktop/Mac/Sources/Features/Terminal/WorkspaceSubProjects*.swift",
+        "Desktop/Mac/Sources/Features/Terminal/WincWorktreeSupport.swift",
+        "Desktop/Mac/Sources/Features/Terminal/WincBranchPicker.swift",
         "Desktop/Mac/Sources/Features/Terminal/Window Styles/TerminalWindow.swift"
       ],
       "description": "Headless AdeckTests covering Agent detail drawer parsing (including ask_question / AskUserQuestion waiting prompts and summaries), sidebar live state, persisted launch-profile SQLite storage, single/batch Markdown export, active-session batch filtering, token usage aggregation, turn review rail, Git changes/diff review, and workspace Sub Projects."

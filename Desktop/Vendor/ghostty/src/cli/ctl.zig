@@ -143,6 +143,23 @@ const BuiltRequest = struct {
 ///   subproject rename <target> [<new-name...>] [--clear] [--workspace <path>] [--surface <id>]
 ///                                          Set or clear a sub project display alias
 ///
+/// Git Worktree commands (aliases: `worktrees`, `wt`):
+///   worktree list [--repo <name|path>] [--workspace <path>] [--surface <id>]
+///                                          List Git worktrees, active tabs & live Agents (supports sub projects)
+///   worktree create <branch> [--base <ref>] [--path <dir>] [--repo <name|path>] [--workspace <path>]
+///                   [--open] [--agent <id>] [--model <id>] [--mode default|plan|chat]
+///                   [--effort <level>] [--task <text>] [--run-setup] [--surface <id>]
+///                                          Create an isolated worktree (safely escaping nested sub projects) and optionally open/launch an Agent
+///   worktree open <target> [--new-tab] [--agent <id>] [--model <id>] [--mode default|plan|chat]
+///                 [--effort <level>] [--task <text>] [--run-setup] [--repo <name|path>]
+///                 [--workspace <path>] [--surface <id>]
+///                                          Focus an open worktree tab, open a new tab, or launch an Agent inside it
+///   worktree remove <target> [--force] [--close-tabs] [--delete-branch] [--repo <name|path>]
+///                   [--workspace <path>] [--surface <id>]
+///                                          Safely remove a linked worktree (guards main worktree, active tabs & dirty files)
+///   worktree prune [--repo <name|path>] [--workspace <path>] [--surface <id>]
+///                                          Prune stale Git worktree metadata
+///
 /// Agent Hooks commands (alias: `hook`):
 ///   hooks status [--source <src>] [--installed-only] [--json]
 ///                                          Inspect hook status, detected CLI versions & policy conflicts
@@ -260,6 +277,12 @@ fn buildRequestWithCwd(
         std.mem.eql(u8, cmd, "sub-projects"))
     {
         return buildSubProjectRequest(arena, rest, env_surface, caller_cwd);
+    }
+    if (std.mem.eql(u8, cmd, "worktree") or
+        std.mem.eql(u8, cmd, "worktrees") or
+        std.mem.eql(u8, cmd, "wt"))
+    {
+        return buildWorktreeRequest(arena, rest, env_surface, caller_cwd);
     }
     if (std.mem.eql(u8, cmd, "hooks") or std.mem.eql(u8, cmd, "hook")) {
         return buildHooksRequest(arena, rest);
@@ -1627,6 +1650,225 @@ fn buildSubProjectRequest(
     return error.UnknownCommand;
 }
 
+fn buildWorktreeRequest(
+    arena: Allocator,
+    argv: []const []const u8,
+    env_surface: ?[]const u8,
+    caller_cwd: ?[]const u8,
+) BuildError!BuiltRequest {
+    if (argv.len == 0) return error.HelpRequested;
+    const sub = argv[0];
+    if (std.mem.eql(u8, sub, "--help") or std.mem.eql(u8, sub, "-h") or std.mem.eql(u8, sub, "help")) {
+        return error.HelpRequested;
+    }
+    const rest = argv[1..];
+
+    var repo: ?[]const u8 = null;
+    var workspace: ?[]const u8 = null;
+    var surface: ?[]const u8 = null;
+    var branch: ?[]const u8 = null;
+    var base_ref: ?[]const u8 = null;
+    var dir_path: ?[]const u8 = null;
+    var agent_id: ?[]const u8 = null;
+    var model_id: ?[]const u8 = null;
+    var mode: ?[]const u8 = null;
+    var effort: ?[]const u8 = null;
+    var task: ?[]const u8 = null;
+    var open_tab = false;
+    var new_tab = false;
+    var run_setup = false;
+    var force = false;
+    var close_tabs = false;
+    var delete_branch = false;
+    var positionals: std.ArrayList([]const u8) = .empty;
+
+    var i: usize = 0;
+    var literal_rest = false;
+    while (i < rest.len) : (i += 1) {
+        const arg = rest[i];
+        if (!literal_rest) {
+            if (std.mem.eql(u8, arg, "--")) {
+                literal_rest = true;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+                return error.HelpRequested;
+            }
+            if (parseFlagValue(rest, &i, "--repo", "-r")) |val| {
+                repo = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--workspace", "-w")) |val| {
+                workspace = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--surface", "-s")) |val| {
+                surface = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--branch", "-b")) |val| {
+                branch = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--base", null)) |val| {
+                base_ref = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--path", "-p")) |val| {
+                dir_path = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--agent", "-a")) |val| {
+                agent_id = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--model", "-m")) |val| {
+                model_id = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--mode", null)) |val| {
+                mode = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--effort", null)) |val| {
+                effort = val;
+                continue;
+            }
+            if (parseFlagValue(rest, &i, "--task", "-t")) |val| {
+                task = val;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--open")) {
+                open_tab = true;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--new-tab")) {
+                new_tab = true;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--run-setup")) {
+                run_setup = true;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--force") or std.mem.eql(u8, arg, "-f")) {
+                force = true;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--close-tabs")) {
+                close_tabs = true;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--delete-branch")) {
+                delete_branch = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, arg, "-")) {
+                return error.InvalidArguments;
+            }
+        }
+        try positionals.append(arena, arg);
+    }
+
+    const resolved_surface = nonEmpty(surface) orelse nonEmpty(env_surface);
+
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+
+    if (std.mem.eql(u8, sub, "list") or std.mem.eql(u8, sub, "ls")) {
+        if (positionals.items.len != 0) return error.InvalidArguments;
+        var obj = JsonObjWriter.init(w);
+        try obj.begin();
+        if (nonEmpty(repo)) |v| try obj.fieldString("repo", v);
+        if (nonEmpty(workspace)) |v| try obj.fieldString("workspace", v);
+        if (resolved_surface) |v| try obj.fieldString("caller_surface_id", v);
+        if (nonEmpty(caller_cwd)) |v| try obj.fieldString("caller_cwd", v);
+        try obj.end();
+        return .{ .socket = .agent, .capability = "worktree_list", .params_json = out.written() };
+    }
+
+    if (std.mem.eql(u8, sub, "create") or std.mem.eql(u8, sub, "add")) {
+        const resolved_branch = nonEmpty(branch) orelse blk: {
+            if (positionals.items.len != 1) return error.InvalidArguments;
+            break :blk nonEmpty(positionals.items[0]);
+        };
+        if (resolved_branch == null) return error.InvalidArguments;
+        if (branch != null and positionals.items.len > 0) return error.InvalidArguments;
+
+        var obj = JsonObjWriter.init(w);
+        try obj.begin();
+        try obj.fieldString("branch", resolved_branch.?);
+        if (nonEmpty(base_ref)) |v| try obj.fieldString("base", v);
+        if (nonEmpty(dir_path)) |v| try obj.fieldString("path", v);
+        if (nonEmpty(repo)) |v| try obj.fieldString("repo", v);
+        if (nonEmpty(workspace)) |v| try obj.fieldString("workspace", v);
+        if (open_tab or nonEmpty(agent_id) != null) try obj.fieldBool("open", true);
+        if (nonEmpty(agent_id)) |v| try obj.fieldString("agent_id", v);
+        if (nonEmpty(model_id)) |v| try obj.fieldString("model_id", v);
+        if (nonEmpty(mode)) |v| try obj.fieldString("mode", v);
+        if (nonEmpty(effort)) |v| try obj.fieldString("reasoning_effort", v);
+        if (nonEmpty(task)) |v| try obj.fieldString("task", v);
+        if (run_setup) try obj.fieldBool("run_setup", true);
+        if (resolved_surface) |v| try obj.fieldString("caller_surface_id", v);
+        if (nonEmpty(caller_cwd)) |v| try obj.fieldString("caller_cwd", v);
+        try obj.end();
+        return .{ .socket = .agent, .capability = "worktree_create", .params_json = out.written() };
+    }
+
+    if (std.mem.eql(u8, sub, "open")) {
+        if (positionals.items.len != 1) return error.InvalidArguments;
+        var obj = JsonObjWriter.init(w);
+        try obj.begin();
+        try obj.fieldString("target", positionals.items[0]);
+        if (new_tab) try obj.fieldBool("new_tab", true);
+        if (nonEmpty(agent_id)) |v| try obj.fieldString("agent_id", v);
+        if (nonEmpty(model_id)) |v| try obj.fieldString("model_id", v);
+        if (nonEmpty(mode)) |v| try obj.fieldString("mode", v);
+        if (nonEmpty(effort)) |v| try obj.fieldString("reasoning_effort", v);
+        if (nonEmpty(task)) |v| try obj.fieldString("task", v);
+        if (run_setup) try obj.fieldBool("run_setup", true);
+        if (nonEmpty(repo)) |v| try obj.fieldString("repo", v);
+        if (nonEmpty(workspace)) |v| try obj.fieldString("workspace", v);
+        if (resolved_surface) |v| try obj.fieldString("caller_surface_id", v);
+        if (nonEmpty(caller_cwd)) |v| try obj.fieldString("caller_cwd", v);
+        try obj.end();
+        return .{ .socket = .agent, .capability = "worktree_open", .params_json = out.written() };
+    }
+
+    if (std.mem.eql(u8, sub, "remove") or
+        std.mem.eql(u8, sub, "rm") or
+        std.mem.eql(u8, sub, "delete") or
+        std.mem.eql(u8, sub, "del"))
+    {
+        if (positionals.items.len != 1) return error.InvalidArguments;
+        var obj = JsonObjWriter.init(w);
+        try obj.begin();
+        try obj.fieldString("target", positionals.items[0]);
+        if (force) try obj.fieldBool("force", true);
+        if (close_tabs) try obj.fieldBool("close_tabs", true);
+        if (delete_branch) try obj.fieldBool("delete_branch", true);
+        if (nonEmpty(repo)) |v| try obj.fieldString("repo", v);
+        if (nonEmpty(workspace)) |v| try obj.fieldString("workspace", v);
+        if (resolved_surface) |v| try obj.fieldString("caller_surface_id", v);
+        if (nonEmpty(caller_cwd)) |v| try obj.fieldString("caller_cwd", v);
+        try obj.end();
+        return .{ .socket = .agent, .capability = "worktree_remove", .params_json = out.written() };
+    }
+
+    if (std.mem.eql(u8, sub, "prune")) {
+        if (positionals.items.len != 0) return error.InvalidArguments;
+        var obj = JsonObjWriter.init(w);
+        try obj.begin();
+        if (nonEmpty(repo)) |v| try obj.fieldString("repo", v);
+        if (nonEmpty(workspace)) |v| try obj.fieldString("workspace", v);
+        if (resolved_surface) |v| try obj.fieldString("caller_surface_id", v);
+        if (nonEmpty(caller_cwd)) |v| try obj.fieldString("caller_cwd", v);
+        try obj.end();
+        return .{ .socket = .agent, .capability = "worktree_prune", .params_json = out.written() };
+    }
+
+    return error.UnknownCommand;
+}
+
 fn nonEmpty(value: ?[]const u8) ?[]const u8 {
     if (value) |v| {
         if (v.len > 0) return v;
@@ -2162,4 +2404,52 @@ test "buildRequest maps bot management and execution commands to agent socket" {
     try testing.expectError(error.InvalidArguments, buildRequest(arena, &.{ "bot", "update", "tester", "--enable", "--disable" }, null));
     try testing.expectError(error.InvalidArguments, buildRequest(arena, &.{ "bot", "bind-channel", "ch-1", "tester", "--unbind" }, null));
     try testing.expectError(error.UnknownCommand, buildRequest(arena, &.{ "bot", "bogus" }, null));
+}
+
+test "buildRequest maps worktree commands to agent socket" {
+    const testing = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const list_req = try buildRequestWithCwd(arena, &.{ "worktree", "list", "--repo", "Cloud" }, "42", "/tmp/ws");
+    try testing.expectEqual(TargetSocket.agent, list_req.socket);
+    try testing.expectEqualStrings("worktree_list", list_req.capability);
+    try testing.expectEqualStrings(
+        "{\"repo\":\"Cloud\",\"caller_surface_id\":\"42\",\"caller_cwd\":\"/tmp/ws\"}",
+        list_req.params_json,
+    );
+
+    const create_req = try buildRequestWithCwd(
+        arena,
+        &.{ "wt", "create", "feat/parallel-a", "--base", "main", "--agent", "claude", "--task", "Fix SSH", "--run-setup" },
+        "7",
+        "/tmp/repo",
+    );
+    try testing.expectEqual(TargetSocket.agent, create_req.socket);
+    try testing.expectEqualStrings("worktree_create", create_req.capability);
+    try testing.expectEqualStrings(
+        "{\"branch\":\"feat/parallel-a\",\"base\":\"main\",\"open\":true,\"agent_id\":\"claude\",\"task\":\"Fix SSH\",\"run_setup\":true,\"caller_surface_id\":\"7\",\"caller_cwd\":\"/tmp/repo\"}",
+        create_req.params_json,
+    );
+
+    const open_req = try buildRequestWithCwd(arena, &.{ "worktrees", "open", "feat/parallel-a", "--new-tab" }, null, "/tmp/repo");
+    try testing.expectEqualStrings("worktree_open", open_req.capability);
+    try testing.expectEqualStrings("{\"target\":\"feat/parallel-a\",\"new_tab\":true,\"caller_cwd\":\"/tmp/repo\"}", open_req.params_json);
+
+    const rm_req = try buildRequestWithCwd(arena, &.{ "worktree", "rm", "feat/parallel-a", "--close-tabs", "--delete-branch" }, null, "/tmp/repo");
+    try testing.expectEqualStrings("worktree_remove", rm_req.capability);
+    try testing.expectEqualStrings(
+        "{\"target\":\"feat/parallel-a\",\"close_tabs\":true,\"delete_branch\":true,\"caller_cwd\":\"/tmp/repo\"}",
+        rm_req.params_json,
+    );
+
+    const prune_req = try buildRequestWithCwd(arena, &.{ "wt", "prune" }, null, "/tmp/repo");
+    try testing.expectEqualStrings("worktree_prune", prune_req.capability);
+    try testing.expectEqualStrings("{\"caller_cwd\":\"/tmp/repo\"}", prune_req.params_json);
+
+    try testing.expectError(error.InvalidArguments, buildRequest(arena, &.{ "worktree", "create" }, null));
+    try testing.expectError(error.InvalidArguments, buildRequest(arena, &.{ "worktree", "open" }, null));
+    try testing.expectError(error.InvalidArguments, buildRequest(arena, &.{ "worktree", "remove" }, null));
+    try testing.expectError(error.UnknownCommand, buildRequest(arena, &.{ "worktree", "bogus" }, null));
 }

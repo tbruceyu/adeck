@@ -1,9 +1,9 @@
 ---
 name: adeck-control
-description: Route @<bot> / @<name> mentions (such as @assistant, @coder, @devops, @tester, or any custom @bot handle) to Adeck Bots via `adeck +ctl bot send`, control the running Adeck terminal app, query/message/launch/manage other open AI Agents across terminals, and coordinate with AdeckDaemon. ALWAYS trigger this skill whenever the user's message starts with or contains @<bot> / @<name> (even a short message like "@assistant hi") or asks to talk to a Bot/机器人 — forward the message via `adeck +ctl bot send` instead of replying yourself. Also use to open tabs/splits/windows, inspect another terminal, talk to or manage another open Agent, launch a helper Agent, or interact with AdeckDaemon.
+description: Route @<bot> / @<name> mentions (such as @assistant, @coder, @devops, @tester, or any custom @bot handle) to Adeck Bots via `adeck +ctl bot send`, control the running Adeck terminal app, manage Git worktrees and orchestrate parallel AI Agents across isolated worktrees via `adeck +ctl worktree`, query/message/launch/manage other open AI Agents across terminals, and coordinate with AdeckDaemon. ALWAYS trigger this skill whenever the user's message starts with or contains @<bot> / @<name> (even a short message like "@assistant hi") or asks to talk to a Bot/机器人 — forward the message via `adeck +ctl bot send` instead of replying yourself. Also use to open tabs/splits/windows, create/open/clean Git worktrees for parallel multi-Agent work, inspect another terminal, talk to or manage another open Agent, launch a helper Agent, or interact with AdeckDaemon.
 ---
 <!-- managed-by: adeck -->
-<!-- adeck-skill-version: 2 -->
+<!-- adeck-skill-version: 3 -->
 # Adeck Control (`adeck +ctl`)
 
 Run `adeck +ctl <command>` (if `adeck` is not on `PATH`, use `"${GHOSTTY_BIN:-/Applications/Adeck.app/Contents/MacOS/adeck}" +ctl <command>`).
@@ -104,6 +104,30 @@ Inspect local hook installation status, detected CLI versions, recent hook activ
 
 - `adeck +ctl hooks status [--source <src>] [--installed-only] [--json]` — print a diagnostic summary (or structured JSON with `--json`) of all built-in and custom Agent CLIs
 - `adeck +ctl hooks repair` — verify and repair bridge binary, hook script, and hooks/plugins across all detected & enabled Agent CLIs
+
+## 7. Git Worktrees & Multi-Agent Parallel Orchestration (`worktree` / `worktrees` / `wt`)
+
+Create, open, supervise, and clean up isolated Git worktrees for a repository (or any sub-project configured in `.adeck/sub_projects.conf`), so one coordinator Agent can run multiple worker Agents in parallel without file collisions — while keeping Adeck's GUI Worktrees drawer and tab rail in sync:
+
+- `adeck +ctl worktree list [--repo <name|path>] [--workspace <path>] [--surface <id>]` — list Git worktrees along with `is_main`, `is_daemon_managed`, `open_tab_count`, and live `open_tabs` (`surface_id`, `tab_title`, `agent_session_id`, `agent_name`, `agent_status`). Omit `--repo` in a multi-subproject workspace to aggregate across all Git sub-projects.
+- `adeck +ctl worktree create <branch> [--base <ref>] [--path <dir>] [--repo <name|path>] [--workspace <path>] [--open] [--agent <id>] [--model <id>] [--mode default|plan|chat] [--effort <level>] [--task <text>] [--run-setup] [--surface <id>]` — create a linked worktree (automatically escaping enclosing Git repositories/workspaces for nested sub-projects when `--path` is omitted). Pass `--agent <id>` (and optional `--task`) to launch a worker Agent inside the new worktree immediately and receive its `session_id`; pass `--run-setup` to execute `.adeck/worktree-setup.sh` first.
+- `adeck +ctl worktree open <target> [--new-tab] [--agent <id>] [--model <id>] [--mode default|plan|chat] [--effort <level>] [--task <text>] [--run-setup] [--repo <name|path>] [--workspace <path>] [--surface <id>]` — match a worktree by path, folder name, or branch name; focuses an existing open tab by default, opens a fresh tab with `--new-tab`, or launches an Agent with `--agent`.
+- `adeck +ctl worktree remove <target> [--force] [--close-tabs] [--delete-branch] [--repo <name|path>] [--workspace <path>] [--surface <id>]` — safely remove a linked worktree (refuses the main worktree, refuses open tabs unless `--close-tabs` is passed, and refuses dirty directories unless `--force` is passed). Pass `--delete-branch` to safely delete a merged local branch (`git branch -d`).
+- `adeck +ctl worktree prune [--repo <name|path>] [--workspace <path>] [--surface <id>]` — prune stale Git worktree administrative metadata.
+
+### Orchestrating Multiple Agents Across Isolated Worktrees
+
+When acting as a coordinator Agent splitting parallel tasks on overlapping files or branches of a project:
+
+1. Inspect existing worktrees and sub-projects: `adeck +ctl worktree list` (and `adeck +ctl subproject list` if targeting a sub-project by alias via `--repo <alias>`).
+2. Spawn isolated worker Agents in separate worktrees in one command each:
+   - `adeck +ctl worktree create feat/part-a --base main --agent claude --task "<scoped task A>"`
+   - `adeck +ctl worktree create feat/part-b --base main --agent codex --task "<scoped task B>"`
+   Record each returned `path` and `agent.session_id`.
+3. Supervise workers without blocking the user: check progress with `adeck +ctl agent read <session_id>` (or `adeck +ctl agent list --workspace <worktree_path>`), and follow up or steer with `adeck +ctl agent send <session_id> [--wait] "<instruction>"`.
+4. After verifying each worker's commits and merging into the target branch, clean up safely:
+   - `adeck +ctl worktree remove feat/part-a --close-tabs --delete-branch`
+   - `adeck +ctl worktree remove feat/part-b --close-tabs --delete-branch`
 
 ## Inter-Agent Collaboration Pattern
 
