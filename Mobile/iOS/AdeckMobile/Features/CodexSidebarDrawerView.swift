@@ -31,6 +31,7 @@ struct CodexSidebarDrawerView: View {
     let onNavigate: (CodexShellRoute) -> Void
     let onAddAccount: () -> Void
     let onOpenHistoryResume: (String, String?, String?) -> Void
+    let onOpenDirectoryHistory: (String, String?, String) -> Void
     let onResumeSavedSession: (SavedAgentSessionRecord) -> Void
     let onDeleteSavedSession: (SavedAgentSessionRecord) -> Void
     let onRenameDevice: (RemoteDevice) -> Void
@@ -38,15 +39,15 @@ struct CodexSidebarDrawerView: View {
     let onRenameAgent: (RemoteAgent) -> Void
     let onCloseAgent: (RemoteAgent) -> Void
 
+    @AppStorage(CodexSidebarPreferences.hideHistoricalSessionsKey)
+    private var hideHistoricalSessions = false
+
     @State private var searchQuery = ""
     @State private var isBotsSectionExpanded = true
     @State private var isAgentsSectionExpanded = true
     @State private var manuallyExpandedBotIDs: Set<String> = []
     @State private var manuallyCollapsedBotIDs: Set<String> = []
     @State private var collapsedProjects: Set<String> = []
-    @State private var isSavedHistoryExpanded = true
-    @State private var collapsedHistoryDirectories: Set<String> = []
-    @State private var expandedHistoryDirectoryLimits: [String: Int] = [:]
 
     init(
         store: MobileStore,
@@ -67,6 +68,7 @@ struct CodexSidebarDrawerView: View {
         onNavigate: @escaping (CodexShellRoute) -> Void,
         onAddAccount: @escaping () -> Void,
         onOpenHistoryResume: @escaping (String, String?, String?) -> Void,
+        onOpenDirectoryHistory: @escaping (String, String?, String) -> Void,
         onResumeSavedSession: @escaping (SavedAgentSessionRecord) -> Void,
         onDeleteSavedSession: @escaping (SavedAgentSessionRecord) -> Void,
         onRenameDevice: @escaping (RemoteDevice) -> Void,
@@ -95,6 +97,7 @@ struct CodexSidebarDrawerView: View {
         self.onNavigate = onNavigate
         self.onAddAccount = onAddAccount
         self.onOpenHistoryResume = onOpenHistoryResume
+        self.onOpenDirectoryHistory = onOpenDirectoryHistory
         self.onResumeSavedSession = onResumeSavedSession
         self.onDeleteSavedSession = onDeleteSavedSession
         self.onRenameDevice = onRenameDevice
@@ -135,21 +138,31 @@ struct CodexSidebarDrawerView: View {
         } else {
             []
         }
-        let liveGroups = CodexProjectThreadGrouper.group(
-            agents: observer.agents,
-            searchQuery: searchQuery
-        )
-        let historyGroups: [CodexHistoryDirectoryGroup] = if let deviceID = store.selectedDeviceID {
-            CodexHistoryDirectoryGrouper.group(
-                records: observer.archivedSessions(for: deviceID),
-                searchQuery: searchQuery
-            )
+        let deviceLiveAgents: [RemoteAgent] = if let device {
+            observer.agents.filter { $0.device_id == device.id }
         } else {
             []
         }
-        let hasArchivedSessions = historyGroups.contains { !$0.sessions.isEmpty }
+        let allArchivedRecords: [SavedAgentSessionRecord] = if let deviceID = device?.id {
+            observer.archivedSessions(for: deviceID) + observer.runPinnedFallbackRecords(for: deviceID)
+        } else {
+            []
+        }
+        let runPinnedTokens: Set<String> = if let deviceID = device?.id {
+            observer.runPinnedTokens(for: deviceID)
+        } else {
+            []
+        }
+        let unifiedGroups = CodexUnifiedDirectoryGrouper.group(
+            liveAgents: deviceLiveAgents,
+            archivedRecords: allArchivedRecords,
+            runPinnedTokens: runPinnedTokens,
+            hideHistory: hideHistoricalSessions,
+            searchQuery: searchQuery
+        )
+        let hasAnyArchivedSessions = allArchivedRecords.contains { !$0.agent.isBotExecutionRecord }
         let hasAnyBotMatches = !botClusters.isEmpty
-        let hasAnyAgentMatches = !liveGroups.isEmpty || hasArchivedSessions
+        let hasAnyAgentMatches = !unifiedGroups.isEmpty
         let referenceNow = Date()
 
         VStack(alignment: .leading, spacing: 0) {
@@ -217,8 +230,8 @@ struct CodexSidebarDrawerView: View {
                     if let device {
                         deviceStatusBanner(
                             device: device,
-                            liveGroups: liveGroups,
-                            hasArchivedSessions: hasArchivedSessions
+                            unifiedGroups: unifiedGroups,
+                            hasAnyArchivedSessions: hasAnyArchivedSessions
                         )
 
                         if isSearching && !hasAnyBotMatches && !hasAnyAgentMatches {
@@ -249,12 +262,11 @@ struct CodexSidebarDrawerView: View {
                                     .padding(.vertical, 2)
                             }
 
-                            // Zone 2: Agents (Projects + History)
+                            // Zone 2: Agents (Unified live + historical directories)
                             if !isSearching || hasAnyAgentMatches {
                                 agentsSection(
-                                    liveGroups: liveGroups,
-                                    historyGroups: historyGroups,
-                                    hasArchivedSessions: hasArchivedSessions,
+                                    unifiedGroups: unifiedGroups,
+                                    hasAnyArchivedSessions: hasAnyArchivedSessions,
                                     device: device,
                                     isSearching: isSearching,
                                     referenceNow: referenceNow
@@ -316,8 +328,6 @@ struct CodexSidebarDrawerView: View {
         .onChange(of: store.selectedDeviceID) { _, _ in
             manuallyExpandedBotIDs = []
             manuallyCollapsedBotIDs = []
-            collapsedHistoryDirectories = []
-            expandedHistoryDirectoryLimits = [:]
             sidebarActionError = nil
         }
     }
@@ -402,15 +412,16 @@ struct CodexSidebarDrawerView: View {
     @ViewBuilder
     private func deviceStatusBanner(
         device: RemoteDevice,
-        liveGroups: [CodexProjectThreadGroup],
-        hasArchivedSessions: Bool
+        unifiedGroups: [CodexUnifiedDirectoryGroup],
+        hasAnyArchivedSessions: Bool
     ) -> some View {
+        let hasLiveThreads = unifiedGroups.contains { $0.liveCount > 0 }
         if !device.online {
             HStack(spacing: 6) {
                 Image(systemName: "wifi.slash")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.warning)
-                Text(liveGroups.isEmpty && !hasArchivedSessions
+                Text(unifiedGroups.isEmpty && !hasAnyArchivedSessions
                      ? String(localized: "Remote host offline")
                      : String(localized: "Offline · Showing saved sessions"))
                     .font(.system(size: 11.5, weight: .medium))
@@ -427,7 +438,7 @@ struct CodexSidebarDrawerView: View {
                 ProgressView()
                     .controlSize(.mini)
                     .tint(Theme.textSecondary)
-                Text(liveGroups.isEmpty
+                Text(!hasLiveThreads
                      ? String(localized: "Syncing threads…")
                      : String(localized: "Updating threads…"))
                     .font(.system(size: 11.5, weight: .medium))
@@ -838,17 +849,16 @@ struct CodexSidebarDrawerView: View {
         }
     }
 
-    // MARK: - Zone 2: Agents Section (Projects + History)
+    // MARK: - Zone 2: Agents Section (Unified Directories)
 
     private func agentsSection(
-        liveGroups: [CodexProjectThreadGroup],
-        historyGroups: [CodexHistoryDirectoryGroup],
-        hasArchivedSessions: Bool,
+        unifiedGroups: [CodexUnifiedDirectoryGroup],
+        hasAnyArchivedSessions: Bool,
         device: RemoteDevice,
         isSearching: Bool,
         referenceNow: Date
     ) -> some View {
-        let liveThreadCount = liveGroups.reduce(0) { $0 + $1.threads.count }
+        let liveThreadCount = unifiedGroups.reduce(0) { $0 + $1.liveCount }
         let expanded = isSearching || isAgentsSectionExpanded
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -876,11 +886,63 @@ struct CodexSidebarDrawerView: View {
                                 .padding(.vertical, 1.5)
                                 .background(Theme.surfaceRaised.opacity(0.85), in: Capsule())
                         }
+                        if observer.isSyncingHistory {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Theme.textTertiary)
+                        }
                         Spacer(minLength: 4)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                Menu {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            hideHistoricalSessions.toggle()
+                        }
+                        MobileHaptics.selection()
+                    } label: {
+                        Label(
+                            hideHistoricalSessions
+                                ? String(localized: "Show Historical Sessions")
+                                : String(localized: "Hide Historical Sessions"),
+                            systemImage: hideHistoricalSessions ? "eye" : "eye.slash"
+                        )
+                    }
+
+                    if device.online {
+                        Divider()
+                        Button {
+                            observer.syncHistoryIndex(deviceID: device.id, force: true)
+                            MobileHaptics.light()
+                        } label: {
+                            Label("Refresh History", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(observer.isSyncingHistory)
+
+                        Button {
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder),
+                                to: nil,
+                                from: nil,
+                                for: nil
+                            )
+                            onOpenHistoryResume(device.id, preferredLaunchCwd, nil)
+                            MobileHaptics.light()
+                        } label: {
+                            Label("Browse History…", systemImage: "clock.arrow.circlepath")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text("More options"))
 
                 Button {
                     onStartNewThread(nil)
@@ -899,8 +961,27 @@ struct CodexSidebarDrawerView: View {
             .padding(.vertical, 2)
 
             if expanded {
-                if liveGroups.isEmpty && !hasArchivedSessions {
-                    if device.online && !observer.hasReceivedInitialSnapshot {
+                if unifiedGroups.isEmpty {
+                    if !isSearching && hideHistoricalSessions && hasAnyArchivedSessions {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Historical sessions are hidden")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.textSecondary)
+                            Button {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    hideHistoricalSessions = false
+                                }
+                                MobileHaptics.selection()
+                            } label: {
+                                Label("Show Historical Sessions", systemImage: "eye")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.accentForeground)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 6)
+                    } else if device.online && !observer.hasReceivedInitialSnapshot {
                         VStack(spacing: 10) {
                             ForEach(0..<3, id: \.self) { _ in
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -936,13 +1017,11 @@ struct CodexSidebarDrawerView: View {
                         .padding(.top, 6)
                     }
                 } else {
-                    ForEach(liveGroups) { group in
-                        projectSection(group, selectedDevice: device, referenceNow: referenceNow)
-                    }
-                    if !historyGroups.isEmpty || observer.isSyncingHistory || device.online {
-                        historyDirectoriesSection(
-                            historyGroups,
+                    ForEach(unifiedGroups) { group in
+                        unifiedDirectorySection(
+                            group,
                             selectedDevice: device,
+                            isSearching: isSearching,
                             referenceNow: referenceNow
                         )
                     }
@@ -951,12 +1030,15 @@ struct CodexSidebarDrawerView: View {
         }
     }
 
-    private func projectSection(
-        _ group: CodexProjectThreadGroup,
+    private func unifiedDirectorySection(
+        _ group: CodexUnifiedDirectoryGroup,
         selectedDevice: RemoteDevice,
+        isSearching: Bool,
         referenceNow: Date
     ) -> some View {
-        let isCollapsed = collapsedProjects.contains(group.id)
+        let isCollapsed = !isSearching && collapsedProjects.contains(group.id)
+        let showsHistoryButton = group.cwd != nil || !group.allHistoryRecords.isEmpty
+
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Button {
@@ -982,22 +1064,28 @@ struct CodexSidebarDrawerView: View {
                 }
                 .buttonStyle(.plain)
 
-                if let cwd = group.cwd {
-                    if selectedDevice.online {
-                        Button {
-                            onOpenHistoryResume(selectedDevice.id, cwd, nil)
-                            MobileHaptics.light()
-                        } label: {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Theme.textTertiary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("Resume history in \(group.name)"))
+                if showsHistoryButton {
+                    Button {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil,
+                            from: nil,
+                            for: nil
+                        )
+                        onOpenDirectoryHistory(selectedDevice.id, group.cwd, group.name)
+                        MobileHaptics.light()
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.textTertiary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("View all history in \(group.name)"))
+                }
 
+                if let cwd = group.cwd {
                     Button {
                         onStartNewThread(cwd)
                         MobileHaptics.light()
@@ -1016,8 +1104,17 @@ struct CodexSidebarDrawerView: View {
             .padding(.vertical, 4)
 
             if !isCollapsed {
-                ForEach(group.threads) { agent in
-                    sidebarThreadRow(agent, referenceNow: referenceNow)
+                ForEach(group.visibleItems) { item in
+                    switch item {
+                    case .live(let agent):
+                        sidebarThreadRow(agent, referenceNow: referenceNow)
+                    case .history(let record):
+                        savedHistoryRow(
+                            record,
+                            selectedDevice: selectedDevice,
+                            referenceNow: referenceNow
+                        )
+                    }
                 }
             }
         }
@@ -1099,201 +1196,9 @@ struct CodexSidebarDrawerView: View {
         }
     }
 
-    private func historyDirectoriesSection(
-        _ groups: [CodexHistoryDirectoryGroup],
-        selectedDevice: RemoteDevice,
-        referenceNow: Date
-    ) -> some View {
-        let totalCount = groups.reduce(0) { $0 + $1.sessions.count }
-        let isSearching = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        isSavedHistoryExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isSavedHistoryExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.textTertiary)
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Theme.textTertiary)
-                        Text("History")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.textSecondary)
-                        if totalCount > 0 {
-                            Text("\(totalCount)")
-                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(Theme.textTertiary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(Theme.surfaceRaised.opacity(0.8))
-                                .clipShape(Capsule())
-                        }
-                        if observer.isSyncingHistory {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(Theme.textTertiary)
-                        }
-                        Spacer(minLength: 4)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if selectedDevice.online {
-                    Button {
-                        observer.syncHistoryIndex(deviceID: selectedDevice.id, force: true)
-                        MobileHaptics.light()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Theme.textTertiary)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(observer.isSyncingHistory)
-                    .accessibilityLabel(Text("Refresh History"))
-
-                    Button {
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder),
-                            to: nil,
-                            from: nil,
-                            for: nil
-                        )
-                        onOpenHistoryResume(selectedDevice.id, preferredLaunchCwd, nil)
-                        MobileHaptics.light()
-                    } label: {
-                        Image(systemName: "list.bullet.rectangle")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Theme.textTertiary)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Browse History"))
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
-
-            if isSavedHistoryExpanded && !groups.isEmpty {
-                ForEach(groups) { group in
-                    historyDirectoryGroupView(
-                        group,
-                        selectedDevice: selectedDevice,
-                        isSearching: isSearching,
-                        referenceNow: referenceNow
-                    )
-                }
-            }
-        }
-    }
-
-    private func historyDirectoryGroupView(
-        _ group: CodexHistoryDirectoryGroup,
-        selectedDevice: RemoteDevice,
-        isSearching: Bool,
-        referenceNow: Date
-    ) -> some View {
-        let isCollapsed = !isSearching && collapsedHistoryDirectories.contains(group.id)
-        let visibleLimit = isSearching
-            ? group.sessions.count
-            : (expandedHistoryDirectoryLimits[group.id] ?? CodexHistoryDirectoryGrouper.defaultVisiblePerDirectory)
-        let visibleRecords = group.visibleSessions(limit: visibleLimit)
-        let remaining = isSearching ? 0 : group.remainingCount(limit: visibleLimit)
-
-        return VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 6) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        if isCollapsed {
-                            collapsedHistoryDirectories.remove(group.id)
-                        } else {
-                            collapsedHistoryDirectories.insert(group.id)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isCollapsed ? "folder" : "folder.fill")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Theme.textTertiary)
-                        Text(group.name)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                        Text("\(group.sessions.count)")
-                            .font(.system(size: 10, weight: .medium).monospacedDigit())
-                            .foregroundStyle(Theme.textTertiary)
-                        Spacer(minLength: 4)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if let cwd = group.cwd {
-                    Button {
-                        onStartNewThread(cwd)
-                        MobileHaptics.light()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.textTertiary)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("New thread in \(group.name)"))
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 4)
-
-            if !isCollapsed {
-                ForEach(visibleRecords) { record in
-                    savedHistoryRow(
-                        record,
-                        selectedDevice: selectedDevice,
-                        showWorkspaceName: false,
-                        referenceNow: referenceNow
-                    )
-                }
-                if remaining > 0 {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            let nextLimit = visibleLimit + CodexHistoryDirectoryGrouper.loadMoreStep
-                            expandedHistoryDirectoryLimits[group.id] = nextLimit
-                        }
-                        MobileHaptics.selection()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "chevron.down.circle")
-                                .font(.system(size: 11, weight: .medium))
-                            Text(String(format: String(localized: "Show more (%d more)"), remaining))
-                                .font(.system(size: 11.5, weight: .medium))
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundStyle(Theme.accentForeground)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
     private func savedHistoryRow(
         _ record: SavedAgentSessionRecord,
         selectedDevice: RemoteDevice,
-        showWorkspaceName: Bool = true,
         referenceNow: Date
     ) -> some View {
         let agent = record.agent
@@ -1305,21 +1210,16 @@ struct CodexSidebarDrawerView: View {
             HStack(alignment: .center, spacing: 9) {
                 Image(systemName: record.hasCachedDetail ? "doc.text" : "clock")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(Theme.textTertiary.opacity(0.75))
                     .frame(width: 14, height: 14)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: codexDisplayTitle(for: agent))
                         .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(Theme.textSecondary)
+                        .foregroundStyle(isSelected ? Theme.textSecondary : Theme.textTertiary)
                         .lineLimit(1)
 
                     HStack(spacing: 5) {
-                        if showWorkspaceName, !agent.workspaceName.isEmpty {
-                            Text(agent.workspaceName)
-                                .lineLimit(1)
-                            Text("·")
-                        }
                         Text(agent.display_name)
                         if let relative = Self.relativeTimeString(from: agent.last_activity, relativeTo: referenceNow) {
                             Text("·")
@@ -1327,7 +1227,7 @@ struct CodexSidebarDrawerView: View {
                         }
                     }
                     .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(Theme.textTertiary.opacity(0.75))
                     .lineLimit(1)
                 }
 

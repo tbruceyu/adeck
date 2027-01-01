@@ -6130,6 +6130,22 @@
         }
       }
     },
+    "Hide Historical Sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Historical Sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏历史会话"
+          }
+        }
+      }
+    },
     "Hide keyboard": {
       "localizations": {
         "en": {
@@ -6174,6 +6190,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "高"
+          }
+        }
+      }
+    },
+    "Historical sessions are hidden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Historical sessions are hidden"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已隐藏历史会话"
           }
         }
       }
@@ -7867,6 +7899,22 @@
         }
       }
     },
+    "More options": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多选项"
+          }
+        }
+      }
+    },
     "Movies": {
       "extractionState": "stale",
       "localizations": {
@@ -8894,6 +8942,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "在完整视图中打开"
+          }
+        }
+      }
+    },
+    "Open History": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open History"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看历史记录"
           }
         }
       }
@@ -12509,6 +12573,22 @@
         }
       }
     },
+    "Show Historical Sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Historical Sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示历史会话"
+          }
+        }
+      }
+    },
     "Show Less": {
       "extractionState": "stale",
       "localizations": {
@@ -16057,6 +16137,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在验证端到端加密…"
+          }
+        }
+      }
+    },
+    "View all history in %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View all history in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看 %@ 的全部历史会话"
           }
         }
       }

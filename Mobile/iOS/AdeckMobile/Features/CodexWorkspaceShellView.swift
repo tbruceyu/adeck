@@ -279,6 +279,13 @@ private struct HistoryResumeSheetRequest: Identifiable, Equatable {
     let initialAgentID: String?
 }
 
+private struct DirectoryHistorySheetRequest: Identifiable, Equatable {
+    let id = UUID()
+    let deviceID: String
+    let cwd: String?
+    let directoryName: String
+}
+
 /// Primary Codex-style iOS navigation shell: left-edge swipeable project/thread drawer
 /// plus a full-screen chronological thread canvas (or new-thread composer canvas).
 struct CodexWorkspaceShellView: View {
@@ -299,6 +306,7 @@ struct CodexWorkspaceShellView: View {
     @State private var pendingLaunchKnownIDs: Set<String>?
     @State private var pendingSavedResume: PendingSavedResumeHandoff?
     @State private var historyResumeRequest: HistoryResumeSheetRequest?
+    @State private var directoryHistoryRequest: DirectoryHistorySheetRequest?
     @State private var pendingComposeResume: RemoteHistoricalSessionItem?
     @State private var resumingSavedSessionID: String?
     @State private var restoredLastAgentForDeviceID: String?
@@ -462,6 +470,13 @@ struct CodexWorkspaceShellView: View {
                         deviceID: deviceID,
                         initialCwd: cwd,
                         initialAgentID: agentID
+                    )
+                },
+                onOpenDirectoryHistory: { deviceID, cwd, directoryName in
+                    directoryHistoryRequest = DirectoryHistorySheetRequest(
+                        deviceID: deviceID,
+                        cwd: cwd,
+                        directoryName: directoryName
                     )
                 },
                 onResumeSavedSession: { record in
@@ -712,6 +727,53 @@ struct CodexWorkspaceShellView: View {
                     }
                 },
                 onSelectForCompose: { item in
+                    pendingComposeResume = item
+                    preferredLaunchCwd = item.cwd
+                    mainSelection = .newThread
+                    if drawerController.isOpen {
+                        closeDrawer()
+                    }
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $directoryHistoryRequest) { request in
+            CodexDirectoryHistorySheet(
+                store: store,
+                deviceID: request.deviceID,
+                cwd: request.cwd,
+                directoryName: request.directoryName,
+                onSelectSavedSession: { record in
+                    if drawerController.isOpen {
+                        closeDrawer()
+                    }
+                    mainSelection = .agent(id: record.agent.id)
+                },
+                onResumeSavedSession: { record in
+                    if drawerController.isOpen {
+                        closeDrawer()
+                    }
+                    Task { await resumeSavedSession(record) }
+                },
+                onDeleteSavedSession: { record in
+                    observer.deleteSavedSession(deviceID: record.deviceID, sessionID: record.sessionID)
+                    if selectedAgentID == record.agent.id {
+                        mainSelection = .newThread
+                    }
+                },
+                onRemoteLaunchStarted: {
+                    pendingLaunchKnownIDs = Set(observer.agents.map(\.id))
+                },
+                onRemoteLaunchFailed: {
+                    pendingLaunchKnownIDs = nil
+                },
+                onRemoteResumed: {
+                    if drawerController.isOpen {
+                        closeDrawer()
+                    }
+                },
+                onSelectRemoteForCompose: { item in
                     pendingComposeResume = item
                     preferredLaunchCwd = item.cwd
                     mainSelection = .newThread
@@ -4394,6 +4456,9 @@ private struct CodexNewThreadCanvasView: View {
     let onConsumeInitialResumeSelection: () -> Void
     let onOpenHistoryResume: (String, String?, String?) -> Void
 
+    @AppStorage(CodexSidebarPreferences.hideHistoricalSessionsKey)
+    private var hideHistoricalSessions = false
+
     @State private var agentID = ""
     @State private var modelID = ""
     @State private var reasoningEffort: CodexMobileEffortOption?
@@ -4677,6 +4742,45 @@ private struct CodexNewThreadCanvasView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("Open Bots"))
                 }
+
+                Menu {
+                    Button {
+                        hideHistoricalSessions.toggle()
+                        MobileHaptics.selection()
+                    } label: {
+                        Label(
+                            hideHistoricalSessions
+                                ? String(localized: "Show Historical Sessions")
+                                : String(localized: "Hide Historical Sessions"),
+                            systemImage: hideHistoricalSessions ? "eye" : "eye.slash"
+                        )
+                    }
+
+                    if let device = selectedDevice, device.online {
+                        Divider()
+                        Button {
+                            observer.syncHistoryIndex(deviceID: device.id, force: true)
+                            MobileHaptics.light()
+                        } label: {
+                            Label("Refresh History", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(observer.isSyncingHistory)
+
+                        Button {
+                            onOpenHistoryResume(device.id, cwd.isEmpty ? nil : cwd, nil)
+                            MobileHaptics.light()
+                        } label: {
+                            Label("Browse History…", systemImage: "clock.arrow.circlepath")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text("More options"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)

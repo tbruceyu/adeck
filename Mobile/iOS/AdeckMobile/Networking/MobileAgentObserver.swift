@@ -70,6 +70,15 @@ final class MobileAgentObserver: ObservableObject {
     private var cachedDetailSessionIDsByDevice: [String: Set<String>] = [:] {
         didSet { archivedSessionsCache.removeAll(keepingCapacity: true) }
     }
+    /// Logical session identifiers observed in an active/executing state during
+    /// the current app run, keyed by `device_id`. Never auto-evicted within the
+    /// current run so executing threads stay pinned in the left sidebar even
+    /// after settling to idle or leaving the live snapshot.
+    private(set) var runPinnedSessionTokensByDevice: [String: Set<String>] = [:]
+    /// Latest live snapshot for every session observed executing during this
+    /// app run, used as a fallback ended record if it exits live `agents`
+    /// before history sync catches up.
+    private var runPinnedSnapshotsByDevice: [String: [String: (agent: RemoteAgent, lastSeenAt: Date)]] = [:]
     private var hydrateTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
     private var generation = UUID()
@@ -348,11 +357,104 @@ final class MobileAgentObserver: ObservableObject {
                 )
             }
         }
+        for (deviceID, entries) in runPinnedSnapshotsByDevice {
+            if let match = entries.values.first(where: { $0.agent.id == agentID }) {
+                let key = "\(deviceID)::\(match.agent.session_id)"
+                let hasDetail = executionDetailCache[key] != nil
+                    || (cachedDetailSessionIDsByDevice[deviceID]?.contains(match.agent.session_id) == true)
+                return SavedAgentSessionRecord(
+                    deviceID: deviceID,
+                    sessionID: match.agent.session_id,
+                    deviceName: deviceNameProvider?(deviceID) ?? deviceID,
+                    agent: match.agent.asEndedSnapshot(),
+                    lastSeenLiveAt: match.lastSeenAt,
+                    hasCachedDetail: hasDetail
+                )
+            }
+        }
         return nil
+    }
+
+    /// Returns logical session tokens for all sessions observed executing during
+    /// the current app run on `deviceID`.
+    func runPinnedTokens(for deviceID: String) -> Set<String> {
+        runPinnedSessionTokensByDevice[deviceID] ?? []
+    }
+
+    /// Returns fallback ended session records for sessions that were observed
+    /// executing during the current app run on `deviceID` and are no longer in
+    /// the live `agents` list, ensuring they never disappear from the sidebar
+    /// during this app run even before remote history sync catches up.
+    func runPinnedFallbackRecords(for deviceID: String) -> [SavedAgentSessionRecord] {
+        guard let entries = runPinnedSnapshotsByDevice[deviceID], !entries.isEmpty else {
+            return []
+        }
+        let deviceName = deviceNameProvider?(deviceID) ?? deviceID
+        let liveAgents = agents.filter { $0.device_id == deviceID }
+        let liveSessionIDs = Set(liveAgents.map(\.session_id))
+        var liveStableTokens = Set<String>()
+        for live in liveAgents {
+            liveStableTokens.formUnion(live.stableIdentityTokens)
+        }
+        let cachedDetailIDs = cachedDetailSessionIDsByDevice[deviceID] ?? []
+
+        var records: [SavedAgentSessionRecord] = []
+        records.reserveCapacity(entries.count)
+        for (_, entry) in entries {
+            let agent = entry.agent
+            guard !agent.isBotExecutionRecord else { continue }
+            if liveSessionIDs.contains(agent.session_id) { continue }
+            let tokens = agent.stableIdentityTokens
+            if !tokens.isEmpty && !liveStableTokens.isDisjoint(with: tokens) { continue }
+            if liveAgents.contains(where: { $0.representsSameLogicalSession(as: agent) }) { continue }
+
+            let key = "\(deviceID)::\(agent.session_id)"
+            let hasDetail = executionDetailCache[key] != nil || cachedDetailIDs.contains(agent.session_id)
+            records.append(SavedAgentSessionRecord(
+                deviceID: deviceID,
+                sessionID: agent.session_id,
+                deviceName: deviceName,
+                agent: agent.asEndedSnapshot(),
+                lastSeenLiveAt: entry.lastSeenAt,
+                hasCachedDetail: hasDetail
+            ))
+        }
+        return records
+    }
+
+    private func recordRunPinnedExecutingAgents(_ liveAgents: [RemoteAgent]) {
+        let now = Date()
+        for agent in liveAgents where !agent.isBotExecutionRecord {
+            var tokens = runPinnedSessionTokensByDevice[agent.device_id] ?? []
+            let alreadyPinned = tokens.contains(agent.session_id)
+                || tokens.contains(agent.id)
+                || !agent.stableIdentityTokens.isDisjoint(with: tokens)
+            guard agent.status.isActive || alreadyPinned else { continue }
+            tokens.insert(agent.session_id)
+            tokens.insert(agent.id)
+            tokens.formUnion(agent.stableIdentityTokens)
+            runPinnedSessionTokensByDevice[agent.device_id] = tokens
+            runPinnedSnapshotsByDevice[agent.device_id, default: [:]][agent.session_id] = (agent, now)
+        }
     }
 
     func deleteSavedSession(deviceID: String, sessionID: String) {
         let key = "\(deviceID)::\(sessionID)"
+        var removedRunPinned = false
+        if let removed = runPinnedSnapshotsByDevice[deviceID]?.removeValue(forKey: sessionID) {
+            removedRunPinned = true
+            runPinnedSessionTokensByDevice[deviceID]?.remove(sessionID)
+            runPinnedSessionTokensByDevice[deviceID]?.remove(removed.agent.id)
+            for token in removed.agent.stableIdentityTokens {
+                runPinnedSessionTokensByDevice[deviceID]?.remove(token)
+            }
+        } else if runPinnedSessionTokensByDevice[deviceID]?.remove(sessionID) != nil {
+            removedRunPinned = true
+        }
+        archivedSessionsCache.removeValue(forKey: deviceID)
+        if removedRunPinned {
+            objectWillChange.send()
+        }
         savedSessions.removeAll { $0.deviceID == deviceID && $0.sessionID == sessionID }
         syncedHistoryByDevice[deviceID]?.removeAll { $0.session_id == sessionID }
         cachedDetailSessionIDsByDevice[deviceID]?.remove(sessionID)
@@ -871,6 +973,8 @@ final class MobileAgentObserver: ObservableObject {
             syncedHistoryByDevice = [:]
             syncedHistorySignatureByDevice = [:]
             cachedDetailSessionIDsByDevice = [:]
+            runPinnedSessionTokensByDevice = [:]
+            runPinnedSnapshotsByDevice = [:]
             prompts = []
             catalogs = [:]
             hasReceivedInitialSnapshot = false
@@ -1892,6 +1996,7 @@ final class MobileAgentObserver: ObservableObject {
             }
         }
         if !isFromCache {
+            recordRunPinnedExecutingAgents(agents)
             attentionInbox?.observeAgents(agents)
         }
 

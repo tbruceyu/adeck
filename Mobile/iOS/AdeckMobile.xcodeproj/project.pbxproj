@@ -58,6 +58,7 @@
 		AA32EBBD019514B7D4F6421C /* MobileDevicePresenceObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20BFE0390C9E96EA051BEEE9 /* MobileDevicePresenceObserver.swift */; };
 		AB79D2404F0E9308BDF44F2C /* AccountSwitcherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04D02F8D037F2D6490195B42 /* AccountSwitcherView.swift */; };
 		B2ADE865E0DECC777920CDD9 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CD9E48EABCACB82E635ECCD /* AgentModels.swift */; };
+		B32B545E446C0191728B8E4A /* CodexUnifiedDirectoryGrouper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80F5A07649F336F790BFECB8 /* CodexUnifiedDirectoryGrouper.swift */; };
 		B37A34E4495495C166CE0370 /* MobileDeviceIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 926FF03A0DCCE43F2671843A /* MobileDeviceIdentityTests.swift */; };
 		B9A8F8585A64A79E79E69DF6 /* CodexComposerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94140586B16C8A2D7F5C0782 /* CodexComposerView.swift */; };
 		BA07F80726ABBEBD373FEFEB /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = D3B452B5EF043C29DFE108FD /* WebRTC */; };
@@ -137,6 +138,7 @@
 		7DFE1913B55EABF30F8462F0 /* MobileBotObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileBotObserver.swift; sourceTree = "<group>"; };
 		7FC7889A20A8C81B89E1AF0A /* AdeckMobileTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = AdeckMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8006E18CEA828D997E7E6367 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		80F5A07649F336F790BFECB8 /* CodexUnifiedDirectoryGrouper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexUnifiedDirectoryGrouper.swift; sourceTree = "<group>"; };
 		83413DE66DCF787739B09094 /* MobileImagePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileImagePipeline.swift; sourceTree = "<group>"; };
 		85E0073E8782016605DA36C9 /* TerminalToolbarViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalToolbarViews.swift; sourceTree = "<group>"; };
 		86CD928F6DA34C0841E9C1D1 /* OrcaTerminalLiveInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaTerminalLiveInputView.swift; sourceTree = "<group>"; };
@@ -236,6 +238,7 @@
 				94140586B16C8A2D7F5C0782 /* CodexComposerView.swift */,
 				B66EB18C10F8226163EDADA3 /* CodexInteractiveDrawerHost.swift */,
 				17D22E8FC718908176F3EBDE /* CodexSidebarDrawerView.swift */,
+				80F5A07649F336F790BFECB8 /* CodexUnifiedDirectoryGrouper.swift */,
 				DAEF2F2BD1A6685063F96520 /* CodexWorkspaceShellView.swift */,
 				573B2EB9327674FF2B38B588 /* ImagePinAnnotatorView.swift */,
 				92E80304843B6D24A2BEE090 /* LoginView.swift */,
@@ -545,6 +548,7 @@
 				B9A8F8585A64A79E79E69DF6 /* CodexComposerView.swift in Sources */,
 				019F982D8E600F12D811FF99 /* CodexInteractiveDrawerHost.swift in Sources */,
 				9AE548AB50EF9781749632A2 /* CodexSidebarDrawerView.swift in Sources */,
+				B32B545E446C0191728B8E4A /* CodexUnifiedDirectoryGrouper.swift in Sources */,
 				A793F503A902044A2A5D1D6B /* CodexWorkspaceShellView.swift in Sources */,
 				4A1AE59FD6F0F7B290C52F0F /* ContentView.swift in Sources */,
 				7267B0FB77576B8DEB3F1614 /* ImagePinAnnotatorView.swift in Sources */,

@@ -8262,4 +8262,373 @@ struct AdeckMobileTests {
         )
         #expect(normalSummary.isBotExecutionRecord == false)
     }
+
+    // MARK: - Unified Sidebar Directory Grouper & Run-Lifetime Retention
+
+    private func makeUnifiedSidebarAgent(
+        sessionID: String,
+        deviceID: String = "dev-1",
+        cwd: String?,
+        status: RemoteAgentStatus = .idle,
+        title: String? = nil,
+        timestampISO: String,
+        origin: String? = nil
+    ) -> RemoteAgent {
+        RemoteAgent(
+            id: "\(deviceID)::codex::\(sessionID)",
+            session_id: sessionID,
+            device_id: deviceID,
+            source: "codex",
+            display_name: "Codex",
+            title: title ?? "Task \(sessionID)",
+            cwd: cwd,
+            status: status,
+            terminal_id: status == .idle ? "term-\(sessionID)" : "term-\(sessionID)",
+            foreground_pid: 100,
+            agent_pid: 101,
+            current_tool: status.isActive ? "bash" : nil,
+            tool_description: nil,
+            last_user_prompt: title ?? "Prompt \(sessionID)",
+            last_assistant_message: nil,
+            messages: nil,
+            last_activity: timestampISO,
+            prompt_submitted_at: timestampISO,
+            interrupted: false,
+            origin: origin,
+            provider_session_id: sessionID
+        )
+    }
+
+    private func makeUnifiedSidebarHistoryRecord(
+        sessionID: String,
+        deviceID: String = "dev-1",
+        cwd: String?,
+        title: String? = nil,
+        timestampISO: String,
+        lastSeen: Date,
+        origin: String? = nil
+    ) -> SavedAgentSessionRecord {
+        let agent = makeUnifiedSidebarAgent(
+            sessionID: sessionID,
+            deviceID: deviceID,
+            cwd: cwd,
+            status: .idle,
+            title: title,
+            timestampISO: timestampISO,
+            origin: origin
+        ).asEndedSnapshot()
+        return SavedAgentSessionRecord(
+            deviceID: deviceID,
+            sessionID: sessionID,
+            deviceName: "Dev Mac",
+            agent: agent,
+            lastSeenLiveAt: lastSeen,
+            hasCachedDetail: false
+        )
+    }
+
+    @Test func unifiedDirectoryGrouperMergesLiveAndHistoryWithCapOfFive() {
+        let formatter = ISO8601DateFormatter()
+        let base = Date(timeIntervalSince1970: 1_767_000_000)
+
+        let liveAgents = [
+            makeUnifiedSidebarAgent(
+                sessionID: "live-1",
+                cwd: "/Users/dev/Projects/alpha",
+                status: .idle,
+                timestampISO: formatter.string(from: base.addingTimeInterval(200))
+            ),
+            makeUnifiedSidebarAgent(
+                sessionID: "live-2",
+                cwd: "/Users/dev/Projects/alpha",
+                status: .idle,
+                timestampISO: formatter.string(from: base.addingTimeInterval(190))
+            ),
+        ]
+
+        var archived: [SavedAgentSessionRecord] = [
+            // Duplicate of live-1 (must be deduplicated against live list).
+            makeUnifiedSidebarHistoryRecord(
+                sessionID: "live-1",
+                cwd: "/Users/dev/Projects/alpha",
+                timestampISO: formatter.string(from: base.addingTimeInterval(200)),
+                lastSeen: base.addingTimeInterval(200)
+            ),
+            // Bot execution record (must be filtered out).
+            makeUnifiedSidebarHistoryRecord(
+                sessionID: "bot-internal",
+                cwd: "/Users/dev/Projects/alpha",
+                timestampISO: formatter.string(from: base.addingTimeInterval(185)),
+                lastSeen: base.addingTimeInterval(185),
+                origin: "adeck_daemon"
+            ),
+        ]
+        for idx in 0..<5 {
+            let ts = base.addingTimeInterval(TimeInterval(100 + idx * 10))
+            archived.append(makeUnifiedSidebarHistoryRecord(
+                sessionID: "alpha-hist-\(idx)",
+                cwd: "/Users/dev/Projects/alpha",
+                title: idx == 0 ? "Oldest needle task" : "Alpha history \(idx)",
+                timestampISO: formatter.string(from: ts),
+                lastSeen: ts
+            ))
+        }
+        for idx in 0..<7 {
+            let ts = base.addingTimeInterval(TimeInterval(300 + idx * 10))
+            archived.append(makeUnifiedSidebarHistoryRecord(
+                sessionID: "work-hist-\(idx)",
+                cwd: "/Users/dev/Work/alpha",
+                timestampISO: formatter.string(from: ts),
+                lastSeen: ts
+            ))
+        }
+
+        let groups = CodexUnifiedDirectoryGrouper.group(
+            liveAgents: liveAgents,
+            archivedRecords: archived,
+            runPinnedTokens: [],
+            hideHistory: false,
+            searchQuery: ""
+        )
+
+        #expect(groups.count == 2)
+        // Work/alpha is newest, Projects/alpha second, both disambiguated.
+        #expect(groups[0].cwd == "/Users/dev/Work/alpha")
+        #expect(groups[0].name == "alpha · Work")
+        #expect(groups[0].visibleItems.count == 5)
+        #expect(groups[0].allHistoryRecords.count == 7)
+        #expect(groups[0].hiddenCount == 2)
+        #expect(groups[0].visibleItems.allSatisfy { $0.isHistory })
+
+        #expect(groups[1].cwd == "/Users/dev/Projects/alpha")
+        #expect(groups[1].name == "alpha · Projects")
+        // 2 live first + 3 newest deduplicated historical = 5 total.
+        #expect(groups[1].visibleItems.count == 5)
+        #expect(groups[1].liveCount == 2)
+        #expect(groups[1].allHistoryRecords.count == 5)
+        #expect(groups[1].visibleItems.prefix(2).allSatisfy { $0.isLive })
+        #expect(groups[1].visibleItems.dropFirst(2).allSatisfy { $0.isHistory })
+        #expect(groups[1].visibleItems.map(\.agent.session_id) == [
+            "live-1", "live-2", "alpha-hist-4", "alpha-hist-3", "alpha-hist-2"
+        ])
+
+        // Search bypasses the 5-item cap.
+        let searchGroups = CodexUnifiedDirectoryGrouper.group(
+            liveAgents: liveAgents,
+            archivedRecords: archived,
+            runPinnedTokens: [],
+            hideHistory: false,
+            searchQuery: "needle"
+        )
+        #expect(searchGroups.count == 1)
+        #expect(searchGroups[0].visibleItems.map(\.agent.session_id) == ["alpha-hist-0"])
+    }
+
+    @Test func unifiedDirectoryGrouperShowsUncappedExecutingAndRetainsRunPinnedSessions() {
+        let formatter = ISO8601DateFormatter()
+        let base = Date(timeIntervalSince1970: 1_767_100_000)
+        let dir = "/Users/dev/Projects/busy"
+
+        let activeStatuses: [RemoteAgentStatus] = [
+            .running, .processing, .waitingApproval, .waitingQuestion,
+            .running, .processing, .running,
+        ]
+        let executingAgents = activeStatuses.enumerated().map { idx, status in
+            makeUnifiedSidebarAgent(
+                sessionID: "exec-\(idx)",
+                cwd: dir,
+                status: status,
+                timestampISO: formatter.string(from: base.addingTimeInterval(TimeInterval(200 + idx)))
+            )
+        }
+        let idleAgent = makeUnifiedSidebarAgent(
+            sessionID: "idle-extra",
+            cwd: dir,
+            status: .idle,
+            timestampISO: formatter.string(from: base.addingTimeInterval(500))
+        )
+        let archivedRecords = (0..<3).map { idx in
+            let ts = base.addingTimeInterval(TimeInterval(100 + idx))
+            return makeUnifiedSidebarHistoryRecord(
+                sessionID: "old-\(idx)",
+                cwd: dir,
+                timestampISO: formatter.string(from: ts),
+                lastSeen: ts
+            )
+        }
+
+        // 7 executing sessions must ALL be visible (no 5-item upper limit).
+        let busyGroups = CodexUnifiedDirectoryGrouper.group(
+            liveAgents: executingAgents + [idleAgent],
+            archivedRecords: archivedRecords,
+            runPinnedTokens: [],
+            hideHistory: false,
+            searchQuery: ""
+        )
+        #expect(busyGroups.count == 1)
+        #expect(busyGroups[0].visibleItems.count == 7)
+        #expect(Set(busyGroups[0].visibleItems.map(\.agent.session_id)) == Set((0..<7).map { "exec-\($0)" }))
+
+        // After 2 executing sessions settle to idle and 1 exits into history,
+        // passing their tokens in `runPinnedTokens` keeps all 7 visible during
+        // this app run — even when `hideHistory == true`.
+        let settledLive: [RemoteAgent] = executingAgents.enumerated().compactMap { idx, agent in
+            if idx == 6 { return nil }
+            if idx == 4 || idx == 5 {
+                return makeUnifiedSidebarAgent(
+                    sessionID: agent.session_id,
+                    cwd: dir,
+                    status: .idle,
+                    timestampISO: agent.last_activity
+                )
+            }
+            return agent
+        }
+        let exitedPinnedHistory = makeUnifiedSidebarHistoryRecord(
+            sessionID: "exec-6",
+            cwd: dir,
+            timestampISO: formatter.string(from: base.addingTimeInterval(206)),
+            lastSeen: base.addingTimeInterval(206)
+        )
+        let pinnedTokens = Set((0..<7).map { "exec-\($0)" })
+
+        let retainedGroups = CodexUnifiedDirectoryGrouper.group(
+            liveAgents: settledLive + [idleAgent],
+            archivedRecords: archivedRecords + [exitedPinnedHistory],
+            runPinnedTokens: pinnedTokens,
+            hideHistory: true,
+            searchQuery: ""
+        )
+        #expect(retainedGroups.count == 1)
+        #expect(retainedGroups[0].visibleItems.count == 7)
+        #expect(Set(retainedGroups[0].visibleItems.map(\.agent.session_id)) == pinnedTokens)
+        // Non-pinned history is hidden from visibleItems, yet allHistoryRecords stays complete.
+        #expect(retainedGroups[0].allHistoryRecords.count == 4)
+    }
+
+    @Test func unifiedDirectoryGrouperHideHistoryHidesOnlyNonPinnedHistory() {
+        let formatter = ISO8601DateFormatter()
+        let base = Date(timeIntervalSince1970: 1_767_200_000)
+
+        let liveAgent = makeUnifiedSidebarAgent(
+            sessionID: "live-a",
+            cwd: "/Users/dev/Projects/a",
+            status: .idle,
+            timestampISO: formatter.string(from: base.addingTimeInterval(100))
+        )
+        let historyA = (0..<4).map { idx in
+            let ts = base.addingTimeInterval(TimeInterval(50 + idx))
+            return makeUnifiedSidebarHistoryRecord(
+                sessionID: "hist-a-\(idx)",
+                cwd: "/Users/dev/Projects/a",
+                timestampISO: formatter.string(from: ts),
+                lastSeen: ts
+            )
+        }
+        let historyB = (0..<3).map { idx in
+            let ts = base.addingTimeInterval(TimeInterval(20 + idx))
+            return makeUnifiedSidebarHistoryRecord(
+                sessionID: "hist-b-\(idx)",
+                cwd: "/Users/dev/Projects/b",
+                timestampISO: formatter.string(from: ts),
+                lastSeen: ts
+            )
+        }
+
+        let shown = CodexUnifiedDirectoryGrouper.group(
+            liveAgents: [liveAgent],
+            archivedRecords: historyA + historyB,
+            runPinnedTokens: [],
+            hideHistory: false,
+            searchQuery: ""
+        )
+        #expect(shown.count == 2)
+        #expect(shown[0].visibleItems.count == 5)
+        #expect(shown[1].visibleItems.count == 3)
+
+        let hidden = CodexUnifiedDirectoryGrouper.group(
+            liveAgents: [liveAgent],
+            archivedRecords: historyA + historyB,
+            runPinnedTokens: [],
+            hideHistory: true,
+            searchQuery: ""
+        )
+        #expect(hidden.count == 1)
+        #expect(hidden[0].cwd == "/Users/dev/Projects/a")
+        #expect(hidden[0].visibleItems.map(\.agent.session_id) == ["live-a"])
+        // Full directory history remains available for the directory history icon sheet.
+        #expect(hidden[0].allHistoryRecords.count == 4)
+    }
+
+    @Test @MainActor func mobileAgentObserverRetainsRunPinnedExecutingSessionsAcrossLifecycle() async {
+        let observer = MobileAgentObserver()
+        let formatter = ISO8601DateFormatter()
+        let now = Date(timeIntervalSince1970: 1_767_300_000)
+        let nowISO = formatter.string(from: now)
+
+        let runningAgent = makeUnifiedSidebarAgent(
+            sessionID: "run-1",
+            deviceID: "dev-1",
+            cwd: "/Users/dev/Projects/adeck",
+            status: .running,
+            timestampISO: nowISO
+        )
+        let idleAgent = makeUnifiedSidebarAgent(
+            sessionID: "idle-1",
+            deviceID: "dev-1",
+            cwd: "/Users/dev/Projects/adeck",
+            status: .idle,
+            timestampISO: nowISO
+        )
+
+        // Revision 1 (first snapshot flushes immediately): `run-1` is executing.
+        observer.ingest(RemoteAgentDeviceSnapshot(
+            device_id: "dev-1",
+            revision: 1,
+            agents: [runningAgent, idleAgent],
+            prompts: [],
+            catalog: nil
+        ))
+
+        let tokensAfterRun = observer.runPinnedTokens(for: "dev-1")
+        #expect(tokensAfterRun.contains("run-1"))
+        #expect(!tokensAfterRun.contains("idle-1"))
+        #expect(observer.runPinnedFallbackRecords(for: "dev-1").isEmpty)
+
+        // Revision 2: `run-1` exits the live snapshot completely.
+        observer.ingest(RemoteAgentDeviceSnapshot(
+            device_id: "dev-1",
+            revision: 2,
+            agents: [idleAgent],
+            prompts: [],
+            catalog: nil
+        ))
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // `run-1` stays pinned and available via fallback records & `savedSession(agentID:)`.
+        let fallback = observer.runPinnedFallbackRecords(for: "dev-1")
+        #expect(fallback.map(\.sessionID) == ["run-1"])
+        #expect(fallback.first?.agent.status == .idle)
+        #expect(observer.savedSession(agentID: runningAgent.id)?.sessionID == "run-1")
+
+        // Explicit user deletion removes the run-pinned record.
+        observer.deleteSavedSession(deviceID: "dev-1", sessionID: "run-1")
+        #expect(observer.runPinnedFallbackRecords(for: "dev-1").isEmpty)
+        #expect(!observer.runPinnedTokens(for: "dev-1").contains("run-1"))
+
+        // Re-pin and confirm `stop(clearSnapshots: true)` resets run-lifetime state.
+        observer.ingest(RemoteAgentDeviceSnapshot(
+            device_id: "dev-1",
+            revision: 3,
+            agents: [runningAgent],
+            prompts: [],
+            catalog: nil
+        ))
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(observer.runPinnedTokens(for: "dev-1").contains("run-1"))
+
+        observer.stop(clearSnapshots: true)
+        #expect(observer.runPinnedTokens(for: "dev-1").isEmpty)
+        #expect(observer.runPinnedFallbackRecords(for: "dev-1").isEmpty)
+    }
 }

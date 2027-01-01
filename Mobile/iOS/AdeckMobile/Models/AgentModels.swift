@@ -426,6 +426,55 @@ struct RemoteAgent: Codable, Identifiable, Sendable, Equatable {
             host_queue_can_dismiss_overlay: host_queue_can_dismiss_overlay
         )
     }
+
+    /// Returns an ended/historical snapshot of this agent (idle status, detached
+    /// from live terminal/PIDs) used when a session seen executing during the
+    /// current app run leaves the live snapshot before history sync catches up.
+    func asEndedSnapshot() -> RemoteAgent {
+        RemoteAgent(
+            id: id,
+            session_id: session_id,
+            device_id: device_id,
+            source: source,
+            display_name: display_name,
+            title: title,
+            cwd: cwd,
+            status: .idle,
+            terminal_id: nil,
+            foreground_pid: 0,
+            agent_pid: 0,
+            current_tool: nil,
+            tool_description: nil,
+            last_user_prompt: last_user_prompt,
+            last_assistant_message: last_assistant_message,
+            messages: messages,
+            last_activity: last_activity,
+            prompt_submitted_at: prompt_submitted_at,
+            interrupted: interrupted,
+            is_remote: is_remote,
+            remote_host_id: remote_host_id,
+            remote_host_name: remote_host_name,
+            model: model,
+            reasoning_effort: reasoning_effort,
+            permission_mode: permission_mode,
+            provider_id: provider_id,
+            provider_name: provider_name,
+            origin: origin,
+            hook_session_id: hook_session_id,
+            provider_session_id: provider_session_id,
+            transcript_path: transcript_path,
+            pending_launch: nil,
+            supports_native_steer: supports_native_steer,
+            supports_terminal_queue: supports_terminal_queue,
+            supports_terminal_queue_promote: supports_terminal_queue_promote,
+            host_queued_count: nil,
+            host_queued_items: nil,
+            host_queue_block_reason: nil,
+            host_queue_block_detail: nil,
+            host_queue_can_dismiss_overlay: nil
+        )
+    }
+
     var hasPendingLaunch: Bool { pending_launch == true }
     var hostQueuedItems: [RemoteHostQueuedItem] { host_queued_items ?? [] }
     var canDismissHostOverlay: Bool {
