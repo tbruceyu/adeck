@@ -5,7 +5,7 @@
 <h1 align="center">Adeck</h1>
 
 <p align="center">
-  The native Agentic Development Environment (ADE) for macOS, iOS, and Linux.
+  Built for an Agent-empowered terminal workflow — more than a terminal, a lightweight native Agent Workspace for macOS, iOS, and Linux.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 
 ## Overview
 
-Adeck is a pure native, GPU-accelerated workspace designed for running, inspecting, and orchestrating parallel CLI AI Coding Agents — **with zero Electron, zero Chromium, and zero Node.js runtime bloat**, and zero vendor lock-in. Built natively in **Swift 6, Rust 2024, and Zig**, the complete signed and Apple-notarized macOS desktop app ships in just a **23.7 MB DMG** (Official) / **23.3 MB DMG** (Standalone) — a fraction of typical 150–400 MB Electron-based AI IDEs and terminals — delivering instant cold startup and a low memory footprint.
+Adeck is built around an **Agent-empowered terminal workflow** — yet **more than a terminal**: it is a **lightweight, pure-native Agent Workspace** with **zero Electron, zero Chromium, and zero Node.js runtime bloat**, and zero vendor lock-in. Crafted natively in **Swift 6, Rust 2024, and Zig**, the complete signed and Apple-notarized macOS app ships in just a **23.7 MB DMG** (Official) / **23.3 MB DMG** (Standalone) — a fraction of typical 150–400 MB Electron-based AI IDEs and terminals — delivering instant cold startup and a low memory footprint.
 
 Inside that compact native bundle, Adeck brings together a **Ghostty + Metal terminal**, a native Rust-backed code/diff/merge engine, a single-binary Rust **`AdeckDaemon`** protocol and Bot engine (also available as a **6.0 MB** static Linux musl archive), a cross-platform **`AdeckDeskCore`** SSH/RPC core, and a native **iOS 18+ companion** over end-to-end encrypted remote access.
 

@@ -5,7 +5,7 @@
 <h1 align="center">Adeck</h1>
 
 <p align="center">
-  面向 macOS、iOS 与 Linux 的原生 Agentic 开发环境（ADE）。
+  专为 Agent 赋能的终端工作流而生——不只是终端，更是面向 macOS、iOS 与 Linux 的轻量级原生 Agent 工作台。
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 
 ## 概述
 
-Adeck 是一款面向多 Agent 并发软件工程的纯原生 GPU 加速工作台——**零 Electron、零 Chromium、零 Node.js 运行时臃肿**，也无任何厂商绑定。全栈基于 **Swift 6、Rust 2024 与 Zig** 原生构建，完整签名并经 Apple 公证的 macOS 桌面端安装包仅 **23.7 MB DMG**（Official 官方版）/ **23.3 MB DMG**（Standalone 纯开源版）——相比动辄 150–400 MB 的 Electron 架构 AI IDE 与终端极致轻巧，秒级冷启动、内存占用显著更低。
+Adeck 聚焦于 **Agent 赋能的终端工作流**，但**不止于终端**——它是一座**轻量级纯原生 Agent 工作台**，**零 Electron、零 Chromium、零 Node.js 运行时臃肿**，也无任何厂商绑定。全栈基于 **Swift 6、Rust 2024 与 Zig** 原生构建，完整签名并经 Apple 公证的 macOS 桌面端安装包仅 **23.7 MB DMG**（Official 官方版）/ **23.3 MB DMG**（Standalone 纯开源版）——相比动辄 150–400 MB 的 Electron 架构 AI IDE 与终端极致轻巧，秒级冷启动、内存占用显著更低。
 
 在这份轻巧的原生包体中，Adeck 完整整合了 **Ghostty + Metal 终端**、Rust 驱动的原生代码/Diff/三方合并引擎、纯 Rust 单二进制 **`AdeckDaemon`** 协议与 Bot 引擎（Linux 独立静态 musl 压缩包仅 **6.0 MB**）、跨平台 **`AdeckDeskCore`** SSH/RPC 核心，以及基于端到端加密（E2EE v2）远程控制的原生 **iOS 18+ 伴侣客户端**。
 
