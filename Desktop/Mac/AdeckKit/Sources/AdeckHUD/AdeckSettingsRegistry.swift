@@ -201,6 +201,7 @@ enum AdeckBuiltInSettingID: CaseIterable {
     case terminalMacosTitlebarStyle
     case terminalOpenToolPanelsInTabs
     case terminalTabCloseReturnOrder
+    case terminalSidebarTreeGuideWidth
     case terminalWindowPaddingX
     case terminalWindowPaddingY
     case terminalWindowPaddingBalance
@@ -1428,6 +1429,59 @@ public final class AdeckSettingsRegistry {
                         )
                     }
                     TabNavigationSettings.setCloseReturnOrder(order, defaults: defaults)
+                    return AdeckSettingApplyOutcome()
+                }
+            )
+
+        case .terminalSidebarTreeGuideWidth:
+            return AdeckSettingDescriptor(
+                key: "terminal.sidebar-tree-guide-width",
+                aliases: [
+                    "sidebar-tree-guide-width",
+                    "sidebar.tree-guide-width",
+                    SidebarAppearanceSettings.treeGuideWidthKey,
+                ],
+                category: .terminalWindow,
+                valueType: .double(
+                    min: SidebarAppearanceSettings.minTreeGuideWidth,
+                    max: SidebarAppearanceSettings.maxTreeGuideWidth
+                ),
+                effect: .instant,
+                defaultValue: .double(SidebarAppearanceSettings.defaultTreeGuideWidth),
+                backing: .userDefaults(SidebarAppearanceSettings.treeGuideWidthKey),
+                description: "Width in points (0 to 4, 0.5pt steps; 0 hides) of the colored vertical tree guide lines in the left sidebar for Bots and Projects.",
+                getter: { [defaults] in
+                    .double(SidebarAppearanceSettings.treeGuideWidth(defaults: defaults))
+                },
+                setter: { [defaults] value in
+                    let parsed: Double
+                    switch value {
+                    case .double(let d):
+                        parsed = d
+                    case .int(let i):
+                        parsed = Double(i)
+                    default:
+                        throw AdeckSettingsError.invalidValue(
+                            key: "terminal.sidebar-tree-guide-width",
+                            message: "expected number between 0 and 4"
+                        )
+                    }
+                    guard parsed >= SidebarAppearanceSettings.minTreeGuideWidth,
+                          parsed <= SidebarAppearanceSettings.maxTreeGuideWidth else {
+                        throw AdeckSettingsError.invalidValue(
+                            key: "terminal.sidebar-tree-guide-width",
+                            message: "expected value between 0 and 4"
+                        )
+                    }
+                    SidebarAppearanceSettings.setTreeGuideWidth(parsed, defaults: defaults)
+                    return AdeckSettingApplyOutcome()
+                },
+                resetter: { [defaults] in
+                    defaults.removeObject(forKey: SidebarAppearanceSettings.treeGuideWidthKey)
+                    NotificationCenter.default.post(
+                        name: SidebarAppearanceSettings.didChangeNotification,
+                        object: defaults
+                    )
                     return AdeckSettingApplyOutcome()
                 }
             )

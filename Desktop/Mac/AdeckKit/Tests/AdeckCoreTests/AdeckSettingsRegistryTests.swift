@@ -187,6 +187,22 @@ final class AdeckSettingsRegistryTests: XCTestCase {
         let tabOrderReset = try await registry.reset(key: "terminal.tab-close-return-order")
         XCTAssertEqual(tabOrderReset["value"] as? String, "last_visited")
         XCTAssertEqual(TabNavigationSettings.closeReturnOrder(defaults: defaults), .lastVisited)
+
+        // Sidebar tree guide line width applies instantaneously via canonical key & alias.
+        let guideRes = try await registry.set(key: "sidebar-tree-guide-width", rawValue: "2.5")
+        XCTAssertEqual(guideRes["key"] as? String, "terminal.sidebar-tree-guide-width")
+        XCTAssertEqual(guideRes["value"] as? Double, 2.5)
+        XCTAssertEqual(guideRes["effect"] as? String, "instant")
+        XCTAssertEqual(SidebarAppearanceSettings.treeGuideWidth(defaults: defaults), 2.5)
+        let guideHidden = try await registry.set(key: "terminal.sidebar-tree-guide-width", rawValue: "0")
+        XCTAssertEqual(guideHidden["value"] as? Double, 0.0)
+        XCTAssertEqual(SidebarAppearanceSettings.treeGuideWidth(defaults: defaults), 0.0)
+        let guideReset = try await registry.reset(key: "terminal.sidebar-tree-guide-width")
+        XCTAssertEqual(guideReset["value"] as? Double, SidebarAppearanceSettings.defaultTreeGuideWidth)
+        XCTAssertEqual(
+            SidebarAppearanceSettings.treeGuideWidth(defaults: defaults),
+            SidebarAppearanceSettings.defaultTreeGuideWidth
+        )
     }
 
     func testRestartRequiredSettingsEmitRestartReminder() async throws {
@@ -248,6 +264,20 @@ final class AdeckSettingsRegistryTests: XCTestCase {
         do {
             _ = try await registry.set(key: "terminal.tab-close-return-order", rawValue: "random_order")
             XCTFail("Expected invalid tab close return order to fail")
+        } catch {
+            // Expected
+        }
+
+        do {
+            _ = try await registry.set(key: "terminal.sidebar-tree-guide-width", rawValue: "9")
+            XCTFail("Expected out-of-range sidebar tree guide width to fail")
+        } catch {
+            // Expected
+        }
+
+        do {
+            _ = try await registry.set(key: "terminal.sidebar-tree-guide-width", rawValue: "-0.5")
+            XCTFail("Expected negative sidebar tree guide width to fail")
         } catch {
             // Expected
         }

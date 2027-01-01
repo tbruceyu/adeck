@@ -333,7 +333,7 @@ struct VerticalTabRailAppKitViewTests {
 
         // 1. Reorder tabs within group A: [Alpha-1, Alpha-2] -> [Alpha-2, Alpha-1]
         let firstGroupID: String? = rail.rows.compactMap {
-            if case .groupHeader(let g, _, false, _, _) = $0 { return g.id }
+            if case .groupHeader(let g, _, false, _, _, _, _) = $0 { return g.id }
             return nil
         }.first
         let groupID = try #require(firstGroupID)
@@ -394,7 +394,7 @@ struct VerticalTabRailAppKitViewTests {
         ])
 
         let secondGroupHeaderRow = try #require(rail.rows.lastIndex(where: {
-            if case .groupHeader(_, _, false, _, _) = $0 { return true }
+            if case .groupHeader(_, _, false, _, _, _, _) = $0 { return true }
             return false
         }))
         #expect(rail.beginLiveDrag(atRow: secondGroupHeaderRow, startPoint: .zero))
@@ -889,5 +889,82 @@ struct VerticalTabRailAppKitViewTests {
         rail.configure(topInset: 0, isExpanded: true, anchorWindow: windowA)
         #expect(rail.fullReloadCount == reloadsAfterInitial)
         #expect(rail.tableViewRowCount == rail.rows.count)
+    }
+
+    @Test func treeGuideAlignmentLiveWidthAndProjectGroupCollapseStayIncremental() async throws {
+        let originalWidth = SidebarAppearanceSettings.treeGuideWidth()
+        let savedCollapsed = TabGroupCollapseStore.shared.collapsedGroupIDs
+        defer {
+            SidebarAppearanceSettings.setTreeGuideWidth(originalWidth)
+            for id in TabGroupCollapseStore.shared.collapsedGroupIDs {
+                TabGroupCollapseStore.shared.setCollapsed(false, for: id)
+            }
+            for id in savedCollapsed {
+                TabGroupCollapseStore.shared.setCollapsed(true, for: id)
+            }
+        }
+
+        SidebarAppearanceSettings.setTreeGuideWidth(1.5)
+
+        let (windowA, controllerA) = try makeTab(title: "Alpha", pwd: "/tmp/proj-tree-a")
+        let (windowB, controllerB) = try makeTab(title: "Beta", pwd: "/tmp/proj-tree-a")
+        let (windowC, controllerC) = try makeTab(title: "Gamma", pwd: "/tmp/proj-tree-b")
+        defer {
+            controllerC.close()
+            controllerB.close()
+            controllerA.close()
+        }
+
+        _ = windowA.addTabbedWindowSafely(windowB, ordered: .above)
+        _ = windowB.addTabbedWindowSafely(windowC, ordered: .above)
+
+        let model = WindowTabsModel(window: windowA)
+        defer { model.prepareForWindowClose() }
+        model.rebuild(assumingSelected: windowA)
+
+        let delegate = try #require(NSApp.delegate as? AppDelegate)
+        let rail = VerticalTabRailAppKitView(model: model, ghostty: delegate.ghostty)
+        defer { rail.teardown() }
+        rail.frame = CGRect(x: 0, y: 0, width: 220, height: 600)
+        rail.layoutSubtreeIfNeeded()
+
+        let reloadsAfterInitial = rail.fullReloadCount
+        let guides = rail.treeGuideSpansForTesting
+        #expect(guides.count == 2)
+        // Top-level project guide lines must align pixel-for-pixel with Bots' disclosure chevron (8 + 6 + 6 = 20pt).
+        #expect(guides.allSatisfy { abs($0.centerX - 20.0) < 0.01 })
+        #expect(guides.filter(\.isActive).count == 1)
+        #expect(rail.treeGuideLineWidthForTesting == 1.5)
+
+        // Live width updates propagate immediately without reloading rows.
+        SidebarAppearanceSettings.setTreeGuideWidth(2.5)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(rail.treeGuideLineWidthForTesting == 2.5)
+        #expect(rail.fullReloadCount == reloadsAfterInitial)
+
+        // Switching selection to project B flips active tree guide without reloading rows.
+        _ = model.prepareForPresentation(selectedWindow: windowC)
+        rail.applyModelUpdate(model.tabs)
+        #expect(rail.fullReloadCount == reloadsAfterInitial)
+        let updatedGuides = rail.treeGuideSpansForTesting
+        #expect(updatedGuides.count == 2)
+        #expect(updatedGuides[0].isActive == false)
+        #expect(updatedGuides[1].isActive == true)
+
+        // Collapsing project A hides its 2 child rows & guide line via incremental diff (zero `reloadData()`).
+        let firstGroupID = try #require(updatedGuides.first?.groupID)
+        let rowCountBeforeCollapse = rail.rows.count
+        TabGroupCollapseStore.shared.setCollapsed(true, for: firstGroupID)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        #expect(rail.rows.count == rowCountBeforeCollapse - 2)
+        #expect(rail.treeGuideSpansForTesting.count == 1)
+        #expect(rail.fullReloadCount == reloadsAfterInitial)
+
+        // Expanding restores child rows & guide line incrementally.
+        TabGroupCollapseStore.shared.setCollapsed(false, for: firstGroupID)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        #expect(rail.rows.count == rowCountBeforeCollapse)
+        #expect(rail.treeGuideSpansForTesting.count == 2)
+        #expect(rail.fullReloadCount == reloadsAfterInitial)
     }
 }

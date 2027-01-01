@@ -2384,6 +2384,17 @@ enum SettingsSearchCatalog {
             ]
         ),
         SettingsSearchEntry(
+            id: "window.sidebarTreeGuideWidth",
+            page: .terminalWindowQuick,
+            qpTab: nil,
+            titleKey: "settings_window_sidebar_tree_guide_width_title",
+            subtitleKey: "settings_window_sidebar_tree_guide_width_desc",
+            keywords: [
+                "sidebar", "rail", "tree", "guide", "line", "width", "stroke", "project", "bot",
+                "侧边栏", "左侧栏", "树形", "竖线", "导轨", "线宽", "宽度", "项目"
+            ]
+        ),
+        SettingsSearchEntry(
             id: "window.padding",
             page: .terminalWindowQuick,
             qpTab: nil,
@@ -2534,5 +2545,149 @@ enum SettingsSearchCatalog {
             let haystack = ([title, subtitle, pageTitle] + entry.keywords.map { $0.lowercased() }).joined(separator: " ")
             return terms.allSatisfy { haystack.contains($0) }
         }
+    }
+}
+
+// MARK: - Sidebar Tree Guide Line Width Control
+
+struct SidebarTreeGuideWidthRow: View {
+    @ObservedObject private var l10n = L10n.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @Binding var width: Double
+
+    private var isCustomized: Bool {
+        abs(width - SidebarAppearanceSettings.defaultTreeGuideWidth) > 0.01
+    }
+
+    private var formattedValue: String {
+        if width <= 0.01 {
+            return l10n["settings_window_sidebar_tree_guide_hidden"]
+        }
+        if width.rounded() == width {
+            return "\(Int(width)) pt"
+        }
+        return String(format: "%.1f pt", width)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(l10n["settings_window_sidebar_tree_guide_width_title"])
+                SettingsEffectBadge(timing: .instant)
+                Spacer()
+                if isCustomized {
+                    Button(l10n["settings_reset_short"]) {
+                        width = SidebarAppearanceSettings.defaultTreeGuideWidth
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                }
+                Text(formattedValue)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(width > 0 ? AdeckHighlight.foreground : .secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(width > 0 ? AdeckHighlight.accent.opacity(0.12) : Color.primary.opacity(0.06))
+                    )
+            }
+
+            HStack(spacing: 10) {
+                Text("0")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+
+                Slider(
+                    value: $width,
+                    in: SidebarAppearanceSettings.minTreeGuideWidth...SidebarAppearanceSettings.maxTreeGuideWidth,
+                    step: SidebarAppearanceSettings.treeGuideWidthStep
+                )
+                .tint(AdeckHighlight.accent)
+
+                Text("4 pt")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+            }
+
+            // Live miniature preview of aligned colored guide lines for Bots and Projects.
+            HStack(spacing: 16) {
+                previewCluster(
+                    icon: "sparkles",
+                    title: "Assistant",
+                    accent: colorScheme == .dark ? Color(red: 0.25, green: 0.78, blue: 0.45) : Color(red: 0.12, green: 0.56, blue: 0.28),
+                    rows: ["Review PR diff", "Release checklist"]
+                )
+                previewCluster(
+                    icon: "folder.fill",
+                    title: "adeck",
+                    accent: colorScheme == .dark ? Color(red: 0.84, green: 0.55, blue: 0.33) : Color(red: 0.68, green: 0.33, blue: 0.09),
+                    rows: ["main · refactor rail", "cargo test"]
+                )
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.04 : 0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+            )
+
+            Text(l10n["settings_window_sidebar_tree_guide_width_desc"])
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func previewCluster(
+        icon: String,
+        title: String,
+        accent: Color,
+        rows: [String]
+    ) -> some View {
+        let guideW = CGFloat(width)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 10)
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.9))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(rows, id: \.self) { row in
+                    Text(row)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, 14)
+            .overlay(alignment: .leading) {
+                if guideW > 0 {
+                    Capsule(style: .continuous)
+                        .fill(accent.opacity(colorScheme == .dark ? 0.65 : 0.58))
+                        .frame(width: guideW)
+                        .padding(.leading, max(0, 5 - guideW * 0.5))
+                        .padding(.vertical, 1.5)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

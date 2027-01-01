@@ -320,6 +320,41 @@ enum TabRailAdaptiveColor {
         }
     }
 
+    /// Opacity for colored vertical tree guide lines beneath expanded Bots and
+    /// Projects in the left sidebar. Brightens subtly when the group owns the
+    /// active selection while staying refined at widths up to 4pt.
+    static func treeGuideAlpha(isDark: Bool, isActive: Bool) -> CGFloat {
+        if isDark {
+            return isActive ? 0.85 : 0.56
+        }
+        return isActive ? 0.78 : 0.50
+    }
+
+    /// Appearance-aware colored vertical guide stroke for a project/sub-project
+    /// or Bot cluster in the left sidebar.
+    static func treeGuideNSColor(for base: NSColor, isActive: Bool) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let alpha = treeGuideAlpha(isDark: isDarkAppearance(appearance), isActive: isActive)
+            var resolved = base.withAlphaComponent(alpha)
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = base.withAlphaComponent(alpha)
+            }
+            return resolved
+        }
+    }
+
+    /// Calm neutral surface tint for Git branch badges inside borderless tree
+    /// project headers, keeping branch metadata crisp without competing with
+    /// active selection highlights.
+    static let neutralBranchBadgeFillNSColor = NSColor(name: nil) { appearance in
+        let alpha: CGFloat = isDarkAppearance(appearance) ? 0.065 : 0.055
+        return NSColor.labelColor.withAlphaComponent(alpha)
+    }
+
+    static var neutralBranchBadgeFillColor: Color {
+        Color(nsColor: neutralBranchBadgeFillNSColor)
+    }
+
     // MARK: - Semantic Status Colors for Left Sidebar
 
     /// Urgent agent-attention red indicator color.

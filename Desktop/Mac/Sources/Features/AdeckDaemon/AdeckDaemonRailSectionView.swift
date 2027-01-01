@@ -171,8 +171,10 @@ struct AdeckDaemonRailBotsListSection: View {
     @ObservedObject private var railStore = AdeckDaemonRailWorkspaceStore.shared
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredBotID: String?
     @State private var hoveredSessionID: String?
+    @State private var treeGuideLineWidth: CGFloat = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
 
     /// Crisp ease-out disclosure curve matching the right-side File Tree / Changes
     /// expand/collapse motion: immediate response, smooth glide, zero spring bounce.
@@ -211,6 +213,12 @@ struct AdeckDaemonRailBotsListSection: View {
                 hoveredBotID = nil
                 hoveredSessionID = nil
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SidebarAppearanceSettings.didChangeNotification)) { _ in
+            treeGuideLineWidth = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AdeckSettingsRegistry.didChangeNotification)) { _ in
+            treeGuideLineWidth = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
         }
     }
 
@@ -448,11 +456,18 @@ struct AdeckDaemonRailBotsListSection: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 16)
                 .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.09))
-                        .frame(width: 1)
-                        .padding(.leading, 11.5)
-                        .padding(.vertical, 3)
+                    if treeGuideLineWidth > 0 {
+                        let guideColor = AdeckDaemonBotVisualStyle.accentColor(for: bot.id)
+                            .opacity(Double(TabRailAdaptiveColor.treeGuideAlpha(
+                                isDark: colorScheme == .dark,
+                                isActive: isBotSelected
+                            )))
+                        Capsule(style: .continuous)
+                            .fill(guideColor)
+                            .frame(width: treeGuideLineWidth)
+                            .padding(.leading, max(0, 12 - treeGuideLineWidth * 0.5))
+                            .padding(.vertical, 3)
+                    }
                 }
                 .padding(.top, 1)
                 .padding(.bottom, 2)

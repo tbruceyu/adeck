@@ -5,24 +5,35 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Shared visual constants matching the original SwiftUI `VerticalTabRail`
-/// pixel-for-pixel while running purely on AppKit (`NSTableView` + `CALayer`).
+/// Shared visual constants matching the borderless tree SwiftUI `VerticalTabRail`
+/// and `AdeckDaemonRailSectionView` pixel-for-pixel while running purely on AppKit.
 private enum AppKitTabRailMetrics {
     static let accent = AdeckHighlight.nsAccent
-    static let groupTopPadding: CGFloat = 8
-    static let groupGap: CGFloat = 8
-    static let groupPad: CGFloat = 6
-    static let subGroupPad: CGFloat = 5
-    static let subGroupGap: CGFloat = 5
-    static let groupHeaderHeight: CGFloat = 18
-    static let groupHeaderGap: CGFloat = 4
-    static let rowHeight: CGFloat = 28
-    static let rowSpacing: CGFloat = 2
+    static let groupTopPadding: CGFloat = 4
+    static let groupGap: CGFloat = 4
+    static let subGroupGap: CGFloat = 2
+    static let groupHeaderHeight: CGFloat = 26
+    static let subGroupHeaderHeight: CGFloat = 24
+    static let groupHeaderGap: CGFloat = 1
+    static let rowHeight: CGFloat = 25
+    static let rowSpacing: CGFloat = 1
     static let dividerHeight: CGFloat = 20
     static let outerHorizontalInset: CGFloat = 8
-    static let groupCornerRadius: CGFloat = 11
-    static let subGroupCornerRadius: CGFloat = 9
-    static let rowCornerRadius: CGFloat = 7
+    static let treeIndentStep: CGFloat = 16
+    static let headerInnerHorizontalInset: CGFloat = 6
+    static let chevronWidth: CGFloat = 12
+    /// Center X of top-level vertical tree guide lines (`8 + 6 + 6 = 20pt`),
+    /// aligned pixel-for-pixel with Bots' disclosure chevron and guide line.
+    static let topLevelGuideCenterX: CGFloat =
+        outerHorizontalInset + headerInnerHorizontalInset + chevronWidth * 0.5
+    /// Center X of nested sub-project vertical tree guide lines (`24 + 6 + 6 = 36pt`).
+    static let subGroupGuideCenterX: CGFloat =
+        outerHorizontalInset + treeIndentStep + headerInnerHorizontalInset + chevronWidth * 0.5
+    static let groupCornerRadius: CGFloat = 8
+    static let subGroupCornerRadius: CGFloat = 7
+    static let headerCornerRadius: CGFloat = 6.5
+    static let subHeaderCornerRadius: CGFloat = 6
+    static let rowCornerRadius: CGFloat = 6
 
     /// Measures the true frame width an `NSTextField` needs to render without
     /// ellipsis truncation. `intrinsicContentSize.width` omits `NSTextFieldCell`'s
@@ -35,16 +46,50 @@ private enum AppKitTabRailMetrics {
 }
 
 /// Pure AppKit virtualized vertical tab rail backed by a single view-based
-/// `NSTableView` with cell reuse, continuous rounded project & sub-project
-/// group cards, native `NSMenu` context menus, native drag-and-drop reordering,
-/// `NSTrackingArea` hover cards, and O(1) selection updates on tab switches
-/// (zero full-list reloads or SwiftUI diffs).
+/// `NSTableView` with cell reuse, borderless colored tree guide lines aligned
+/// with the Bots roster, native `NSMenu` context menus, native drag-and-drop
+/// reordering, `NSTrackingArea` hover cards, and O(1) selection updates on tab
+/// switches (zero full-list reloads or SwiftUI diffs).
 @MainActor
 final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     struct RowInsets: Equatable {
         var top: CGFloat = 0
         var bottom: CGFloat = 0
-        var horizontal: CGFloat = AppKitTabRailMetrics.outerHorizontalInset
+        var leading: CGFloat = AppKitTabRailMetrics.outerHorizontalInset
+        var trailing: CGFloat = AppKitTabRailMetrics.outerHorizontalInset
+
+        init(
+            top: CGFloat = 0,
+            bottom: CGFloat = 0,
+            leading: CGFloat = AppKitTabRailMetrics.outerHorizontalInset,
+            trailing: CGFloat = AppKitTabRailMetrics.outerHorizontalInset
+        ) {
+            self.top = top
+            self.bottom = bottom
+            self.leading = leading
+            self.trailing = trailing
+        }
+
+        init(
+            top: CGFloat = 0,
+            bottom: CGFloat = 0,
+            horizontal: CGFloat
+        ) {
+            self.top = top
+            self.bottom = bottom
+            self.leading = horizontal
+            self.trailing = horizontal
+        }
+    }
+
+    struct TreeGuideSpan {
+        let groupID: String
+        let firstChildRow: Int
+        let lastChildRow: Int
+        let bottomTailInset: CGFloat
+        let centerX: CGFloat
+        let color: NSColor
+        var isActive: Bool
     }
 
     struct GroupCardSpan {
@@ -116,6 +161,8 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             group: TabGroup,
             branch: String?,
             isSubGroup: Bool,
+            isCollapsed: Bool,
+            containsSelectedVisual: Bool,
             topGap: CGFloat,
             insets: RowInsets
         )
@@ -142,8 +189,11 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             switch self {
             case .hostDivider(_, _, let topGap):
                 return topGap + AppKitTabRailMetrics.dividerHeight
-            case .groupHeader(_, _, _, let topGap, let insets):
-                return topGap + insets.top + AppKitTabRailMetrics.groupHeaderHeight + insets.bottom
+            case .groupHeader(_, _, let isSubGroup, _, _, let topGap, let insets):
+                let headerH = isSubGroup
+                    ? AppKitTabRailMetrics.subGroupHeaderHeight
+                    : AppKitTabRailMetrics.groupHeaderHeight
+                return topGap + insets.top + headerH + insets.bottom
             case .tab(_, _, _, _, _, _, let insets):
                 return insets.top + AppKitTabRailMetrics.rowHeight + insets.bottom
             case .compactTab(_, _, _, let isSubGroup, _, let topGap, let bottomGap):
@@ -163,7 +213,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             switch self {
             case .hostDivider(let id, _, _):
                 return .hostDivider(id)
-            case .groupHeader(let group, _, let isSubGroup, _, _):
+            case .groupHeader(let group, _, let isSubGroup, _, _, _, _):
                 return .groupHeader(id: group.id, isSubGroup: isSubGroup)
             case .tab(let tab, _, _, _, _, _, _):
                 return .tab(tab.id)
@@ -210,6 +260,8 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
     }
     var projectsHeaderFrame: CGRect { projectsHeaderView.frame }
     var adeckDaemonHostViewForTesting: NSView? { adeckDaemonSectionHost }
+    var treeGuideSpansForTesting: [TreeGuideSpan] { tableView.treeGuideSpans }
+    var treeGuideLineWidthForTesting: CGFloat { tableView.treeGuideLineWidth }
     var displayStorageKeyOverrideForTesting: String? {
         didSet {
             if displayStorageKeyOverrideForTesting != oldValue {
@@ -293,6 +345,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
     private var directTabRowsByGroupID: [String: [Int]] = [:]
     private var rowRangeByGroupID: [String: ClosedRange<Int>] = [:]
     private var cardSpanByGroupID: [String: GroupCardSpan] = [:]
+    private var treeGuideSpanByGroupID: [String: TreeGuideSpan] = [:]
     private var liveDragSession: LiveDragSession?
 
     private var cancellables: Set<AnyCancellable> = []
@@ -563,6 +616,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         tableView.focusRingType = .none
         tableView.refusesFirstResponder = true
         tableView.rowSizeStyle = .custom
+        tableView.treeGuideLineWidth = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
         tableView.dataSource = self
         tableView.delegate = self
         tableView.registerForDraggedTypes([NSPasteboard.PasteboardType(UTType.ghosttySurfaceId.identifier)])
@@ -734,6 +788,29 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 Task { @MainActor [weak self] in
                     self?.rebuildRows(forceReload: true)
                 }
+            }
+            .store(in: &cancellables)
+
+        TabGroupCollapseStore.shared.$collapsedGroupIDs
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.rebuildRows(forceReload: true)
+                }
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: SidebarAppearanceSettings.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshTreeGuideLineWidth()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: AdeckSettingsRegistry.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshTreeGuideLineWidth()
             }
             .store(in: &cancellables)
 
@@ -1557,6 +1634,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             uniqueKeysWithValues: tabs.map { ($0.id, !suppressSelection && $0.isSelected) }
         )
         var changedIndices: [Int] = []
+        var activeGroupIDs = Set<String>()
         for idx in rows.indices {
             switch rows[idx] {
             case let .tab(tab, groupColor, shortcutHint, isIndented, isSubGroup, wasSelected, insets):
@@ -1589,13 +1667,40 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                     )
                     changedIndices.append(idx)
                 }
-            case .hostDivider, .groupHeader:
+            case let .groupHeader(group, branch, isSubGroup, isCollapsed, wasSelected, topGap, insets):
+                let nextSelected = group.allTabs.contains { selectedByID[$0.id] == true }
+                if nextSelected {
+                    activeGroupIDs.insert(group.id)
+                }
+                if nextSelected != wasSelected {
+                    rows[idx] = .groupHeader(
+                        group: group,
+                        branch: branch,
+                        isSubGroup: isSubGroup,
+                        isCollapsed: isCollapsed,
+                        containsSelectedVisual: nextSelected,
+                        topGap: topGap,
+                        insets: insets
+                    )
+                    changedIndices.append(idx)
+                }
+            case .hostDivider:
                 break
             }
         }
 
+        var didChangeGuideActive = false
+        for i in tableView.treeGuideSpans.indices {
+            let nextActive = activeGroupIDs.contains(tableView.treeGuideSpans[i].groupID)
+            if tableView.treeGuideSpans[i].isActive != nextActive {
+                tableView.treeGuideSpans[i].isActive = nextActive
+                treeGuideSpanByGroupID[tableView.treeGuideSpans[i].groupID]?.isActive = nextActive
+                didChangeGuideActive = true
+            }
+        }
+
         lastPresentingAdeckDaemon = suppressSelection
-        guard !changedIndices.isEmpty else { return }
+        guard !changedIndices.isEmpty || didChangeGuideActive else { return }
 
         selectionOnlyUpdateCount += 1
         for rowIdx in changedIndices {
@@ -1605,10 +1710,25 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 (cell as? VerticalTabRowCellView)?.applySelection(isSelected)
             case .compactTab(_, _, _, _, let isSelected, _, _):
                 (cell as? VerticalCompactTabCellView)?.applySelection(isSelected)
+            case .groupHeader(_, _, _, let isCollapsed, let containsSelected, _, _):
+                (cell as? VerticalGroupHeaderCellView)?.applySelection(
+                    isCollapsed: isCollapsed,
+                    containsSelected: containsSelected
+                )
             default:
                 break
             }
         }
+        if didChangeGuideActive {
+            tableView.setNeedsDisplay(tableView.bounds)
+        }
+    }
+
+    private func refreshTreeGuideLineWidth() {
+        let next = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
+        guard abs(tableView.treeGuideLineWidth - next) > 0.01 else { return }
+        tableView.treeGuideLineWidth = next
+        tableView.setNeedsDisplay(tableView.bounds)
     }
 
     func rebuildRows(
@@ -1638,13 +1758,15 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
 
         let showShortcuts = shouldShowShortcutBadges()
         var newRows: [RowItem] = []
-        var cardSpans: [GroupCardSpan] = []
+        var compactCardSpans: [GroupCardSpan] = []
+        var treeGuideSpans: [TreeGuideSpan] = []
         var compactBarSpans: [CompactGroupBarSpan] = []
 
         currentSections = []
         directTabRowsByGroupID = [:]
         rowRangeByGroupID = [:]
         cardSpanByGroupID = [:]
+        treeGuideSpanByGroupID = [:]
 
         if !isExpanded {
             buildCompactRows(
@@ -1653,7 +1775,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 presentingSA: presentingSA,
                 showShortcuts: showShortcuts,
                 rows: &newRows,
-                cardSpans: &cardSpans,
+                cardSpans: &compactCardSpans,
                 barSpans: &compactBarSpans
             )
             updateBranchSubscription(paths: [])
@@ -1663,7 +1785,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 presentingSA: presentingSA,
                 showShortcuts: showShortcuts,
                 rows: &newRows,
-                cardSpans: &cardSpans
+                treeGuideSpans: &treeGuideSpans
             )
             updateBranchSubscription(paths: branchPaths)
         } else {
@@ -1685,7 +1807,9 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
 
         let oldRows = rows
         rows = newRows
-        tableView.cardSpans = cardSpans
+        tableView.cardSpans = compactCardSpans
+        tableView.treeGuideSpans = treeGuideSpans
+        tableView.treeGuideLineWidth = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
         tableView.compactBarSpans = compactBarSpans
 
         if forceReload {
@@ -1811,14 +1935,20 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             hostCell.configure(host: host, topGap: topGap)
             return true
 
-        case let .groupHeader(group, branch, isSubGroup, topGap, insets):
+        case let .groupHeader(group, branch, isSubGroup, isCollapsed, containsSelectedVisual, topGap, insets):
             guard let groupCell = cell as? VerticalGroupHeaderCellView else { return false }
             groupCell.configure(
                 group: group,
                 branch: branch,
                 isSubGroup: isSubGroup,
+                isCollapsed: isCollapsed,
+                containsSelected: containsSelectedVisual,
+                isHovered: row == hoveredRow,
                 topGap: topGap,
-                insets: insets
+                insets: insets,
+                onNewTab: { [weak self] in
+                    self?.handleNewTabInGroup(group)
+                }
             )
             return true
 
@@ -1862,12 +1992,15 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         presentingSA: Bool,
         showShortcuts: Bool,
         rows newRows: inout [RowItem],
-        cardSpans: inout [GroupCardSpan]
+        treeGuideSpans: inout [TreeGuideSpan]
     ) -> [String] {
         let sections = VerticalTabRail.buildHostSections(from: currentTabs)
         currentSections = sections
         var branchPaths: [String] = []
-        var subCardSpans: [GroupCardSpan] = []
+        let collapseStore = TabGroupCollapseStore.shared
+        let outerInset = AppKitTabRailMetrics.outerHorizontalInset
+        let level1Leading = outerInset + AppKitTabRailMetrics.treeIndentStep
+        let level2Leading = level1Leading + AppKitTabRailMetrics.treeIndentStep
 
         for section in sections {
             if let host = section.host {
@@ -1878,106 +2011,149 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 if let gitPath = group.gitPath { branchPaths.append(gitPath) }
                 let branch = group.gitPath.flatMap { GitBranchObserver.shared.branchesByPath[$0] }
                 let groupNSColor = group.nsColor
+                let isGroupCollapsed = collapseStore.isCollapsed(group.id)
+                let groupContainsSelected = !presentingSA && group.allTabs.contains(where: \.isSelected)
                 let topGap: CGFloat = newRows.isEmpty ? 0 : AppKitTabRailMetrics.groupGap
                 let groupFirstRow = newRows.count
 
-                let groupHorizontal = AppKitTabRailMetrics.outerHorizontalInset + AppKitTabRailMetrics.groupPad
-                let hasAnyChildren = !group.tabs.isEmpty || !group.subGroups.isEmpty
+                let hasVisibleChildren = !isGroupCollapsed && (!group.tabs.isEmpty || !group.subGroups.isEmpty)
                 newRows.append(.groupHeader(
                     group: group,
                     branch: branch,
                     isSubGroup: false,
+                    isCollapsed: isGroupCollapsed,
+                    containsSelectedVisual: groupContainsSelected,
                     topGap: topGap,
                     insets: RowInsets(
-                        top: AppKitTabRailMetrics.groupPad,
-                        bottom: hasAnyChildren ? AppKitTabRailMetrics.groupHeaderGap : AppKitTabRailMetrics.groupPad,
-                        horizontal: groupHorizontal
+                        top: 0,
+                        bottom: hasVisibleChildren ? AppKitTabRailMetrics.groupHeaderGap : 0,
+                        leading: outerInset,
+                        trailing: outerInset
                     )
                 ))
 
+                let firstChildRow = newRows.count
                 var directRows: [Int] = []
-                for (tabIndex, tab) in group.tabs.enumerated() {
-                    let isLastDirect = (tabIndex == group.tabs.count - 1)
-                    let bottomPad: CGFloat
-                    if !isLastDirect {
-                        bottomPad = AppKitTabRailMetrics.rowSpacing
-                    } else if !group.subGroups.isEmpty {
-                        bottomPad = AppKitTabRailMetrics.subGroupGap
-                    } else {
-                        bottomPad = AppKitTabRailMetrics.groupPad
-                    }
-                    let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: true) : nil
-                    directRows.append(newRows.count)
-                    newRows.append(.tab(
-                        tab: tab,
-                        groupColor: groupNSColor,
-                        shortcutHint: hint,
-                        isIndented: true,
-                        isSubGroup: false,
-                        isSelectedVisual: !presentingSA && tab.isSelected,
-                        insets: RowInsets(top: 0, bottom: bottomPad, horizontal: groupHorizontal)
-                    ))
-                }
-                directTabRowsByGroupID[group.id] = directRows
+                var groupTailInset: CGFloat = 0
 
-                for (subIndex, sub) in group.subGroups.enumerated() {
-                    if let subGitPath = sub.gitPath { branchPaths.append(subGitPath) }
-                    let subBranch = sub.gitPath.flatMap { GitBranchObserver.shared.branchesByPath[$0] }
-                    let subNSColor = sub.nsColor
-                    let isLastSubGroup = (subIndex == group.subGroups.count - 1)
-                    let subFirstRow = newRows.count
-                    let subHorizontal = groupHorizontal + AppKitTabRailMetrics.subGroupPad
-
-                    newRows.append(.groupHeader(
-                        group: sub,
-                        branch: subBranch,
-                        isSubGroup: true,
-                        topGap: 0,
-                        insets: RowInsets(
-                            top: AppKitTabRailMetrics.subGroupPad,
-                            bottom: sub.tabs.isEmpty ? AppKitTabRailMetrics.subGroupPad : AppKitTabRailMetrics.groupHeaderGap,
-                            horizontal: subHorizontal
-                        )
-                    ))
-
-                    let outerTailPad: CGFloat = isLastSubGroup
-                        ? AppKitTabRailMetrics.groupPad
-                        : AppKitTabRailMetrics.subGroupGap
-
-                    var subRows: [Int] = []
-                    for (subTabIdx, tab) in sub.tabs.enumerated() {
-                        let isLastInSub = (subTabIdx == sub.tabs.count - 1)
-                        let bottomPad = isLastInSub
-                            ? (AppKitTabRailMetrics.subGroupPad + outerTailPad)
-                            : AppKitTabRailMetrics.rowSpacing
+                if !isGroupCollapsed {
+                    for (tabIndex, tab) in group.tabs.enumerated() {
+                        let isLastDirect = (tabIndex == group.tabs.count - 1)
+                        let bottomPad: CGFloat
+                        if !isLastDirect {
+                            bottomPad = AppKitTabRailMetrics.rowSpacing
+                        } else if !group.subGroups.isEmpty {
+                            bottomPad = AppKitTabRailMetrics.subGroupGap
+                        } else {
+                            bottomPad = 2
+                            groupTailInset = 2
+                        }
                         let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: true) : nil
-                        subRows.append(newRows.count)
+                        directRows.append(newRows.count)
                         newRows.append(.tab(
                             tab: tab,
-                            groupColor: subNSColor,
+                            groupColor: groupNSColor,
                             shortcutHint: hint,
                             isIndented: true,
-                            isSubGroup: true,
+                            isSubGroup: false,
                             isSelectedVisual: !presentingSA && tab.isSelected,
-                            insets: RowInsets(top: 0, bottom: bottomPad, horizontal: subHorizontal)
+                            insets: RowInsets(
+                                top: 0,
+                                bottom: bottomPad,
+                                leading: level1Leading,
+                                trailing: outerInset
+                            )
                         ))
                     }
-                    directTabRowsByGroupID[sub.id] = subRows
+                    directTabRowsByGroupID[group.id] = directRows
 
-                    let subLastRow = newRows.count - 1
-                    rowRangeByGroupID[sub.id] = subFirstRow...subLastRow
-                    let subSpan = GroupCardSpan(
-                        groupID: sub.id,
-                        firstRow: subFirstRow,
-                        lastRow: subLastRow,
-                        topOffset: 0,
-                        bottomInset: sub.tabs.isEmpty ? 0 : outerTailPad,
-                        horizontalInset: groupHorizontal,
-                        cornerRadius: AppKitTabRailMetrics.subGroupCornerRadius,
-                        color: subNSColor
-                    )
-                    cardSpanByGroupID[sub.id] = subSpan
-                    subCardSpans.append(subSpan)
+                    for (subIndex, sub) in group.subGroups.enumerated() {
+                        if let subGitPath = sub.gitPath { branchPaths.append(subGitPath) }
+                        let subBranch = sub.gitPath.flatMap { GitBranchObserver.shared.branchesByPath[$0] }
+                        let subNSColor = sub.nsColor
+                        let isSubCollapsed = collapseStore.isCollapsed(sub.id)
+                        let subContainsSelected = !presentingSA && sub.allTabs.contains(where: \.isSelected)
+                        let isLastSubGroup = (subIndex == group.subGroups.count - 1)
+                        let subFirstRow = newRows.count
+                        let hasVisibleSubTabs = !isSubCollapsed && !sub.tabs.isEmpty
+
+                        let subOuterTailPad: CGFloat = isLastSubGroup ? 2 : AppKitTabRailMetrics.subGroupGap
+                        if isLastSubGroup {
+                            groupTailInset = subOuterTailPad
+                        }
+
+                        newRows.append(.groupHeader(
+                            group: sub,
+                            branch: subBranch,
+                            isSubGroup: true,
+                            isCollapsed: isSubCollapsed,
+                            containsSelectedVisual: subContainsSelected,
+                            topGap: 0,
+                            insets: RowInsets(
+                                top: 0,
+                                bottom: hasVisibleSubTabs ? AppKitTabRailMetrics.groupHeaderGap : subOuterTailPad,
+                                leading: level1Leading,
+                                trailing: outerInset
+                            )
+                        ))
+
+                        let subChildFirstRow = newRows.count
+                        var subRows: [Int] = []
+                        if !isSubCollapsed {
+                            for (subTabIdx, tab) in sub.tabs.enumerated() {
+                                let isLastInSub = (subTabIdx == sub.tabs.count - 1)
+                                let bottomPad = isLastInSub ? subOuterTailPad : AppKitTabRailMetrics.rowSpacing
+                                let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: true) : nil
+                                subRows.append(newRows.count)
+                                newRows.append(.tab(
+                                    tab: tab,
+                                    groupColor: subNSColor,
+                                    shortcutHint: hint,
+                                    isIndented: true,
+                                    isSubGroup: true,
+                                    isSelectedVisual: !presentingSA && tab.isSelected,
+                                    insets: RowInsets(
+                                        top: 0,
+                                        bottom: bottomPad,
+                                        leading: level2Leading,
+                                        trailing: outerInset
+                                    )
+                                ))
+                            }
+                        }
+                        directTabRowsByGroupID[sub.id] = subRows
+
+                        let subLastRow = newRows.count - 1
+                        rowRangeByGroupID[sub.id] = subFirstRow...subLastRow
+                        let subSpan = GroupCardSpan(
+                            groupID: sub.id,
+                            firstRow: subFirstRow,
+                            lastRow: subLastRow,
+                            topOffset: 0,
+                            bottomInset: subOuterTailPad,
+                            leadingInset: level1Leading,
+                            trailingInset: outerInset,
+                            cornerRadius: AppKitTabRailMetrics.subGroupCornerRadius,
+                            color: subNSColor
+                        )
+                        cardSpanByGroupID[sub.id] = subSpan
+
+                        if subChildFirstRow <= subLastRow {
+                            let subGuide = TreeGuideSpan(
+                                groupID: sub.id,
+                                firstChildRow: subChildFirstRow,
+                                lastChildRow: subLastRow,
+                                bottomTailInset: subOuterTailPad,
+                                centerX: AppKitTabRailMetrics.subGroupGuideCenterX,
+                                color: subNSColor,
+                                isActive: subContainsSelected
+                            )
+                            treeGuideSpanByGroupID[sub.id] = subGuide
+                            treeGuideSpans.append(subGuide)
+                        }
+                    }
+                } else {
+                    directTabRowsByGroupID[group.id] = []
                 }
 
                 let groupLastRow = newRows.count - 1
@@ -1987,18 +2163,29 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                     firstRow: groupFirstRow,
                     lastRow: groupLastRow,
                     topOffset: topGap,
-                    bottomInset: 0,
-                    horizontalInset: AppKitTabRailMetrics.outerHorizontalInset,
+                    bottomInset: groupTailInset,
+                    horizontalInset: outerInset,
                     cornerRadius: AppKitTabRailMetrics.groupCornerRadius,
                     color: groupNSColor
                 )
                 cardSpanByGroupID[group.id] = groupSpan
-                cardSpans.append(groupSpan)
+
+                if firstChildRow <= groupLastRow {
+                    let guide = TreeGuideSpan(
+                        groupID: group.id,
+                        firstChildRow: firstChildRow,
+                        lastChildRow: groupLastRow,
+                        bottomTailInset: groupTailInset,
+                        centerX: AppKitTabRailMetrics.topLevelGuideCenterX,
+                        color: groupNSColor,
+                        isActive: groupContainsSelected
+                    )
+                    treeGuideSpanByGroupID[group.id] = guide
+                    treeGuideSpans.append(guide)
+                }
             }
         }
 
-        // Draw nested sub-project cards on top of their parent project cards.
-        cardSpans.append(contentsOf: subCardSpans)
         return branchPaths
     }
 
@@ -2175,12 +2362,14 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             ? (visibleRange.location..<(visibleRange.location + visibleRange.length))
             : (0..<0)
         for row in rows.indices {
-            guard case let .groupHeader(group, _, isSubGroup, topGap, insets) = rows[row] else { continue }
+            guard case let .groupHeader(group, _, isSubGroup, isCollapsed, containsSelectedVisual, topGap, insets) = rows[row] else { continue }
             let branch = group.gitPath.flatMap { branches[$0] }
             rows[row] = .groupHeader(
                 group: group,
                 branch: branch,
                 isSubGroup: isSubGroup,
+                isCollapsed: isCollapsed,
+                containsSelectedVisual: containsSelectedVisual,
                 topGap: topGap,
                 insets: insets
             )
@@ -2288,12 +2477,16 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 .setHovered(false)
             (tableView.view(atColumn: 0, row: previousRow, makeIfNecessary: false) as? VerticalCompactTabCellView)?
                 .setHovered(false)
+            (tableView.view(atColumn: 0, row: previousRow, makeIfNecessary: false) as? VerticalGroupHeaderCellView)?
+                .setHovered(false)
         }
 
         if nextRow >= 0, nextRow < rows.count {
             (tableView.view(atColumn: 0, row: nextRow, makeIfNecessary: false) as? VerticalTabRowCellView)?
                 .setHovered(true)
             (tableView.view(atColumn: 0, row: nextRow, makeIfNecessary: false) as? VerticalCompactTabCellView)?
+                .setHovered(true)
+            (tableView.view(atColumn: 0, row: nextRow, makeIfNecessary: false) as? VerticalGroupHeaderCellView)?
                 .setHovered(true)
 
             let hoveredTab: WindowTabsModel.Tab? = switch rows[nextRow] {
@@ -2326,9 +2519,17 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         case .tab(let tab, _, _, _, _, _, _), .compactTab(let tab, _, _, _, _, _, _):
             AdeckDaemonRailWorkspaceStore.shared.exitAdeckDaemonView(for: model.anchorWindow)
             model.select(tab)
-        case .hostDivider, .groupHeader:
+        case .groupHeader(let group, _, _, _, _, _, _):
+            TabGroupCollapseStore.shared.toggleCollapsed(group.id)
+        case .hostDivider:
             break
         }
+    }
+
+    private func handleNewTabInGroup(_ group: TabGroup) {
+        TabGroupCollapseStore.shared.expand(group.id)
+        AdeckDaemonRailWorkspaceStore.shared.exitAdeckDaemonView(for: model.anchorWindow)
+        model.newTab(in: group)
     }
 
     func contextMenu(forRow row: Int) -> NSMenu? {
@@ -2336,7 +2537,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         switch rows[row] {
         case .tab(let tab, _, _, _, _, _, _), .compactTab(let tab, _, _, _, _, _, _):
             return makeTabContextMenu(tab: tab, model: model)
-        case .groupHeader(let group, _, _, _, _):
+        case .groupHeader(let group, _, _, _, _, _, _):
             return makeGroupContextMenu(group: group, model: model)
         case .hostDivider:
             return nil
@@ -2411,7 +2612,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 return canDragEnclosingCard(forGroupID: owner)
             }
             return false
-        case .groupHeader(let group, _, let isSubGroup, _, _):
+        case .groupHeader(let group, _, let isSubGroup, _, _, _, _):
             if isSubGroup {
                 return canDragSubGroup(group.id)
             } else {
@@ -2522,7 +2723,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             )
             return true
 
-        case let .groupHeader(group, _, isSubGroup, _, _):
+        case let .groupHeader(group, _, isSubGroup, _, _, _, _):
             if isSubGroup {
                 return beginSubGroupCardDrag(subGroupID: group.id)
             } else {
@@ -2621,14 +2822,40 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             hiddenIDs.formUnion(slots[idx].descendantGroupIDs)
 
             var backdrops: [NSView] = []
+            let currentGuideWidth = tableView.treeGuideLineWidth
             for (descIdx, descID) in slots[idx].descendantGroupIDs.enumerated() {
                 guard let span = cardSpanByGroupID[descID] else { continue }
                 let spanRect = rectForCardSpan(span)
+                var guideRelativeRect: CGRect?
+                var guideColor: NSColor?
+                var guideIsActive = false
+                if currentGuideWidth > 0, let guide = treeGuideSpanByGroupID[descID],
+                   guide.firstChildRow >= 0,
+                   guide.lastChildRow >= guide.firstChildRow,
+                   guide.lastChildRow < rows.count {
+                    let gFirst = tableView.rect(ofRow: guide.firstChildRow)
+                    let gLast = tableView.rect(ofRow: guide.lastChildRow)
+                    let gTop = gFirst.minY + 3
+                    let gBottom = gLast.maxY - guide.bottomTailInset - 3
+                    let gH = gBottom - gTop
+                    if gH >= 2 {
+                        guideRelativeRect = CGRect(
+                            x: (guide.centerX - currentGuideWidth * 0.5) - spanRect.minX,
+                            y: gTop - spanRect.minY,
+                            width: currentGuideWidth,
+                            height: gH
+                        )
+                        guideColor = guide.color
+                        guideIsActive = guide.isActive
+                    }
+                }
                 let backdrop = RailVectorCardBackdropView(
                     frame: spanRect,
-                    color: span.color,
                     cornerRadius: span.cornerRadius,
-                    hasShadow: isDragged && descIdx == 0
+                    hasShadow: isDragged && descIdx == 0,
+                    guideRelativeRect: guideRelativeRect,
+                    guideColor: guideColor,
+                    guideIsActive: guideIsActive
                 )
                 backdrop.layer?.zPosition = (descIdx == 0) ? baseCardZ : subCardZ
                 backdrop.alphaValue = isDragged ? 0.94 : 1.0
@@ -3018,7 +3245,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             cell.configure(host: host, topGap: topGap)
             return cell
 
-        case let .groupHeader(group, branch, isSubGroup, topGap, insets):
+        case let .groupHeader(group, branch, isSubGroup, isCollapsed, containsSelectedVisual, topGap, insets):
             let id = NSUserInterfaceItemIdentifier("RailGroupHeaderCell")
             let cell = (tableView.makeView(withIdentifier: id, owner: self) as? VerticalGroupHeaderCellView)
                 ?? VerticalGroupHeaderCellView(identifier: id)
@@ -3026,8 +3253,14 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 group: group,
                 branch: branch,
                 isSubGroup: isSubGroup,
+                isCollapsed: isCollapsed,
+                containsSelected: containsSelectedVisual,
+                isHovered: row == hoveredRow,
                 topGap: topGap,
-                insets: insets
+                insets: insets,
+                onNewTab: { [weak self] in
+                    self?.handleNewTabInGroup(group)
+                }
             )
             return cell
 
@@ -3087,6 +3320,8 @@ private final class RailTableView: NSTableView {
     var onMouseMovedInTable: ((NSPoint) -> Void)?
     var onMouseExitedTable: (() -> Void)?
     var cardSpans: [VerticalTabRailAppKitView.GroupCardSpan] = []
+    var treeGuideSpans: [VerticalTabRailAppKitView.TreeGuideSpan] = []
+    var treeGuideLineWidth: CGFloat = CGFloat(SidebarAppearanceSettings.defaultTreeGuideWidth)
     var compactBarSpans: [VerticalTabRailAppKitView.CompactGroupBarSpan] = []
     var hiddenCardGroupIDs: Set<String> = []
     private var hoverTrackingArea: NSTrackingArea?
@@ -3186,6 +3421,49 @@ private final class RailTableView: NSTableView {
                 ctx.setLineWidth(1)
                 ctx.strokePath()
                 ctx.restoreGState()
+            }
+
+            if treeGuideLineWidth > 0 {
+                let halfW = treeGuideLineWidth * 0.5
+                for guide in treeGuideSpans {
+                    if !guide.groupID.isEmpty, hiddenCardGroupIDs.contains(guide.groupID) {
+                        continue
+                    }
+                    guard guide.firstChildRow >= 0,
+                          guide.lastChildRow >= guide.firstChildRow,
+                          guide.lastChildRow < rowCount else { continue }
+                    let firstRect = rect(ofRow: guide.firstChildRow)
+                    let lastRect = rect(ofRow: guide.lastChildRow)
+                    let topY = firstRect.minY + 3
+                    let bottomY = lastRect.maxY - guide.bottomTailInset - 3
+                    let lineH = bottomY - topY
+                    guard lineH >= 2 else { continue }
+
+                    let lineRect = CGRect(
+                        x: guide.centerX - halfW,
+                        y: topY,
+                        width: treeGuideLineWidth,
+                        height: lineH
+                    )
+                    guard lineRect.intersects(clipRect) else { continue }
+
+                    let alpha = TabRailAdaptiveColor.treeGuideAlpha(
+                        isDark: isDark,
+                        isActive: guide.isActive
+                    )
+                    let radius = min(halfW, lineH * 0.5)
+                    let linePath = CGPath(
+                        roundedRect: lineRect,
+                        cornerWidth: radius,
+                        cornerHeight: radius,
+                        transform: nil
+                    )
+                    ctx.saveGState()
+                    ctx.addPath(linePath)
+                    ctx.setFillColor(guide.color.withAlphaComponent(alpha).cgColor)
+                    ctx.fillPath()
+                    ctx.restoreGState()
+                }
             }
 
             for bar in compactBarSpans {
@@ -3328,27 +3606,39 @@ private final class RailTableView: NSTableView {
 
 // MARK: - Vector Card Backdrop for Zero-Snapshot 120Hz Group Drag
 
-/// Pure-vector rounded card backdrop identical to `RailTableView.drawBackground`,
-/// mounted behind live `NSTableRowView`s during group/sub-group card drags so
-/// cards animate at 120Hz with zero bitmap snapshots or Retina scaling artifacts.
+/// Pure-vector backdrop mounted behind live `NSTableRowView`s during group /
+/// sub-group drags so clusters animate at 120Hz with zero bitmap snapshots.
+/// Resting sibling clusters draw only their colored vertical tree guide line,
+/// while the actively dragged cluster lifts onto a crisp neutral shadowed plate.
 @MainActor
 private final class RailVectorCardBackdropView: NSView {
-    private let cardColor: NSColor
     private let cornerRadius: CGFloat
     private let isFloatingDragged: Bool
+    private let guideRelativeRect: CGRect?
+    private let guideColor: NSColor?
+    private let guideIsActive: Bool
 
-    init(frame: CGRect, color: NSColor, cornerRadius: CGFloat, hasShadow: Bool) {
-        self.cardColor = color
+    init(
+        frame: CGRect,
+        cornerRadius: CGFloat,
+        hasShadow: Bool,
+        guideRelativeRect: CGRect? = nil,
+        guideColor: NSColor? = nil,
+        guideIsActive: Bool = false
+    ) {
         self.cornerRadius = cornerRadius
         self.isFloatingDragged = hasShadow
+        self.guideRelativeRect = guideRelativeRect
+        self.guideColor = guideColor
+        self.guideIsActive = guideIsActive
         super.init(frame: frame)
         wantsLayer = true
         if hasShadow {
             layer?.masksToBounds = false
             layer?.shadowColor = NSColor.black.cgColor
-            layer?.shadowOpacity = 0.28
-            layer?.shadowRadius = 12
-            layer?.shadowOffset = CGSize(width: 0, height: -4)
+            layer?.shadowOpacity = 0.24
+            layer?.shadowRadius = 10
+            layer?.shadowOffset = CGSize(width: 0, height: -3)
         }
     }
 
@@ -3366,56 +3656,52 @@ private final class RailVectorCardBackdropView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = TabRailAdaptiveColor.isDarkAppearance(effectiveAppearance)
-            let topAlpha = TabRailAdaptiveColor.cardTopFillAlpha(isDark: isDark)
-            let bottomAlpha = TabRailAdaptiveColor.cardBottomFillAlpha(isDark: isDark)
-            let borderAlpha = TabRailAdaptiveColor.cardBorderAlpha(isDark: isDark)
-            let rect = bounds
-            let path = CGPath(
-                roundedRect: rect,
-                cornerWidth: cornerRadius,
-                cornerHeight: cornerRadius,
-                transform: nil
-            )
-            ctx.saveGState()
-            ctx.addPath(path)
-            ctx.clip()
 
             if isFloatingDragged {
-                ctx.setFillColor(NSColor.underPageBackgroundColor.withAlphaComponent(0.92).cgColor)
-                ctx.fill(rect)
-            }
-
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-            let topColor = cardColor.withAlphaComponent(topAlpha).cgColor
-            let bottomColor = NSColor.labelColor.withAlphaComponent(bottomAlpha).cgColor
-            if let gradient = CGGradient(
-                colorsSpace: colorSpace,
-                colors: [topColor, bottomColor] as CFArray,
-                locations: [0, 1]
-            ) {
-                ctx.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: rect.minX, y: rect.minY),
-                    end: CGPoint(x: rect.maxX, y: rect.maxY),
-                    options: []
+                let rect = bounds
+                let path = CGPath(
+                    roundedRect: rect,
+                    cornerWidth: cornerRadius,
+                    cornerHeight: cornerRadius,
+                    transform: nil
                 )
-            }
-            ctx.restoreGState()
+                ctx.saveGState()
+                ctx.addPath(path)
+                ctx.setFillColor(NSColor.underPageBackgroundColor.withAlphaComponent(isDark ? 0.94 : 0.96).cgColor)
+                ctx.fillPath()
+                ctx.restoreGState()
 
-            let strokeRect = rect.insetBy(dx: 0.5, dy: 0.5)
-            let strokeRadius = max(0, cornerRadius - 0.5)
-            let strokePath = CGPath(
-                roundedRect: strokeRect,
-                cornerWidth: strokeRadius,
-                cornerHeight: strokeRadius,
-                transform: nil
-            )
-            ctx.saveGState()
-            ctx.addPath(strokePath)
-            ctx.setStrokeColor(cardColor.withAlphaComponent(borderAlpha).cgColor)
-            ctx.setLineWidth(1)
-            ctx.strokePath()
-            ctx.restoreGState()
+                let strokeRect = rect.insetBy(dx: 0.5, dy: 0.5)
+                let strokeRadius = max(0, cornerRadius - 0.5)
+                let strokePath = CGPath(
+                    roundedRect: strokeRect,
+                    cornerWidth: strokeRadius,
+                    cornerHeight: strokeRadius,
+                    transform: nil
+                )
+                ctx.saveGState()
+                ctx.addPath(strokePath)
+                ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(isDark ? 0.12 : 0.10).cgColor)
+                ctx.setLineWidth(1)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+
+            if let gRect = guideRelativeRect, let gColor = guideColor, gRect.width > 0, gRect.height >= 2 {
+                let alpha = TabRailAdaptiveColor.treeGuideAlpha(isDark: isDark, isActive: guideIsActive)
+                let radius = min(gRect.width * 0.5, gRect.height * 0.5)
+                let guidePath = CGPath(
+                    roundedRect: gRect,
+                    cornerWidth: radius,
+                    cornerHeight: radius,
+                    transform: nil
+                )
+                ctx.saveGState()
+                ctx.addPath(guidePath)
+                ctx.setFillColor(gColor.withAlphaComponent(alpha).cgColor)
+                ctx.fillPath()
+                ctx.restoreGState()
+            }
         }
     }
 }
@@ -3762,37 +4048,83 @@ private final class VerticalHostDividerCellView: NSTableCellView {
 
 @MainActor
 private final class VerticalGroupHeaderCellView: NSTableCellView {
+    private let pillBackground = NSView(frame: .zero)
+    private let chevronView = NSImageView(frame: .zero)
     private let folderIconView = NSImageView(frame: .zero)
     private let titleLabel = NSTextField(labelWithString: "")
     private let branchPillView = NSView(frame: .zero)
     private let branchLabel = NSTextField(labelWithString: "")
+    private let countLabel = NSTextField(labelWithString: "")
+    private let statusDot = NSView(frame: .zero)
+    private let newTabButton = NSButton(frame: .zero)
 
     private var groupColor: NSColor = AppKitTabRailMetrics.accent
+    private var isSubGroup = false
+    private var isCollapsed = false
+    private var containsSelected = false
+    private var isHovered = false
+    private var hasCollapsedAttention = false
+    private var hasCollapsedWorking = false
+    private var tabCount = 0
     private var topGap: CGFloat = 0
     private var insets = VerticalTabRailAppKitView.RowInsets()
+    private var onNewTab: (() -> Void)?
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
         wantsLayer = true
 
-        folderIconView.image = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil)
-        folderIconView.symbolConfiguration = .init(pointSize: 9, weight: .regular)
-        folderIconView.imageScaling = .scaleProportionallyDown
-        addSubview(folderIconView)
+        pillBackground.wantsLayer = true
+        pillBackground.layer?.cornerCurve = .continuous
+        addSubview(pillBackground)
 
-        titleLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        chevronView.imageScaling = .scaleProportionallyDown
+        pillBackground.addSubview(chevronView)
+
+        folderIconView.image = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil)
+        folderIconView.imageScaling = .scaleProportionallyDown
+        pillBackground.addSubview(folderIconView)
+
         titleLabel.lineBreakMode = .byTruncatingMiddle
-        addSubview(titleLabel)
+        titleLabel.allowsDefaultTighteningForTruncation = false
+        pillBackground.addSubview(titleLabel)
 
         branchPillView.wantsLayer = true
         branchPillView.layer?.cornerCurve = .continuous
+        branchPillView.layer?.cornerRadius = 4
         branchPillView.isHidden = true
-        addSubview(branchPillView)
+        pillBackground.addSubview(branchPillView)
 
-        branchLabel.font = .monospacedSystemFont(ofSize: 9, weight: .medium)
+        branchLabel.font = .monospacedSystemFont(ofSize: 9.5, weight: .medium)
         branchLabel.lineBreakMode = .byTruncatingTail
         branchPillView.addSubview(branchLabel)
+
+        countLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        countLabel.alignment = .right
+        pillBackground.addSubview(countLabel)
+
+        statusDot.wantsLayer = true
+        statusDot.isHidden = true
+        pillBackground.addSubview(statusDot)
+
+        newTabButton.bezelStyle = .inline
+        newTabButton.isBordered = false
+        newTabButton.refusesFirstResponder = true
+        newTabButton.wantsLayer = true
+        newTabButton.layer?.cornerRadius = 4.5
+        newTabButton.layer?.cornerCurve = .continuous
+        newTabButton.image = NSImage(
+            systemSymbolName: "plus",
+            accessibilityDescription: String(localized: "New Tab in This Project")
+        )
+        newTabButton.symbolConfiguration = .init(pointSize: 9.5, weight: .semibold)
+        newTabButton.contentTintColor = .secondaryLabelColor
+        newTabButton.toolTip = String(localized: "New Tab in This Project")
+        newTabButton.target = self
+        newTabButton.action = #selector(handleNewTab(_:))
+        newTabButton.isHidden = true
+        pillBackground.addSubview(newTabButton)
     }
 
     @available(*, unavailable)
@@ -3804,18 +4136,61 @@ private final class VerticalGroupHeaderCellView: NSTableCellView {
         group: TabGroup,
         branch: String?,
         isSubGroup: Bool,
+        isCollapsed: Bool,
+        containsSelected: Bool,
+        isHovered: Bool,
         topGap: CGFloat,
-        insets: VerticalTabRailAppKitView.RowInsets
+        insets: VerticalTabRailAppKitView.RowInsets,
+        onNewTab: @escaping () -> Void
     ) {
         self.groupColor = group.nsColor
+        self.isSubGroup = isSubGroup
+        self.isCollapsed = isCollapsed
+        self.containsSelected = containsSelected
+        self.isHovered = isHovered
         self.topGap = topGap
         self.insets = insets
+        self.onNewTab = onNewTab
+
+        let allTabs = group.allTabs
+        self.tabCount = allTabs.count
+        self.hasCollapsedAttention = allTabs.contains { $0.hasAgentAttention || $0.agentExecutionStatus == .waiting }
+        self.hasCollapsedWorking = allTabs.contains { $0.agentExecutionStatus == .working }
 
         titleLabel.stringValue = group.label
+        countLabel.stringValue = tabCount > 0 ? "\(tabCount)" : ""
         toolTip = group.fullPath.isEmpty ? group.label : group.fullPath
+
+        pillBackground.layer?.cornerRadius = isSubGroup
+            ? AppKitTabRailMetrics.subHeaderCornerRadius
+            : AppKitTabRailMetrics.headerCornerRadius
+
+        chevronView.image = NSImage(
+            systemSymbolName: isCollapsed ? "chevron.right" : "chevron.down",
+            accessibilityDescription: isCollapsed
+                ? String(localized: "Expand Project")
+                : String(localized: "Collapse Project")
+        )
+        chevronView.symbolConfiguration = .init(pointSize: 8, weight: .semibold)
+        folderIconView.symbolConfiguration = .init(pointSize: isSubGroup ? 10.5 : 11.5, weight: .regular)
+
         updateBranch(branch)
         refreshAppearance()
         needsLayout = true
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered
+        refreshAppearance()
+        needsLayout = true
+    }
+
+    func applySelection(isCollapsed: Bool, containsSelected: Bool) {
+        guard self.isCollapsed != isCollapsed || self.containsSelected != containsSelected else { return }
+        self.isCollapsed = isCollapsed
+        self.containsSelected = containsSelected
+        refreshAppearance()
     }
 
     func updateBranch(_ branch: String?) {
@@ -3831,6 +4206,10 @@ private final class VerticalGroupHeaderCellView: NSTableCellView {
         needsLayout = true
     }
 
+    @objc private func handleNewTab(_ sender: Any?) {
+        onNewTab?()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         refreshAppearance()
@@ -3838,43 +4217,134 @@ private final class VerticalGroupHeaderCellView: NSTableCellView {
 
     func refreshAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let pillAlpha = TabRailAdaptiveColor.branchPillFillAlpha(
-                isDark: TabRailAdaptiveColor.isDarkAppearance(effectiveAppearance)
-            )
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+
+            let bgColor: NSColor
+            if isCollapsed && containsSelected {
+                bgColor = AppKitTabRailMetrics.accent.withAlphaComponent(0.14)
+            } else if isHovered {
+                bgColor = NSColor.labelColor.withAlphaComponent(0.055)
+            } else {
+                bgColor = .clear
+            }
+            pillBackground.layer?.backgroundColor = bgColor.cgColor
+
+            chevronView.contentTintColor = isHovered
+                ? .secondaryLabelColor
+                : NSColor.secondaryLabelColor.withAlphaComponent(0.65)
             folderIconView.contentTintColor = groupColor
-            titleLabel.textColor = groupColor
-            branchLabel.textColor = groupColor
-            branchPillView.layer?.backgroundColor = groupColor.withAlphaComponent(pillAlpha).cgColor
+
+            let titleSize: CGFloat = isSubGroup ? 11.5 : 12
+            let titleWeight: NSFont.Weight = (isCollapsed && containsSelected) ? .semibold : .medium
+            titleLabel.font = .systemFont(ofSize: titleSize, weight: titleWeight)
+            if isSubGroup && !(isCollapsed && containsSelected) {
+                titleLabel.textColor = NSColor.labelColor.withAlphaComponent(0.84)
+            } else {
+                titleLabel.textColor = .labelColor
+            }
+
+            branchLabel.textColor = .secondaryLabelColor
+            branchPillView.layer?.backgroundColor = TabRailAdaptiveColor.neutralBranchBadgeFillNSColor.cgColor
+
+            countLabel.textColor = NSColor.secondaryLabelColor.withAlphaComponent(0.72)
+            newTabButton.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+
+            if isHovered {
+                newTabButton.isHidden = false
+                statusDot.isHidden = true
+                countLabel.isHidden = true
+            } else if isCollapsed && hasCollapsedAttention {
+                newTabButton.isHidden = true
+                statusDot.isHidden = false
+                statusDot.layer?.cornerRadius = 3
+                statusDot.layer?.backgroundColor = TabRailAdaptiveColor.waitingOrangeNSColor.cgColor
+                countLabel.isHidden = true
+            } else if isCollapsed && hasCollapsedWorking {
+                newTabButton.isHidden = true
+                statusDot.isHidden = false
+                statusDot.layer?.cornerRadius = 2.75
+                statusDot.layer?.backgroundColor = TabRailAdaptiveColor.runningGreenNSColor.cgColor
+                countLabel.isHidden = true
+            } else {
+                newTabButton.isHidden = true
+                statusDot.isHidden = true
+                countLabel.isHidden = tabCount == 0
+            }
+
             CATransaction.commit()
         }
     }
 
     override func layout() {
         super.layout()
-        let contentY = topGap + insets.top
-        let contentH = AppKitTabRailMetrics.groupHeaderHeight
-        let leading = insets.horizontal + 4
-        let trailingLimit = bounds.width - insets.horizontal - 4
+        let contentH = isSubGroup
+            ? AppKitTabRailMetrics.subGroupHeaderHeight
+            : AppKitTabRailMetrics.groupHeaderHeight
+        let pillY = topGap + insets.top
+        pillBackground.frame = CGRect(
+            x: insets.leading,
+            y: pillY,
+            width: max(0, bounds.width - insets.leading - insets.trailing),
+            height: contentH
+        )
 
-        let iconSize: CGFloat = 11
+        let pb = pillBackground.bounds
+        let innerPad = AppKitTabRailMetrics.headerInnerHorizontalInset
+        let chevW = AppKitTabRailMetrics.chevronWidth
+        chevronView.frame = CGRect(
+            x: innerPad,
+            y: floor((pb.height - 12) * 0.5),
+            width: chevW,
+            height: 12
+        )
+
+        let iconSize: CGFloat = isSubGroup ? 12 : 13
         folderIconView.frame = CGRect(
-            x: leading,
-            y: contentY + floor((contentH - iconSize) * 0.5),
+            x: chevronView.frame.maxX + 5,
+            y: floor((pb.height - iconSize) * 0.5),
             width: iconSize,
             height: iconSize
         )
 
-        let titleX = folderIconView.frame.maxX + 4
+        var trailingLimit = pb.width - innerPad
+        if !newTabButton.isHidden {
+            let btnSize: CGFloat = 18
+            newTabButton.frame = CGRect(
+                x: trailingLimit - btnSize,
+                y: floor((pb.height - btnSize) * 0.5),
+                width: btnSize,
+                height: btnSize
+            )
+            trailingLimit = newTabButton.frame.minX - 4
+        } else if !statusDot.isHidden {
+            let dotSize: CGFloat = hasCollapsedAttention ? 6 : 5.5
+            statusDot.frame = CGRect(
+                x: trailingLimit - dotSize - 2,
+                y: floor((pb.height - dotSize) * 0.5),
+                width: dotSize,
+                height: dotSize
+            )
+            trailingLimit = statusDot.frame.minX - 4
+        } else if !countLabel.isHidden {
+            let cw = min(28, AppKitTabRailMetrics.fullTextFieldWidth(countLabel))
+            countLabel.frame = CGRect(
+                x: trailingLimit - cw - 2,
+                y: floor((pb.height - 13) * 0.5),
+                width: cw,
+                height: 13
+            )
+            trailingLimit = countLabel.frame.minX - 4
+        }
+
+        let titleX = folderIconView.frame.maxX + 5
         let availableW = max(0, trailingLimit - titleX)
         let titleIdeal = AppKitTabRailMetrics.fullTextFieldWidth(titleLabel)
 
         if !branchPillView.isHidden {
             let branchLabelIdeal = AppKitTabRailMetrics.fullTextFieldWidth(branchLabel)
-            // `NSTextFieldCell` already includes ~2pt horizontal inset per side, so +6pt yields ~5pt visual pill padding.
             let branchIdealPillW = branchLabelIdeal + 6
-            let gap: CGFloat = 4
+            let gap: CGFloat = 5
             let titleW: CGFloat
             let pillW: CGFloat
 
@@ -3882,41 +4352,37 @@ private final class VerticalGroupHeaderCellView: NSTableCellView {
                 titleW = titleIdeal
                 pillW = branchIdealPillW
             } else {
-                // Match SwiftUI groupHeader: preserve the full folder name first whenever possible,
-                // letting long branch names truncate at the tail before squeezing the folder name.
-                let minBranchW: CGFloat = min(branchIdealPillW, 38)
-                let maxTitleW = max(44, availableW - gap - minBranchW)
+                let minBranchW: CGFloat = min(branchIdealPillW, 34)
+                let maxTitleW = max(42, availableW - gap - minBranchW)
                 titleW = min(titleIdeal, maxTitleW)
                 pillW = max(0, min(branchIdealPillW, availableW - titleW - gap))
             }
 
             titleLabel.frame = CGRect(
                 x: titleX,
-                y: contentY + floor((contentH - 14) * 0.5),
+                y: floor((pb.height - 15) * 0.5),
                 width: max(0, titleW),
-                height: 14
+                height: 15
             )
-            let pillH: CGFloat = 14
-            let pillY = contentY + floor((contentH - pillH) * 0.5)
+            let pillH: CGFloat = 15
             branchPillView.frame = CGRect(
                 x: titleLabel.frame.maxX + gap,
-                y: pillY,
+                y: floor((pb.height - pillH) * 0.5),
                 width: pillW,
                 height: pillH
             )
-            branchPillView.layer?.cornerRadius = pillH * 0.5
             branchLabel.frame = CGRect(
                 x: 3,
-                y: floor((pillH - 11) * 0.5),
+                y: floor((pillH - 12) * 0.5),
                 width: max(0, pillW - 6),
-                height: 11
+                height: 12
             )
         } else {
             titleLabel.frame = CGRect(
                 x: titleX,
-                y: contentY + floor((contentH - 14) * 0.5),
+                y: floor((pb.height - 15) * 0.5),
                 width: availableW,
-                height: 14
+                height: 15
             )
         }
     }
@@ -4460,11 +4926,10 @@ final class VerticalTabRowCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let hInset = insets.horizontal
         pillBackground.frame = CGRect(
-            x: hInset,
+            x: insets.leading,
             y: insets.top,
-            width: max(0, bounds.width - hInset * 2),
+            width: max(0, bounds.width - insets.leading - insets.trailing),
             height: AppKitTabRailMetrics.rowHeight
         )
 
@@ -4483,7 +4948,7 @@ final class VerticalTabRowCellView: NSTableCellView {
         }
         CATransaction.commit()
 
-        var textX: CGFloat = 8
+        var textX: CGFloat = 6
         if !leadingDot.isHidden {
             leadingDot.frame = CGRect(x: textX, y: floor((pb.height - 7) * 0.5), width: 7, height: 7)
             textX = leadingDot.frame.maxX + 6
@@ -4492,11 +4957,11 @@ final class VerticalTabRowCellView: NSTableCellView {
             textX = leadingSymbol.frame.maxX + 6
         }
 
-        var trailingX = pb.width - 8
+        var trailingX = pb.width - 6
         if !closeButton.isHidden {
             let btnSize: CGFloat = 16
             closeButton.frame = CGRect(
-                x: pb.width - btnSize - 8,
+                x: pb.width - btnSize - 6,
                 y: floor((pb.height - btnSize) * 0.5),
                 width: btnSize,
                 height: btnSize
@@ -4509,7 +4974,7 @@ final class VerticalTabRowCellView: NSTableCellView {
             reclaimedPill.isHidden = true
             let bw = min(38, AppKitTabRailMetrics.fullTextFieldWidth(shortcutLabel))
             shortcutLabel.frame = CGRect(
-                x: pb.width - bw - 8,
+                x: pb.width - bw - 6,
                 y: floor((pb.height - 14) * 0.5),
                 width: bw,
                 height: 14
@@ -4522,7 +4987,7 @@ final class VerticalTabRowCellView: NSTableCellView {
             let pillW = pillTextW + 6
             let pillH: CGFloat = 14
             reclaimedPill.frame = CGRect(
-                x: pb.width - pillW - 8,
+                x: pb.width - pillW - 6,
                 y: floor((pb.height - pillH) * 0.5),
                 width: pillW,
                 height: pillH

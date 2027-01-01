@@ -125,3 +125,51 @@ final class TabGroupCustomizationStore: ObservableObject {
         return decoded
     }
 }
+
+/// Persisted collapse state for project & sub-project groups in the left sidebar.
+/// All groups default to expanded so newly opened workspaces show their tabs immediately.
+@MainActor
+final class TabGroupCollapseStore: ObservableObject {
+    static let shared = TabGroupCollapseStore()
+    static let defaultsKey = "VerticalTabRailCollapsedGroupIDs"
+
+    @Published private(set) var collapsedGroupIDs: Set<String>
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.collapsedGroupIDs = Set(defaults.stringArray(forKey: Self.defaultsKey) ?? [])
+    }
+
+    func isCollapsed(_ groupID: String) -> Bool {
+        collapsedGroupIDs.contains(groupID)
+    }
+
+    func toggleCollapsed(_ groupID: String) {
+        if collapsedGroupIDs.contains(groupID) {
+            collapsedGroupIDs.remove(groupID)
+        } else {
+            collapsedGroupIDs.insert(groupID)
+        }
+        persist()
+    }
+
+    func expand(_ groupID: String) {
+        guard collapsedGroupIDs.remove(groupID) != nil else { return }
+        persist()
+    }
+
+    func setCollapsed(_ collapsed: Bool, for groupID: String) {
+        if collapsed {
+            guard collapsedGroupIDs.insert(groupID).inserted else { return }
+        } else {
+            guard collapsedGroupIDs.remove(groupID) != nil else { return }
+        }
+        persist()
+    }
+
+    private func persist() {
+        defaults.set(Array(collapsedGroupIDs).sorted(), forKey: Self.defaultsKey)
+    }
+}

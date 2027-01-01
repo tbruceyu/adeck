@@ -537,6 +537,24 @@ final class WindowTabsModel: ObservableObject {
         _ = TerminalController.newTab(appDelegate.ghostty, from: window)
     }
 
+    /// Creates a new terminal tab scoped to a project group's working directory
+    /// when available, falling back to a default new tab otherwise.
+    func newTab(in group: TabGroup) {
+        guard let window,
+              let appDelegate = NSApp.delegate as? AppDelegate else { return }
+        var config: Ghostty.SurfaceConfiguration?
+        if let localPath = group.gitPath, !localPath.isEmpty {
+            var surfaceConfig = Ghostty.SurfaceConfiguration()
+            surfaceConfig.workingDirectory = localPath
+            config = surfaceConfig
+        } else if let representativePwd = group.allTabs.first(where: { !($0.pwd?.isEmpty ?? true) })?.pwd {
+            var surfaceConfig = Ghostty.SurfaceConfiguration()
+            surfaceConfig.workingDirectory = representativePwd
+            config = surfaceConfig
+        }
+        _ = TerminalController.newTab(appDelegate.ghostty, from: window, withBaseConfig: config)
+    }
+
     /// Move an existing split surface into a new native tab in this tab group.
     /// This powers dropping a terminal pane onto the vertical tab label rail.
     func newTab(from surface: Ghostty.SurfaceView) {
@@ -901,8 +919,11 @@ private struct VerticalTabRailContent: View {
     /// On by default; toggled from a tab's right-click menu.
     @AppStorage(verticalTabRailAutoGroupKey) private var autoGroup: Bool = true
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredTab: WindowTabsModel.Tab.ID?
+    @State private var hoveredGroupID: String?
     @State private var isSurfaceDropTargeted = false
+    @State private var treeGuideLineWidth: CGFloat = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
     @ObservedObject private var gitBranchObserver = GitBranchObserver.shared
     @State private var gitBranchSubscriberID = UUID()
     @StateObject private var subProjectConfigObserver = WorkspaceSubProjectsRailObserver()
@@ -912,6 +933,7 @@ private struct VerticalTabRailContent: View {
     /// The user's persisted names and colors for directory groups. Shared, so
     /// renaming a group in one window re-renders the rail in every window.
     @ObservedObject private var groupCustomizations = TabGroupCustomizationStore.shared
+    @ObservedObject private var groupCollapseStore = TabGroupCollapseStore.shared
 
     // Drag-to-reorder state. While `draggingID` is non-nil the rail renders
     // `workingOrder` (a live-reordered copy) instead of `model.tabs`, and the
@@ -923,8 +945,8 @@ private struct VerticalTabRailContent: View {
 
     // Row metrics. Kept in sync with `TabRow`'s frame and the `VStack`
     // spacing so we can map a drag offset to a target index.
-    private let rowHeight: CGFloat = 28
-    private let rowSpacing: CGFloat = 2
+    private let rowHeight: CGFloat = 25
+    private let rowSpacing: CGFloat = 1
     private var rowStep: CGFloat { rowHeight + rowSpacing }
 
     /// Tabs to render: the live working copy while dragging, else the model.
@@ -955,13 +977,14 @@ private struct VerticalTabRailContent: View {
     // Deterministic layout metrics for the grouped list. These must match the
     // frames/spacings rendered by `groupBlock` so the drag math lands on the
     // correct insertion slot.
-    private let groupTopPadding: CGFloat = 8   // matches the list's .padding(.top)
-    private let groupGap: CGFloat = 8          // matches the VStack spacing
-    private let groupPad: CGFloat = 6          // inner padding around each group
-    private let subGroupPad: CGFloat = 5       // inner padding around each nested sub-project group
-    private let subGroupGap: CGFloat = 5       // spacing between nested sub-project groups
-    private let groupHeaderHeight: CGFloat = 18
-    private let groupHeaderGap: CGFloat = 4    // header → rows spacing
+    private let groupTopPadding: CGFloat = 4   // matches the list's .padding(.top)
+    private let groupGap: CGFloat = 4          // matches the VStack spacing
+    private let subGroupGap: CGFloat = 2       // spacing between nested sub-project groups
+    private let groupHeaderHeight: CGFloat = 26
+    private let subGroupHeaderHeight: CGFloat = 24
+    private let groupHeaderGap: CGFloat = 1    // header → rows spacing
+    private let treeIndentStep: CGFloat = 16
+    private let treeGuideCenterX: CGFloat = 12 // centered under header's 12pt chevron (6 + 6)
     private let dividerHeight: CGFloat = 20    // a remote host divider's height
 
     /// Sections to render: the live working copy while dragging, else derived.
@@ -993,8 +1016,8 @@ private struct VerticalTabRailContent: View {
         for section in displayedSections {
             if section.host != nil { y += dividerHeight + groupGap }
             for group in section.groups {
-                if !group.subGroups.isEmpty {
-                    var subY = y + groupPad + groupHeaderHeight
+                if !groupCollapseStore.isCollapsed(group.id), !group.subGroups.isEmpty {
+                    var subY = y + groupHeaderHeight
                     if !group.tabs.isEmpty {
                         subY += groupHeaderGap + rowsHeight(count: group.tabs.count) + subGroupGap
                     } else {
@@ -1089,6 +1112,12 @@ private struct VerticalTabRailContent: View {
             }
         }
         .animation(.easeInOut(duration: 0.16), value: isShowingHistoryPage)
+        .onReceive(NotificationCenter.default.publisher(for: SidebarAppearanceSettings.didChangeNotification)) { _ in
+            treeGuideLineWidth = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AdeckSettingsRegistry.didChangeNotification)) { _ in
+            treeGuideLineWidth = CGFloat(SidebarAppearanceSettings.treeGuideWidth())
+        }
         .overlay {
             if isSurfaceDropTargeted {
                 RoundedRectangle(cornerRadius: 8)
@@ -1605,86 +1634,142 @@ private struct VerticalTabRailContent: View {
         }
     }
 
-    /// One directory group: a colored frame, a draggable header, direct tab
-    /// rows (each draggable within the group), and any nested sub-project
-    /// groups rendered in the same style inside the parent frame.
+    /// One directory group rendered as a borderless native tree cluster matching
+    /// the Bots roster: transparent header, colored vertical guide line centered
+    /// beneath the disclosure chevron, direct tab rows, and nested sub-projects.
     @ViewBuilder
     private func groupBlock(_ group: TabGroup, suppressSelection: Bool) -> some View {
+        let isCollapsed = groupCollapseStore.isCollapsed(group.id)
+        let containsSelected = !suppressSelection && group.allTabs.contains(where: \.isSelected)
         let containsDraggingTab = group.allTabs.contains { $0.id == draggingGroupTabID }
         let containsDraggingSubGroup = group.subGroups.contains { $0.id == draggingSubGroupID }
+        let isDraggingSelf = draggingGroupID == group.id
         VStack(alignment: .leading, spacing: groupHeaderGap) {
-            groupHeader(group)
-                .frame(height: groupHeaderHeight)
-                .contentShape(Rectangle())
-                .overlay(TabContextMenuHost(
-                    makeMenu: { makeGroupContextMenu(group: group, model: model) }))
-                .highPriorityGesture(groupReorderGesture(for: group))
+            groupHeader(
+                group,
+                isSubGroup: false,
+                isCollapsed: isCollapsed,
+                containsSelected: containsSelected
+            )
+            .frame(height: groupHeaderHeight)
+            .contentShape(Rectangle())
+            .overlay(TabContextMenuHost(
+                makeMenu: { makeGroupContextMenu(group: group, model: model) }))
+            .highPriorityGesture(groupReorderGesture(for: group))
 
-            if !group.tabs.isEmpty {
-                VStack(spacing: rowSpacing) {
-                    ForEach(group.tabs) { tab in
-                        groupTabRow(
-                            tab,
-                            parentGroupID: group.id,
-                            subGroupID: nil,
-                            suppressSelection: suppressSelection
-                        )
+            if !isCollapsed && (!group.tabs.isEmpty || !group.subGroups.isEmpty) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !group.tabs.isEmpty {
+                        VStack(spacing: rowSpacing) {
+                            ForEach(group.tabs) { tab in
+                                groupTabRow(
+                                    tab,
+                                    parentGroupID: group.id,
+                                    subGroupID: nil,
+                                    suppressSelection: suppressSelection
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if !group.subGroups.isEmpty {
+                        VStack(alignment: .leading, spacing: subGroupGap) {
+                            ForEach(group.subGroups) { subGroup in
+                                subGroupBlock(subGroup, in: group, suppressSelection: suppressSelection)
+                            }
+                        }
+                        .padding(.top, group.tabs.isEmpty ? 0 : subGroupGap)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            if !group.subGroups.isEmpty {
-                VStack(alignment: .leading, spacing: subGroupGap) {
-                    ForEach(group.subGroups) { subGroup in
-                        subGroupBlock(subGroup, in: group, suppressSelection: suppressSelection)
+                .padding(.leading, treeIndentStep)
+                .overlay(alignment: .leading) {
+                    if treeGuideLineWidth > 0 {
+                        Capsule(style: .continuous)
+                            .fill(group.color.opacity(Double(TabRailAdaptiveColor.treeGuideAlpha(
+                                isDark: colorScheme == .dark,
+                                isActive: containsSelected
+                            ))))
+                            .frame(width: treeGuideLineWidth)
+                            .padding(.leading, max(0, treeGuideCenterX - treeGuideLineWidth * 0.5))
+                            .padding(.vertical, 3)
                     }
                 }
-                .padding(.top, group.tabs.isEmpty ? 0 : (subGroupGap - groupHeaderGap))
+                .padding(.bottom, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(groupPad)
-        .background(groupCardBackground(nsColor: group.nsColor, cornerRadius: 11))
+        .background {
+            if isDraggingSelf {
+                floatingGroupDragBackground(cornerRadius: 8)
+            }
+        }
         .offset(y: groupDragOffset(for: group))
-        .zIndex(draggingGroupID == group.id ? 2 : ((containsDraggingTab || containsDraggingSubGroup) ? 1 : 0))
-        .opacity(draggingGroupID == group.id ? 0.9 : 1)
+        .zIndex(isDraggingSelf ? 2 : ((containsDraggingTab || containsDraggingSubGroup) ? 1 : 0))
+        .opacity(isDraggingSelf ? 0.94 : 1)
     }
 
-    /// A nested sub-project group wrapped inside its parent workspace frame,
-    /// using the same card visual language as a top-level project group.
+    /// A nested sub-project group indented inside its parent project tree with
+    /// its own colored vertical guide line.
     @ViewBuilder
     private func subGroupBlock(
         _ subGroup: TabGroup,
         in parentGroup: TabGroup,
         suppressSelection: Bool
     ) -> some View {
+        let isCollapsed = groupCollapseStore.isCollapsed(subGroup.id)
+        let containsSelected = !suppressSelection && subGroup.allTabs.contains(where: \.isSelected)
         let containsDraggingTab = subGroup.tabs.contains { $0.id == draggingGroupTabID }
+        let isDraggingSelf = draggingSubGroupID == subGroup.id
         VStack(alignment: .leading, spacing: groupHeaderGap) {
-            groupHeader(subGroup)
-                .frame(height: groupHeaderHeight)
-                .contentShape(Rectangle())
-                .overlay(TabContextMenuHost(
-                    makeMenu: { makeGroupContextMenu(group: subGroup, model: model) }))
-                .highPriorityGesture(subGroupReorderGesture(for: subGroup, in: parentGroup))
+            groupHeader(
+                subGroup,
+                isSubGroup: true,
+                isCollapsed: isCollapsed,
+                containsSelected: containsSelected
+            )
+            .frame(height: subGroupHeaderHeight)
+            .contentShape(Rectangle())
+            .overlay(TabContextMenuHost(
+                makeMenu: { makeGroupContextMenu(group: subGroup, model: model) }))
+            .highPriorityGesture(subGroupReorderGesture(for: subGroup, in: parentGroup))
 
-            VStack(spacing: rowSpacing) {
-                ForEach(subGroup.tabs) { tab in
-                    groupTabRow(
-                        tab,
-                        parentGroupID: parentGroup.id,
-                        subGroupID: subGroup.id,
-                        suppressSelection: suppressSelection
-                    )
+            if !isCollapsed && !subGroup.tabs.isEmpty {
+                VStack(spacing: rowSpacing) {
+                    ForEach(subGroup.tabs) { tab in
+                        groupTabRow(
+                            tab,
+                            parentGroupID: parentGroup.id,
+                            subGroupID: subGroup.id,
+                            suppressSelection: suppressSelection
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, treeIndentStep)
+                .overlay(alignment: .leading) {
+                    if treeGuideLineWidth > 0 {
+                        Capsule(style: .continuous)
+                            .fill(subGroup.color.opacity(Double(TabRailAdaptiveColor.treeGuideAlpha(
+                                isDark: colorScheme == .dark,
+                                isActive: containsSelected
+                            ))))
+                            .frame(width: treeGuideLineWidth)
+                            .padding(.leading, max(0, treeGuideCenterX - treeGuideLineWidth * 0.5))
+                            .padding(.vertical, 3)
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(subGroupPad)
-        .background(groupCardBackground(nsColor: subGroup.nsColor, cornerRadius: 9))
+        .background {
+            if isDraggingSelf {
+                floatingGroupDragBackground(cornerRadius: 7)
+            }
+        }
         .offset(y: subGroupDragOffset(for: subGroup))
-        .zIndex(draggingSubGroupID == subGroup.id ? 2 : (containsDraggingTab ? 1 : 0))
-        .opacity(draggingSubGroupID == subGroup.id ? 0.9 : 1)
+        .zIndex(isDraggingSelf ? 2 : (containsDraggingTab ? 1 : 0))
+        .opacity(isDraggingSelf ? 0.94 : 1)
     }
 
     private func groupTabRow(
@@ -1721,57 +1806,124 @@ private struct VerticalTabRailContent: View {
             subGroupID: subGroupID))
     }
 
-    private func groupCardBackground(nsColor: NSColor, cornerRadius: CGFloat) -> some View {
+    private func floatingGroupDragBackground(cornerRadius: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(
-                LinearGradient(
-                    colors: [
-                        Color(nsColor: TabRailAdaptiveColor.cardTopFillNSColor(for: nsColor)),
-                        Color(nsColor: TabRailAdaptiveColor.cardBottomFillNSColor),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            )
+            .fill(Color(nsColor: .underPageBackgroundColor).opacity(0.95))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        Color(nsColor: TabRailAdaptiveColor.cardBorderNSColor(for: nsColor)),
-                        lineWidth: 1
-                    )
+                    .strokeBorder(Color.primary.opacity(0.11), lineWidth: 1)
             )
+            .shadow(color: .black.opacity(0.24), radius: 10, x: 0, y: 3)
     }
 
-    private func groupHeader(_ group: TabGroup) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "folder.fill")
-                .font(.system(size: 9))
-            Text(group.label)
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-                .truncationMode(.middle)
+    private func groupHeader(
+        _ group: TabGroup,
+        isSubGroup: Bool,
+        isCollapsed: Bool,
+        containsSelected: Bool
+    ) -> some View {
+        let isHovered = hoveredGroupID == group.id
+        let allTabs = group.allTabs
+        let hasAttention = allTabs.contains { $0.hasAgentAttention || $0.agentExecutionStatus == .waiting }
+        let hasWorking = allTabs.contains { $0.agentExecutionStatus == .working }
+        return HStack(spacing: 5) {
+            Button {
+                groupCollapseStore.toggleCollapsed(group.id)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(isHovered ? Color.secondary : Color.secondary.opacity(0.65))
+                        .frame(width: 12, height: 18)
 
-            if let gitPath = group.gitPath,
-               let branchName = gitBranchObserver.branchesByPath[gitPath] {
-                Text(branchName)
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(
-                        Color(nsColor: TabRailAdaptiveColor.branchPillFillNSColor(for: group.nsColor)),
-                        in: Capsule()
-                    )
-                    .help("Current Git branch: \(branchName)")
-                    .accessibilityLabel("Current Git branch")
-                    .accessibilityValue(branchName)
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: isSubGroup ? 10.5 : 11.5))
+                        .foregroundStyle(group.color)
+                        .frame(width: isSubGroup ? 12 : 13)
+
+                    Text(group.label)
+                        .font(.system(size: isSubGroup ? 11.5 : 12, weight: (isCollapsed && containsSelected) ? .semibold : .medium))
+                        .foregroundStyle(
+                            (isSubGroup && !(isCollapsed && containsSelected))
+                                ? Color.primary.opacity(0.84)
+                                : Color.primary
+                        )
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let gitPath = group.gitPath,
+                       let branchName = gitBranchObserver.branchesByPath[gitPath] {
+                        Text(branchName)
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                TabRailAdaptiveColor.neutralBranchBadgeFillColor,
+                                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            )
+                            .help("Current Git branch: \(branchName)")
+                            .accessibilityLabel("Current Git branch")
+                            .accessibilityValue(branchName)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
-            Spacer(minLength: 0)
+            if isHovered {
+                Button {
+                    groupCollapseStore.expand(group.id)
+                    railStore.exitAdeckDaemonView(for: model.anchorWindow)
+                    model.newTab(in: group)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(
+                            Color.primary.opacity(0.07),
+                            in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "New Tab in This Project"))
+            } else if isCollapsed && hasAttention {
+                Circle()
+                    .fill(TabRailAdaptiveColor.waitingOrangeColor)
+                    .frame(width: 6, height: 6)
+                    .padding(.trailing, 2)
+            } else if isCollapsed && hasWorking {
+                Circle()
+                    .fill(TabRailAdaptiveColor.runningGreenColor)
+                    .frame(width: 5.5, height: 5.5)
+                    .padding(.trailing, 2)
+            } else if !allTabs.isEmpty {
+                Text("\(allTabs.count)")
+                    .font(.system(size: 10.5, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.secondary.opacity(0.72))
+                    .padding(.trailing, 2)
+            }
         }
-        .foregroundStyle(group.color)
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: isSubGroup ? 6 : 6.5, style: .continuous)
+                .fill(
+                    (isCollapsed && containsSelected)
+                        ? AdeckHighlight.accent.opacity(0.14)
+                        : (isHovered ? Color.primary.opacity(0.055) : Color.clear)
+                )
+        )
+        .onHover { hovering in
+            hoveredGroupID = hovering ? group.id : (hoveredGroupID == group.id ? nil : hoveredGroupID)
+        }
         .help(group.fullPath.isEmpty ? group.label : group.fullPath)
     }
 
@@ -2073,7 +2225,10 @@ private struct VerticalTabRailContent: View {
     }
 
     private func subBlockHeight(_ subGroup: TabGroup) -> CGFloat {
-        subGroupPad * 2 + groupHeaderHeight + groupHeaderGap + rowsHeight(count: subGroup.tabs.count)
+        guard !groupCollapseStore.isCollapsed(subGroup.id), !subGroup.tabs.isEmpty else {
+            return subGroupHeaderHeight
+        }
+        return subGroupHeaderHeight + groupHeaderGap + rowsHeight(count: subGroup.tabs.count)
     }
 
     private func subGroupsHeight(_ subGroups: [TabGroup]) -> CGFloat {
@@ -2082,18 +2237,22 @@ private struct VerticalTabRailContent: View {
         return blocks + CGFloat(subGroups.count - 1) * subGroupGap
     }
 
-    /// Laid-out height of a group block (frame padding + header + direct rows
-    /// + nested sub-project blocks), excluding the inter-group gap. Must match
+    /// Laid-out height of a group tree cluster (header + optional indented direct
+    /// rows + nested sub-projects), excluding the inter-group gap. Must match
     /// `groupBlock`'s frames.
     private func blockHeight(_ group: TabGroup) -> CGFloat {
-        var content = groupHeaderHeight
+        guard !groupCollapseStore.isCollapsed(group.id),
+              (!group.tabs.isEmpty || !group.subGroups.isEmpty) else {
+            return groupHeaderHeight
+        }
+        var content = groupHeaderHeight + groupHeaderGap + 2
         if !group.tabs.isEmpty {
-            content += groupHeaderGap + rowsHeight(count: group.tabs.count)
+            content += rowsHeight(count: group.tabs.count)
         }
         if !group.subGroups.isEmpty {
-            content += (group.tabs.isEmpty ? groupHeaderGap : subGroupGap) + subGroupsHeight(group.subGroups)
+            content += (group.tabs.isEmpty ? 0 : subGroupGap) + subGroupsHeight(group.subGroups)
         }
-        return groupPad * 2 + content
+        return content
     }
 
     /// Offset for the dragged group so it tracks the cursor while neighbors
@@ -2225,7 +2384,7 @@ private struct VerticalTabRailContent: View {
         let parent = workingSections[si].groups[gi]
         let subGroups = parent.subGroups
         let parentTop = groupTopByID[parent.id] ?? groupTopPadding
-        var y = parentTop + groupPad + groupHeaderHeight
+        var y = parentTop + groupHeaderHeight
         if !parent.tabs.isEmpty {
             y += groupHeaderGap + rowsHeight(count: parent.tabs.count) + subGroupGap
         } else {
@@ -2305,7 +2464,7 @@ private struct VerticalTabRailContent: View {
             let subGroup = workingSections[si].groups[gi].subGroups[sgi]
             guard let current = subGroup.tabs.firstIndex(where: { $0.id == id }) else { return }
             let top = subGroupTopByID[subGroup.id] ?? groupTopPadding
-            let tabsTop = top + subGroupPad + groupHeaderHeight + groupHeaderGap
+            let tabsTop = top + subGroupHeaderHeight + groupHeaderGap
             let count = subGroup.tabs.count
             var target = count - 1
             for t in 0..<count {
@@ -2324,7 +2483,7 @@ private struct VerticalTabRailContent: View {
             let group = workingSections[si].groups[gi]
             guard let current = group.tabs.firstIndex(where: { $0.id == id }) else { return }
             let top = groupTopByID[group.id] ?? groupTopPadding
-            let tabsTop = top + groupPad + groupHeaderHeight + groupHeaderGap
+            let tabsTop = top + groupHeaderHeight + groupHeaderGap
             let count = group.tabs.count
             var target = count - 1
             for t in 0..<count {
@@ -3914,11 +4073,11 @@ private struct TabRow: View {
                 reclaimedBadge(title: badgeTitle)
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
+        .padding(.horizontal, 6)
+        .frame(height: 25)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(backgroundColor)
         )
         .overlay {

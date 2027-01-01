@@ -375,6 +375,42 @@ public enum TabNavigationSettings {
     }
 }
 
+/// User preferences controlling the left sidebar's tree guide appearance across
+/// both the Bots roster and the grouped Projects tab list.
+public enum SidebarAppearanceSettings {
+    public static let treeGuideWidthKey = "Sidebar.treeGuideLineWidth"
+    public static let minTreeGuideWidth: Double = 0.0
+    public static let maxTreeGuideWidth: Double = 4.0
+    public static let treeGuideWidthStep: Double = 0.5
+    public static let defaultTreeGuideWidth: Double = 1.5
+    public static let didChangeNotification = Notification.Name(
+        "Sidebar.treeGuideLineWidthDidChange"
+    )
+
+    /// Clamps and snaps to 0.5pt Retina grid increments (`0, 0.5, 1, ..., 4`).
+    public static func normalizedTreeGuideWidth(_ value: Double) -> Double {
+        let clamped = min(max(value, minTreeGuideWidth), maxTreeGuideWidth)
+        let steps = (clamped / treeGuideWidthStep).rounded()
+        return min(max(steps * treeGuideWidthStep, minTreeGuideWidth), maxTreeGuideWidth)
+    }
+
+    public static func treeGuideWidth(defaults: UserDefaults = .standard) -> Double {
+        guard let stored = defaults.object(forKey: treeGuideWidthKey) as? NSNumber else {
+            return defaultTreeGuideWidth
+        }
+        return normalizedTreeGuideWidth(stored.doubleValue)
+    }
+
+    public static func setTreeGuideWidth(
+        _ width: Double,
+        defaults: UserDefaults = .standard
+    ) {
+        let normalized = normalizedTreeGuideWidth(width)
+        defaults.set(normalized, forKey: treeGuideWidthKey)
+        NotificationCenter.default.post(name: didChangeNotification, object: defaults)
+    }
+}
+
 /// Opt-in gate for in-progress experimental features (AdeckDaemon, Personal AI Vault,
 /// and Split-Pane Visual Agent). All default to `false` until stabilized so regular
 /// users see a clean, predictable workspace.

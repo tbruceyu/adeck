@@ -1697,6 +1697,7 @@ private struct TerminalWindowLayoutPage: View {
     @ObservedObject var model: TerminalSettingsViewModel
     @State private var openToolPanelsInTabs = EmbeddedToolTabsSettings.isEnabled()
     @State private var tabCloseReturnOrder = TabNavigationSettings.closeReturnOrder()
+    @State private var sidebarTreeGuideWidth = SidebarAppearanceSettings.treeGuideWidth()
 
     var body: some View {
         Form {
@@ -1775,6 +1776,25 @@ private struct TerminalWindowLayoutPage: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: TabNavigationSettings.didChangeNotification)) { _ in
                 tabCloseReturnOrder = TabNavigationSettings.closeReturnOrder()
+            }
+
+            Section(l10n["settings_window_sidebar_group"]) {
+                SidebarTreeGuideWidthRow(
+                    width: Binding(
+                        get: { sidebarTreeGuideWidth },
+                        set: { next in
+                            let normalized = SidebarAppearanceSettings.normalizedTreeGuideWidth(next)
+                            sidebarTreeGuideWidth = normalized
+                            SidebarAppearanceSettings.setTreeGuideWidth(normalized)
+                        }
+                    )
+                )
+            }
+            .onReceive(NotificationCenter.default.publisher(for: SidebarAppearanceSettings.didChangeNotification)) { _ in
+                sidebarTreeGuideWidth = SidebarAppearanceSettings.treeGuideWidth()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AdeckSettingsRegistry.didChangeNotification)) { _ in
+                sidebarTreeGuideWidth = SidebarAppearanceSettings.treeGuideWidth()
             }
 
             Section(l10n["settings_window_padding_group"]) {
