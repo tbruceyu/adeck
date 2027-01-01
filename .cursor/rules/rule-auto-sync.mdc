@@ -1,0 +1,12 @@
+---
+description: Inspect impacted rules via check-rules-sync.py and update relevant rules and indexes in the same commit
+alwaysApply: true
+---
+
+# Automatic Rule Maintenance & Post-Change Sync
+
+Follow `.agents/rules/rule-maintenance-and-auto-sync.md` as the canonical rule:
+
+- Before committing any completed feature, UX refinement, bug fix, or architectural change, run `python3 .agents/scripts/check-rules-sync.py --diff origin/main` (also run automatically by `./Testing/pipeline/run.sh --diff origin/main`).
+- Review every impacted rule against its triggers and update the owning `.agents/rules/*.md`, `Rules/*.md`, `docs/*.md`, or mirrors in the **same commit** when an invariant, UX contract, canonical helper, or workflow changed.
+- Whenever adding, renaming, removing, or re-scoping a rule file, update `.agents/rules/registry.json` and run `python3 .agents/scripts/check-rules-sync.py --sync-index` so `Rules/README.md` stays synchronized.

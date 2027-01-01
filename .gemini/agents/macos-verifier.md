@@ -1,0 +1,1 @@
+../../.agents/agents/macos-verifier.md

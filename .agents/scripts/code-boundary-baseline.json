@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "description": "Frozen legacy baseline for check-code-boundaries.py. Counts may only decrease as legacy call sites are migrated.",
+  "rules": {
+    "raw-print-nslog": {
+      "Desktop/Mac/Sources/Features/AgenticLauncher/ALHotkey.swift": 2,
+      "Desktop/Mac/Sources/Features/AgenticLauncher/QP/QPUninstall.swift": 1,
+      "Desktop/Mac/Sources/Features/Settings/ConfigMigration.swift": 1,
+      "Desktop/Mac/Sources/Features/Terminal/AgentCapabilityConfig.swift": 2,
+      "Desktop/Mac/Sources/Features/Update/UpdateSimulator.swift": 1,
+      "Desktop/Mac/Sources/Ghostty/Surface View/InspectorView.swift": 1,
+      "Desktop/Mac/Sources/Ghostty/Surface View/SurfaceView_AppKit.swift": 1,
+      "Desktop/Mac/Sources/Helpers/Extensions/NSView+Extension.swift": 2
+    },
+    "sync-semaphore-wait": {
+      "Desktop/Mac/AdeckKit/Sources/AdeckCore/AdeckDaemonStoreClient.swift": 1,
+      "Desktop/Mac/AdeckKit/Sources/AdeckCore/JSONLTailer.swift": 1,
+      "Desktop/Mac/AdeckKit/Sources/AdeckHUD/ProcessRunner.swift": 2,
+      "Desktop/Mac/Sources/Helpers/Extensions/Transferable+Extension.swift": 1,
+      "Desktop/Mac/Sources/Helpers/SSHControlSession.swift": 1
+    },
+    "upper-layer-sqlite": {
+      "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState.swift": 1,
+      "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift": 3,
+      "Desktop/Mac/Sources/Features/Terminal/TokenUsageAggregator.swift": 1
+    },
+    "upper-layer-transcript-path": {
+      "Desktop/Mac/AdeckKit/Sources/AdeckCore/AdeckDaemonStoreClient.swift": 4,
+      "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AntigravityLineageReader.swift": 1,
+      "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState.swift": 5,
+      "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift": 3,
+      "Desktop/Mac/Sources/Helpers/WorkspaceTarget.swift": 4
+    }
+  }
+}

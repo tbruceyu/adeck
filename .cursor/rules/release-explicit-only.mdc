@@ -1,0 +1,17 @@
+---
+description: Release builds, local Release upgrades, DMG packaging, and publication require explicit user requests
+globs:
+  - "Desktop/**"
+  - "AdeckDaemon/**"
+  - ".agents/skills/deploy/**"
+alwaysApply: false
+---
+
+# Release Gate (Explicit Request Only)
+
+Follow `Rules/desktop-app.md` and `Rules/deployment.md` as the canonical rules:
+
+- Default builds are **Debug**; Release builds (`ReleaseFast`), DMG packaging, `/Applications` installs, notarization, and GitHub/Sparkle releases require an explicit request in the current turn.
+- Sync with remote before every explicit build or release compile: `git fetch origin && git pull --ff-only origin $(git branch --show-current)`.
+- Local Release upgrades (`/Applications/Adeck.app`) use `Desktop/Mac/dist/upgrade_local_release.sh` (Developer ID signing `7836NQDV3Q` + loopback Sparkle updater; complete once the update dialog pops up). Fall back to direct replacement only if the app is not running or predates the loopback trigger.
+- Official releases must use Developer ID Application signing (`7836NQDV3Q`), Apple notarization + stapling, Linux `adeck-daemon` archives, and homepage download sync.

@@ -1,0 +1,35 @@
+name: Feature Request
+description: Propose a new feature, CLI Agent integration, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - macOS Desktop App / Terminal / Winc
+        - CLI Agent Integration
+        - AdeckDaemon / Bots / Automation
+        - iOS Companion / Remote Access
+        - Documentation / Developer Experience
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What workflow pain point does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered

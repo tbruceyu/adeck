@@ -1,0 +1,5 @@
+// Shared signing configuration for XcodeGen.
+// Local developer/team settings belong in LocalSigning.xcconfig, which is ignored.
+#include? "LocalSigning.xcconfig"
+
+CODE_SIGN_STYLE = Automatic

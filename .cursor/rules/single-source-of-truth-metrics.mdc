@@ -1,0 +1,13 @@
+---
+description: Shared metrics and live state across UI surfaces must use one canonical data source and calculation methodology
+alwaysApply: true
+---
+
+# Single Source of Truth for Metrics and Shared State
+
+Follow `.agents/rules/single-source-of-truth-metrics.md` as the canonical rule.
+
+- Any metric or live state shown in multiple UI surfaces (memory, CPU, process count, quota, token usage, session status) MUST come from **one canonical store/monitor** and **one calculation methodology**.
+- Never add a duplicate sampler or poller for a hover card, overview tile, tooltip, or secondary view. Subscribe to the canonical snapshot and coordinate refresh cadence through demand registration (e.g. `GlobalResourceMonitor.setConsumer(_:mode:)`).
+- For all macOS CPU/memory/process displays (titlebar capsule, Resources panel, left-rail hover card, Tab Overview, tooltips), use `GlobalStatusStore.shared.resourceMonitor` (`GlobalResourceSnapshot`) as the single source of truth so process memory plus reconciled GPU/terminal buffers always match everywhere.
+- When subscribing to `@Published` snapshots via Combine, read the emitted `newSnapshot` argument rather than `monitor.snapshot` (which has not finished `willSet` yet).

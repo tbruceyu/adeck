@@ -1,0 +1,36 @@
+Adeck
+=======
+
+Adeck (bundle identifier: dev.adeck.mac) is an agent-aware terminal
+emulator. It is a derivative work — a fork — of the Ghostty terminal
+emulator.
+
+Upstream project
+----------------
+Ghostty
+  Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
+  https://ghostty.org
+  https://github.com/ghostty-org/ghostty
+  Licensed under the MIT License.
+
+License & attribution
+----------------------
+This vendored Ghostty core (`Desktop/Vendor/ghostty/`) and Adeck's
+modifications within it are distributed under the MIT License (see the
+LICENSE file in this directory). Per the terms of that license, the original
+Ghostty copyright notice and permission notice are retained in full in the
+LICENSE file.
+
+The broader Adeck repository is licensed under the MIT + No Capture License
+(MITNC-1.1); see the root LICENSE, NOTICE, and THIRD_PARTY_NOTICES.md files
+for full repository licensing and third-party attribution details.
+
+Adeck is an independent project and is not affiliated with, sponsored
+by, or endorsed by the Ghostty project or its contributors. The "Ghostty"
+name and logo are the property of their respective owners and are not used
+as Adeck's product branding; references to Ghostty in this project exist
+solely to provide attribution for the underlying source code.
+
+Modifications and additions made for Adeck in this directory are
+  Copyright (c) 2026 the Adeck contributors
+and are likewise licensed under the MIT License.

@@ -1,0 +1,351 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-30",
+  "primary_agents": [
+    "claude",
+    "codex",
+    "cursor",
+    "traecli",
+    "agy",
+    "gemini",
+    "opencode"
+  ],
+  "excluded_non_launcher_agents": [
+    {
+      "id": "copilot",
+      "reason": "Declared in AgentCapabilities.json/cli-adapters.toml for headless/hook support only; not registered in ALAgentCatalog interactive launcher."
+    },
+    {
+      "id": "hermes",
+      "reason": "Declared in AgentCapabilities.json/cli-adapters.toml for headless/hook support only; not registered in ALAgentCatalog interactive launcher."
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "S-GATE-CASE-SYNC",
+      "title": "Test Case Registry & Agent Matrix Sync Gate",
+      "category": "governance",
+      "layer": "L1",
+      "runner": "script",
+      "entry": "Testing/pipeline/check-case-sync.py",
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json",
+        "AdeckDaemon/assets/cli-adapters.toml",
+        "Testing/pipeline/cases.json"
+      ],
+      "description": "Verifies every primary agent in AgentCapabilities.json is covered by the mock agent harness and cases.json, and that every declared scenario resolves to a runnable target."
+    },
+    {
+      "id": "S-GATE-RULE-SYNC",
+      "title": "Rule Registry, Broken-Link & Index Sync Gate",
+      "category": "governance",
+      "layer": "L1",
+      "runner": "script",
+      "entry": ".agents/scripts/check-rules-sync.py",
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        ".agents/rules/**",
+        ".agents/scripts/check-rules-sync.py",
+        "Rules/**",
+        ".cursor/rules/**",
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Desktop/Mac/AGENTS.md",
+        "AdeckDaemon/AGENTS.md",
+        "Mobile/iOS/AGENTS.md"
+      ],
+      "description": "Verifies every rule file is registered in .agents/rules/registry.json, watched_globs are neither dead nor overly broad, entrypoints have zero broken rule/source links, Cursor rules do not instruct git add -A, and Rules/README.md is synchronized."
+    },
+    {
+      "id": "S-GATE-CODE-BOUNDARIES",
+      "title": "Upper-Layer Agent Boundary, Concurrency & Logging Baseline Gate",
+      "category": "governance",
+      "layer": "L1",
+      "runner": "script",
+      "entry": ".agents/scripts/check-code-boundaries.py",
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        ".agents/scripts/check-code-boundaries.py",
+        ".agents/scripts/code-boundary-baseline.json",
+        ".agents/rules/adeck-daemon-sole-agent-source.md",
+        ".agents/rules/concurrency-and-logging.md",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TokenUsageAggregator.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState.swift"
+      ],
+      "description": "Enforces the baseline-frozen ratchet preventing new upper-layer SQLite/transcript-path session reads, new DispatchSemaphore blocking waits, or bare print/NSLog calls in macOS and AdeckKit Swift sources."
+    },
+    {
+      "id": "S-GATE-SENSITIVE-LEAKS",
+      "title": "Open-Source Privacy, Secret & Sanitization Gate",
+      "category": "governance",
+      "layer": "L1",
+      "runner": "script",
+      "entry": ".agents/scripts/check-sensitive-leaks.py",
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        ".gitignore",
+        ".agents/scripts/check-sensitive-leaks.py",
+        ".agents/rules/open-source-sanitization.md",
+        ".cursor/rules/open-source-sanitization.mdc"
+      ],
+      "description": "Scans tracked files to prevent leaking private keys, API tokens, real personal names, real/personal device names or hardware UDIDs, phone numbers, real personal/employer usernames or home paths, messenger attachment paths, non-example internal git hosts, and non-documentation private IPs."
+    },
+    {
+      "id": "S-UNIT-PIPELINE-HARNESS",
+      "title": "Pipeline Mock Agent Engine, Gate & Report Unit Suite",
+      "category": "harness-unit",
+      "layer": "L1",
+      "runner": "python-unittest",
+      "entry": "Testing/pipeline/tests/test_pipeline.py",
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        "Testing/pipeline/mock-agents/**",
+        "Testing/pipeline/check-case-sync.py",
+        ".agents/scripts/check-rules-sync.py",
+        ".agents/scripts/check-code-boundaries.py",
+        "Testing/pipeline/report.py",
+        "Testing/pipeline/run.sh"
+      ],
+      "description": "Headless Python unit tests verifying mock_agent_engine.py across all 7 primary agents (WRITE_FILE, PTY cbreak Esc interrupt, /model, /effort, /permissions, /compact, --resume, headless mode, probe subcommands), check-case-sync.py, check-rules-sync.py, check-code-boundaries.py, and report.py."
+    },
+    {
+      "id": "S-UNIT-I18N-ADECKKIT",
+      "title": "Localization & AdeckKit Core Agent Lifecycle Unit Suite",
+      "category": "regression-unit",
+      "layer": "L1",
+      "runner": "verify-fast",
+      "entry": "--i18n --adeckkit",
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        "Desktop/Mac/AdeckKit/Sources/**",
+        "Desktop/Mac/Sources/Localizable.xcstrings",
+        "AdeckDaemon/crates/adeck-agent-core/src/turn_state.rs",
+        "AdeckDaemon/crates/adeck-agent-core/src/session_store.rs",
+        "AdeckDaemon/crates/adeck-daemon/src/agent_api.rs"
+      ],
+      "description": "Runs EN/zh-Hans localization validation and AdeckKit swift test (AgentLifecycleTests, HookTransportTests, JSONLTailerTests, RestoredAgentSessionTests, AgentStatusPresentationPolicyTests, AdeckSettingsRegistryTests, ChannelTests, SessionCardPreviewTests, UpstreamStatusFixesTests) exercised against the live Rust adeck-daemon binary."
+    },
+    {
+      "id": "S-UNIT-AGENT-LIFECYCLE",
+      "title": "macOS Agent Composer, Control Server & Restore Unit Suites",
+      "category": "regression-unit",
+      "layer": "L1",
+      "runner": "xctest-macos",
+      "entry": [
+        "AdeckTests/AgentControlServerTests",
+        "AdeckTests/AgentDrawerComposerTests",
+        "AdeckTests/AgentAutoResumeSchedulerTests",
+        "AdeckTests/VisualAgentSessionTests",
+        "AdeckTests/AgentCapabilityConfigTests",
+        "AdeckTests/AgentLaunchFlagsExtractorTests",
+        "AdeckTests/SessionPersistenceTests",
+        "AdeckTests/SessionClosePersistenceTests",
+        "AdeckTests/TerminalRestorationPreparationTests",
+        "AdeckTests/TerminalRestorationLifecycleTests",
+        "AdeckTests/TerminalBotMentionPickerTests",
+        "AdeckTests/UpdateHandoverCoordinatorTests"
+      ],
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        "Desktop/Mac/Sources/Features/AgentControl/**",
+        "Desktop/Mac/Sources/Features/Terminal/AgentDrawerComposerView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TerminalBotMentionPicker.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentAutoResumeScheduler.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentSessionSupport.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentCreationView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentStreamingSessionView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TerminalWorkspaceHostView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/WorkspaceProjectContextMenu.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json",
+        "Desktop/Mac/Sources/Features/Terminal/AgentCapabilityConfig.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentHibernationController.swift",
+        "Desktop/Mac/Sources/Features/Terminal/SessionPersistence.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TerminalController.swift",
+        "Desktop/Mac/Sources/Features/Update/UpdateHandoverCoordinator.swift"
+      ],
+      "description": "Focused headless AdeckTests validating AgentControlServer IPC, composer capabilities/catalogs/IME/queueing, resume/fork command builders with preserved permissions, idle-terminal detection, visual session resume/fork support, session close non-auto-resume invariants, hibernation wake, and upgrade handover rules."
+    },
+    {
+      "id": "S-UNIT-AGENT-DETAIL-AND-WORKSPACE",
+      "title": "macOS Agent Sidebar, Detail Drawer, Diff & Sub-Projects Unit Suites",
+      "category": "regression-unit",
+      "layer": "L1",
+      "runner": "xctest-macos",
+      "entry": [
+        "AdeckTests/AgentSessionDetailTests",
+        "AdeckTests/AgentTokenUsageTests",
+        "AdeckTests/ConversationTurnReviewRailTests",
+        "AdeckTests/ConversationImageLightboxTests",
+        "AdeckTests/AdeckImageClipboardTests",
+        "AdeckTests/TerminalAttachmentClickTests",
+        "AdeckTests/QuotaProvidersParsingTests",
+        "AdeckTests/ChangesSidebarTests",
+        "AdeckTests/DiffReviewWindowTests",
+        "AdeckTests/WorkspaceSubProjectsTests",
+        "AdeckTests/FileTreeSearchEngineTests",
+        "AdeckTests/VerticalTabRailTests"
+      ],
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        "AdeckDaemon/crates/adeck-agent-core/src/checklist.rs",
+        "Desktop/Mac/Sources/Helpers/AdeckImageClipboard.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentHistorySidebar.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentResponseStreamRevealController.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionChecklistView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionConversationBuilder.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionDetail.swift",
+        "Desktop/Mac/Sources/Features/Terminal/ConversationImageLightboxOverlay.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionActions.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSubagentSupport.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TerminalAttachmentClickSupport.swift",
+        "Desktop/Mac/Sources/Features/GlobalStatus/QuotaProviders.swift",
+        "Desktop/Mac/Sources/Features/GlobalStatus/QuotaCredentialReader.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionHistory.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionTitleStore.swift",
+        "Desktop/Mac/Sources/Helpers/AdeckStorage.swift",
+        "Desktop/Mac/Sources/Features/Terminal/ChangesSidebar*.swift",
+        "Desktop/Mac/Sources/Features/Terminal/DiffReview*.swift",
+        "Desktop/Mac/Sources/Features/Terminal/FileTreeSearchEngine.swift",
+        "Desktop/Mac/Sources/Features/Terminal/RightSidebarOrder.swift",
+        "Desktop/Mac/Sources/Features/Terminal/WorkspaceSubProjects*.swift",
+        "Desktop/Mac/Sources/Features/Terminal/Window Styles/TerminalWindow.swift"
+      ],
+      "description": "Headless AdeckTests covering Agent detail drawer parsing (including ask_question / AskUserQuestion waiting prompts and summaries), sidebar live state, persisted launch-profile SQLite storage, single/batch Markdown export, active-session batch filtering, token usage aggregation, turn review rail, Git changes/diff review, and workspace Sub Projects."
+    },
+    {
+      "id": "S-UNIT-ADECK-DAEMON",
+      "title": "macOS AdeckDaemon Notifications, Hub, Rail & Split Layout Unit Suites",
+      "category": "regression-unit",
+      "layer": "L1",
+      "runner": "xctest-macos",
+      "entry": [
+        "AdeckTests/AdeckDaemonHubStatusTests",
+        "AdeckTests/AdeckDaemonDebugPanelTests",
+        "AdeckTests/AdeckDaemonRailWorkspaceTests",
+        "AdeckTests/AdeckDaemonSplitLayoutTests",
+        "AdeckTests/AdeckDaemonWeChatQRTests",
+        "AdeckTests/AdeckDaemonScheduledTasksTests"
+      ],
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        "Desktop/Mac/Sources/Features/AdeckDaemon/**",
+        "Desktop/Mac/Sources/Features/Splits/AdeckDaemonSplitLayout.swift",
+        "Desktop/Mac/Sources/Features/PersonalAIVault/AdeckDaemonClient.swift"
+      ],
+      "description": "Headless AdeckTests covering AdeckDaemon turn notification/preview policy, daemon staleness protection, debug panel, rail workspace state, Bot composer reasoning-effort/permission-mode parity and CLI settings registry round-trips, empty Bot session placeholders, balanced split layouts, WeChat Claw QR long-poll binding, and Bot-bound scheduled tasks."
+    },
+    {
+      "id": "S-AGENT-MATRIX",
+      "title": "Multi-Agent Terminal Task Execution Matrix",
+      "category": "multi-agent-terminal",
+      "layer": "L2",
+      "runner": "agent-e2e",
+      "entry": "S-AGENT-MATRIX",
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        "Desktop/Mac/Sources/Features/AgenticLauncher/ALAgentCatalog.swift",
+        "Desktop/Mac/Sources/Features/AgentControl/AgentControlServer.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/HookServer.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/Channels/ChannelCoordinator.swift"
+      ],
+      "description": "Launches each primary Agent CLI in an isolated Debug Adeck terminal, verifies live detection via `adeck +ctl agent list`, dispatches a file-writing task via `agent send --wait`, verifies file mutation and hook lifecycle transitions, and exits cleanly."
+    },
+    {
+      "id": "S-AGENT-INTERRUPT",
+      "title": "Busy Agent Task Interrupt & Follow-Up Recovery",
+      "category": "agent-control",
+      "layer": "L2",
+      "runner": "agent-e2e",
+      "entry": "S-AGENT-INTERRUPT",
+      "agents": ["claude", "codex"],
+      "feature_globs": [
+        "Desktop/Mac/Sources/Features/AgentControl/AgentControlServer.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionActions.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/Channels/ChannelCoordinator.swift"
+      ],
+      "description": "Starts a long-running task on a live Agent, confirms busy status, triggers interrupt (`+ctl agent interrupt`), verifies clean cancellation and return to idle, and confirms a subsequent task completes."
+    },
+    {
+      "id": "S-AGENT-APPROVAL",
+      "title": "Interactive Tool Approval Prompt Resolution (Allow & Deny)",
+      "category": "agent-control",
+      "layer": "L2",
+      "runner": "agent-e2e",
+      "entry": "S-AGENT-APPROVAL",
+      "agents": ["claude"],
+      "feature_globs": [
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/HookServer.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState.swift",
+        "Desktop/Mac/Sources/Features/AgentControl/AgentControlServer.swift"
+      ],
+      "description": "Triggers real `PermissionRequest` hooks from a live Agent, verifies `open_prompts` surfaces in `agent read`, resolves both `allow` and `deny` via `agent resolve-prompt`, and confirms the Agent receives each decision and finishes cleanly."
+    },
+    {
+      "id": "S-AGENT-CLOSE-RESTORE",
+      "title": "Agent Clean Close, Live-List Removal & Session Resume",
+      "category": "agent-close-restore",
+      "layer": "L2",
+      "runner": "agent-e2e",
+      "entry": "S-AGENT-CLOSE-RESTORE",
+      "agents": ["claude", "codex", "traecli"],
+      "feature_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionActions.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentAutoResumeScheduler.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentHibernationController.swift",
+        "Desktop/Mac/Sources/Features/Terminal/SessionPersistence.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json"
+      ],
+      "description": "Executes multi-turn work on an Agent, closes the session cleanly, asserts no stale live binding remains, resumes the exact session ID via its canonical resume command, verifies prior turn state restoration, and completes a follow-up turn."
+    },
+    {
+      "id": "S-AGENT-CONCURRENT",
+      "title": "Concurrent Multi-Tab Multi-Agent Execution Isolation",
+      "category": "multi-agent-terminal",
+      "layer": "L2",
+      "runner": "agent-e2e",
+      "entry": "S-AGENT-CONCURRENT",
+      "agents": ["claude", "codex", "traecli"],
+      "feature_globs": [
+        "Desktop/Mac/Sources/Features/AgentControl/AgentControlServer.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TerminalController.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState.swift"
+      ],
+      "description": "Runs Claude, Codex, and TraeCli simultaneously in separate tabs, dispatches independent file-writing tasks concurrently, asserts distinct surface/session bindings with zero cross-talk, and verifies visual non-blank health."
+    },
+    {
+      "id": "S-AGENT-CONTROLS",
+      "title": "Live Agent Model, Effort, Permission Mode & Compact Controls",
+      "category": "agent-control",
+      "layer": "L2",
+      "runner": "agent-e2e",
+      "entry": "S-AGENT-CONTROLS",
+      "agents": ["claude", "codex"],
+      "feature_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/AgentDrawerComposerView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionActions.swift",
+        "Desktop/Mac/Sources/Features/AgentControl/AgentControlServer.swift"
+      ],
+      "description": "Drives live `/model`, `/effort`, `/permissions`, and `/compact` commands via `+ctl agent send` and verifies state switches and `agent read` terminal tail inspection across Claude and Codex."
+    },
+    {
+      "id": "S-CTL-CONFIG-AND-SUBPROJECT",
+      "title": "Live +ctl Config, Sub-Project CRUD & Terminal Split Contract",
+      "category": "terminal-control",
+      "layer": "L2",
+      "runner": "agent-e2e",
+      "entry": "S-CTL-CONFIG-AND-SUBPROJECT",
+      "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
+      "feature_globs": [
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AdeckSettingsRegistry.swift",
+        "Desktop/Mac/Sources/Features/Terminal/WorkspaceSubProjects*.swift",
+        "Desktop/Mac/Sources/Features/AgentControl/**",
+        "Desktop/Vendor/ghostty/src/cli/ctl.zig"
+      ],
+      "description": "Verifies `+ctl details`, `+ctl config list/get`, `+ctl subproject add/list/rename/remove`, and `+ctl split` against an isolated live Debug Adeck workspace."
+    }
+  ]
+}

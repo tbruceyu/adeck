@@ -1,0 +1,7 @@
+{"type":"init","session_id":"gem-golden-1","model":"gemini-2.5-pro"}
+{"type":"thought","content":"Checking local files before replying","delta":false}
+{"type":"tool_use","tool_id":"gtool-1","tool_name":"read_file","parameters":{"path":"README.md"}}
+{"type":"tool_result","tool_id":"gtool-1","status":"success","output":"# Adeck"}
+{"type":"message","role":"assistant","content":"Gemini ","delta":true}
+{"type":"message","role":"assistant","content":"done.","delta":true}
+{"type":"result","stats":{"input_tokens":4200,"output_tokens":120,"cached":1800}}

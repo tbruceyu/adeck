@@ -1,0 +1,13 @@
+---
+description: Hard red line — AdeckDaemon is the sole Agent session/transcript parser and data source; upper layers (macOS/iOS/Web) must never parse or resolve Agent sessions
+alwaysApply: true
+---
+
+# AdeckDaemon Is the Sole Agent Session & Protocol Source
+
+Follow `.agents/rules/adeck-daemon-sole-agent-source.md` as the canonical rule.
+
+- **STRICT RED LINE**: `AdeckDaemon` (`AdeckDaemon/crates/adeck-daemon` + `AdeckDaemon/crates/adeck-agent-core`) is the **ONLY** layer allowed to discover, resolve (`--resume`/`--continue`/PID/transcript path), or parse CLI Agent sessions, transcripts, turns, tools, diffs, token usage, subagents, or turn state.
+- **NEVER** parse, scan, or reverse-lookup Agent sessions/transcripts in upper layers (`Desktop/Mac/`, `Desktop/Mac/AdeckKit/`, `Mobile/iOS/`, `Private/Cloud/Web/`, `Private/Cloud/Server/`).
+- **NEVER** add new fallback/parsing patches to legacy Swift files (`RemoteAgentDetailService.swift`, `AgentSessionSupport.swift`, `AgentSessionDetail.swift`, `AgentHistorySidebar.swift`, `BaseTerminalController.swift`). Implement session resolution and `agents.detail` / `agents.sessions` directly inside `adeck-daemon` / `adeck-agent-core`, and keep upper layers as thin consumers.
+- **NEVER** bounce local Agent detail/history requests `adeck-daemon -> Adeck.app -> adeck-daemon` when `adeck-daemon` can read the local transcript directly via `adeck-agent-core`.

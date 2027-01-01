@@ -1,0 +1,24 @@
+[package]
+name = "adeck-agent-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "adeck_agent_core"
+crate-type = ["rlib"]
+
+[dependencies]
+chrono.workspace = true
+libc.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+# macOS links the system /usr/lib/libsqlite3.dylib (3.43+ with WAL/FTS5);
+# non-macOS targets (including static Linux musl builds) bundle SQLite.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }

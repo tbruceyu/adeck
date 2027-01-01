@@ -1,0 +1,92 @@
+name: AdeckMobile
+options:
+  bundleIdPrefix: dev.adeck
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: en
+  knownRegions:
+    - en
+    - zh-Hans
+settings:
+  base:
+    SWIFT_VERSION: 6.0
+    IPHONEOS_DEPLOYMENT_TARGET: 18.0
+    MARKETING_VERSION: 0.2.0
+    CURRENT_PROJECT_VERSION: 425
+    HEADER_SEARCH_PATHS:
+      - "$(inherited)"
+      - "$(SRCROOT)/../../AdeckDaemon/crates/adeck-remote-core-ffi/include"
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC
+    exactVersion: 140.0.0
+  Nuke:
+    url: https://github.com/kean/Nuke
+    exactVersion: 13.2.3
+  AdeckMobileCloudBridge:
+    path: Packages/AdeckMobileCloudBridge
+targets:
+  AdeckMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: AdeckMobile
+        excludes:
+          - "Resources/OrcaTerminal/**"
+          - "Resources/OrcaTerminal"
+      - path: AdeckMobile/Resources/OrcaTerminal
+        type: folder
+    dependencies:
+      - package: WebRTC
+      - package: Nuke
+        product: Nuke
+      - package: Nuke
+        product: NukeUI
+      - package: AdeckMobileCloudBridge
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.adeck.ios
+        PRODUCT_NAME: Adeck
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: AdeckMobile/Info.plist
+        CODE_SIGN_ENTITLEMENTS: AdeckMobile/AdeckMobile.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SWIFT_OBJC_BRIDGING_HEADER: AdeckMobile/AdeckMobile-Bridging-Header.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Vendor/AdeckRemoteCore/$(PLATFORM_NAME)"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-ladeck_remote_core"
+    scheme:
+      testTargets:
+        - AdeckMobileTests
+    preBuildScripts:
+      - name: Build Rust AdeckRemoteCore
+        basedOnDependencyAnalysis: false
+        script: |
+          "$SRCROOT/../../AdeckDaemon/scripts/build-remote-core-ios.sh" --platform "$PLATFORM_NAME" --configuration "$CONFIGURATION"
+    postCompileScripts:
+      - name: Copy Open Source Licenses
+        basedOnDependencyAnalysis: false
+        script: |
+          "$SRCROOT/../../Desktop/Mac/dist/copy_licenses.sh" "$SRCROOT/../.." "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses"
+  AdeckMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: AdeckMobileTests
+    dependencies:
+      - target: AdeckMobile
+      - package: AdeckMobileCloudBridge
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.adeck.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Adeck.app/Adeck"

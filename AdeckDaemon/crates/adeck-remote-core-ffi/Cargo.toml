@@ -1,0 +1,15 @@
+[package]
+name = "adeck-remote-core-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "adeck_remote_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+adeck-protocol = { path = "../adeck-protocol" }
+serde.workspace = true
+serde_json.workspace = true

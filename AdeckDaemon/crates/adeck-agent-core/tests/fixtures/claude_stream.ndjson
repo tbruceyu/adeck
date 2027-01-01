@@ -1,0 +1,14 @@
+{"type":"stream_event","session_id":"cl-golden-1","event":{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-6","usage":{"input_tokens":1200,"cache_read_input_tokens":80000,"cache_creation_input_tokens":3000,"output_tokens":10}}}}
+{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Checking broker architecture."}}}
+{"type":"stream_event","event":{"type":"content_block_stop","index":0}}
+{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_read","name":"Read","input":{}}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"broker.rs\"}"}}}
+{"type":"stream_event","event":{"type":"content_block_stop","index":1}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_read","content":"fn main() {}","is_error":false}]}}
+{"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_task","name":"Task","input":{"description":"Inspect tests"}}}}
+{"type":"stream_event","event":{"type":"content_block_stop","index":2}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_task","content":"All tests pass","is_error":false}]}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"Refactored cleanly."}}}
+{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"Refactored cleanly."}]}}
+{"type":"result","session_id":"cl-golden-1","result":"Refactored cleanly.","usage":{"input_tokens":1500,"cache_read_input_tokens":82000,"cache_creation_input_tokens":3000,"output_tokens":450},"modelUsage":{"claude-opus-4-6":{"contextWindow":200000}}}

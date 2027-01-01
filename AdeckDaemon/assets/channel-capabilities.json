@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "channels": [
+    {
+      "kind": "feishu_cli",
+      "display_name": "Feishu Bot",
+      "summary": "Full-featured bidirectional Bot channel with streaming cards, interactive approvals, and reliable unattended scheduled notifications.",
+      "capabilities": {
+        "inbound_chat": true,
+        "streaming_cards": true,
+        "interactive_approvals": true,
+        "cron_delivery": true,
+        "proactive_push": true,
+        "proactive_push_policy": "always",
+        "supports_target_override": true,
+        "requires_fresh_context_token": false
+      }
+    },
+    {
+      "kind": "webhook",
+      "display_name": "Webhook",
+      "summary": "Stateless outbound webhook endpoint for unattended scheduled notifications and proactive alerts.",
+      "capabilities": {
+        "inbound_chat": false,
+        "streaming_cards": false,
+        "interactive_approvals": false,
+        "cron_delivery": true,
+        "proactive_push": true,
+        "proactive_push_policy": "always",
+        "supports_target_override": true,
+        "requires_fresh_context_token": false
+      }
+    },
+    {
+      "kind": "wechat_claw",
+      "display_name": "WeChat Claw",
+      "summary": "Interactive WeChat iLink Bot channel supporting inbound chat and active-session replies. Unattended scheduled push is unsupported because iLink context tokens expire when idle.",
+      "capabilities": {
+        "inbound_chat": true,
+        "streaming_cards": false,
+        "interactive_approvals": true,
+        "cron_delivery": false,
+        "proactive_push": false,
+        "proactive_push_policy": "session_window_only",
+        "supports_target_override": false,
+        "requires_fresh_context_token": true,
+        "cron_delivery_unsupported_reason": "WeChat iLink relies on a short-lived context_token from a recent user message and cannot reliably deliver unattended scheduled or proactive notifications."
+      }
+    },
+    {
+      "kind": "mac_client",
+      "display_name": "Adeck macOS Client",
+      "summary": "Interactive desktop workspace session viewed directly in Session History.",
+      "capabilities": {
+        "inbound_chat": true,
+        "streaming_cards": true,
+        "interactive_approvals": true,
+        "cron_delivery": false,
+        "proactive_push": false,
+        "proactive_push_policy": "unsupported",
+        "supports_target_override": false,
+        "requires_fresh_context_token": false,
+        "cron_delivery_unsupported_reason": "Desktop client sessions are shown directly in Session History rather than delivered through an external notification channel."
+      }
+    },
+    {
+      "kind": "cli",
+      "display_name": "CLI Session",
+      "summary": "Headless command-line session without an external outbound notification transport.",
+      "capabilities": {
+        "inbound_chat": true,
+        "streaming_cards": false,
+        "interactive_approvals": false,
+        "cron_delivery": false,
+        "proactive_push": false,
+        "proactive_push_policy": "unsupported",
+        "supports_target_override": false,
+        "requires_fresh_context_token": false,
+        "cron_delivery_unsupported_reason": "CLI sessions do not support unattended outbound notifications."
+      }
+    }
+  ]
+}

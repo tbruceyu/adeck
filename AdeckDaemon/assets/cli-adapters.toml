@@ -1,0 +1,204 @@
+# Declarative capability & CLI invocation catalog of supported CLI Agents for AdeckDaemon.
+# Every non-interactive flag ordering rule, prompt passing mode, resume syntax, and
+# coordinator output schema lives here so `broker.rs` stays data-driven.
+# Also keep `Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json` and
+# `docs/agent-capabilities.md` in sync when updating this manifest.
+
+[[adapters]]
+id = "claude"
+display_name = "Claude Code"
+binaries = ["claude"]
+hook_format = "claude"
+supports_headless = true
+supports_tmux = true
+supports_resume = true
+runtime_home_env = "CLAUDE_CONFIG_DIR"
+headless_args = ["-p", "--output-format", "stream-json", "--verbose"]
+coordinator_args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+prompt_mode = "positional"
+prompt_separator = true
+resume_style = "flag"
+resume_flag = "--resume"
+model_flag = "--model"
+permission_bypass_args = ["--dangerously-skip-permissions"]
+coordinator_output_format = "claude_json"
+
+[[adapters]]
+id = "codex"
+display_name = "Codex CLI"
+binaries = ["codex"]
+hook_format = "codex"
+supports_headless = true
+supports_tmux = true
+supports_resume = true
+runtime_home_env = "CODEX_HOME"
+headless_args = ["exec", "--json", "--skip-git-repo-check"]
+coordinator_args = ["exec", "--json", "--skip-git-repo-check"]
+prompt_mode = "positional"
+prompt_separator = true
+resume_style = "subcommand_after_first"
+resume_flag = "resume"
+model_flag = "--model"
+permission_bypass_args = ["--dangerously-bypass-approvals-and-sandbox"]
+coordinator_output_format = "codex_jsonl"
+
+[[adapters]]
+id = "cursor"
+display_name = "Cursor CLI"
+binaries = ["cursor-agent", "agent"]
+hook_format = "cursor"
+supports_headless = true
+supports_tmux = true
+supports_resume = true
+runtime_home_env = "CURSOR_CONFIG_DIR"
+headless_args = ["-p", "--output-format", "stream-json", "--trust"]
+coordinator_args = ["-p", "--output-format", "stream-json", "--trust"]
+prompt_mode = "positional"
+prompt_separator = true
+resume_style = "flag"
+resume_flag = "--resume"
+model_flag = "--model"
+permission_bypass_args = ["--force"]
+coordinator_output_format = "cursor_stream_json"
+
+[[adapters]]
+id = "gemini"
+display_name = "Gemini CLI"
+binaries = ["gemini"]
+hook_format = "gemini"
+supports_headless = true
+supports_tmux = true
+supports_resume = false
+runtime_home_env = "GEMINI_CLI_HOME"
+headless_args = ["--output-format", "stream-json"]
+coordinator_args = ["--output-format", "stream-json"]
+prompt_mode = "flag"
+prompt_flag = "-p"
+model_flag = "--model"
+permission_bypass_args = ["--yolo"]
+coordinator_output_format = "gemini_stream_json"
+
+[[adapters]]
+id = "antigravity"
+display_name = "Antigravity CLI"
+binaries = ["agy"]
+hook_format = "antigravity"
+supports_headless = true
+supports_tmux = true
+supports_resume = true
+runtime_home_env = "AGY_HOME"
+headless_args = ["--output-format", "stream-json"]
+coordinator_args = ["--output-format", "stream-json"]
+prompt_mode = "flag_equals"
+prompt_flag = "-p"
+resume_style = "flag"
+resume_flag = "--resume"
+model_flag = "--model"
+permission_bypass_args = ["--dangerously-skip-permissions"]
+coordinator_output_format = "antigravity_json"
+
+[[adapters]]
+id = "opencode"
+display_name = "OpenCode"
+binaries = ["opencode"]
+hook_format = "opencode"
+supports_headless = true
+supports_tmux = true
+supports_resume = true
+runtime_home_env = "XDG_CONFIG_HOME"
+headless_args = ["run", "--format", "json"]
+coordinator_args = ["run", "--format", "json"]
+prompt_mode = "positional"
+prompt_separator = true
+resume_style = "flag"
+resume_flag = "--session"
+model_flag = "--model"
+permission_bypass_args = []
+coordinator_output_format = "opencode_jsonl"
+
+[[adapters]]
+id = "copilot"
+display_name = "GitHub Copilot CLI"
+binaries = ["copilot"]
+hook_format = "copilot"
+supports_headless = true
+supports_tmux = true
+supports_resume = false
+runtime_home_env = "COPILOT_HOME"
+headless_args = []
+coordinator_args = []
+prompt_mode = "flag"
+prompt_flag = "-p"
+model_flag = "--model"
+permission_bypass_args = ["--allow-all-tools"]
+coordinator_output_format = "acp_json_rpc"
+
+[[adapters]]
+id = "traecli"
+display_name = "Trae CLI"
+binaries = ["traecli", "traex"]
+hook_format = "traecli"
+supports_headless = true
+supports_tmux = true
+supports_resume = true
+runtime_home_env = "TRAE_HOME"
+headless_args = ["exec", "--json", "--skip-git-repo-check"]
+coordinator_args = ["exec", "--json", "--skip-git-repo-check"]
+prompt_mode = "positional"
+prompt_separator = true
+resume_style = "subcommand_after_first"
+resume_flag = "resume"
+model_flag = "--model"
+permission_bypass_args = ["--dangerously-bypass-approvals-and-sandbox"]
+coordinator_output_format = "codex_jsonl"
+
+[[adapters]]
+id = "hermes"
+display_name = "Hermes"
+binaries = ["hermes"]
+hook_format = "hermes"
+supports_headless = true
+supports_tmux = true
+supports_resume = false
+runtime_home_env = "HERMES_HOME"
+headless_args = []
+coordinator_args = []
+prompt_mode = "flag"
+prompt_flag = "-p"
+model_flag = "--model"
+permission_bypass_args = []
+coordinator_output_format = "plain_text"
+
+[[adapters]]
+id = "codebuddy"
+display_name = "CodeBuddy"
+binaries = ["codebuddy"]
+hook_format = "claude"
+supports_headless = true
+supports_tmux = true
+supports_resume = false
+runtime_home_env = "CODEBUDDY_CONFIG_DIR"
+headless_args = []
+coordinator_args = []
+prompt_mode = "flag"
+prompt_flag = "-p"
+model_flag = "--model"
+permission_bypass_args = []
+coordinator_output_format = "plain_text"
+
+[[adapters]]
+id = "qoder"
+display_name = "Qoder CLI"
+binaries = ["qodercli"]
+hook_format = "claude"
+supports_headless = true
+supports_tmux = true
+supports_resume = false
+runtime_home_env = "QODER_CONFIG_DIR"
+headless_args = []
+coordinator_args = []
+prompt_mode = "flag"
+prompt_flag = "-p"
+model_flag = "--model"
+permission_bypass_args = []
+coordinator_output_format = "plain_text"

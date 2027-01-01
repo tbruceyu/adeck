@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deploy Adeck"
+  short_description: "Deploy Adeck targets safely and verify them"
+  default_prompt: "Use $deploy to deploy the requested Adeck target and verify the result."

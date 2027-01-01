@@ -1,0 +1,12 @@
+---
+description: Open-source privacy, secret hygiene, and sanitization requirements enforced by check-sensitive-leaks.py
+alwaysApply: true
+---
+
+# Open-Source Privacy & Sanitization
+
+Follow `.agents/rules/open-source-sanitization.md` as the canonical rule.
+
+- Never commit private keys, tokens, `.env` files, certificates, real personal/employer names (Chinese, English, or pinyin), real/personal device names (e.g. personal iPhone/iPad/MacBook/hostnames) or hardware UDIDs, phone numbers, usernames or home paths, messenger attachment paths, internal corporate domains/registries/IPs, internal repo slugs, or internal-only tooling references. Keep machine-local device/signing/workspace settings in gitignored local config files (`Mobile/iOS/Config/LocalDevice.env`, `Mobile/iOS/Config/LocalSigning.xcconfig`, `.adeck/`, `.gitconfig`) and commit only `.example` templates.
+- Always use synthetic placeholders in scripts, tests, fixtures, comments, commit messages, and docs (`/Users/dev/...`, `alice`, `dev.user`, `jane.doe`, `My iPhone`, `MacBook Pro`, `devbox`, `example.com`, `git.example.com`, `198.51.100.x` / `10.0.0.x`, `sample-app`).
+- Run `python3 .agents/scripts/check-sensitive-leaks.py` before committing (also enforced automatically by `./Testing/pipeline/run.sh --diff origin/main` and `--stage fast`).

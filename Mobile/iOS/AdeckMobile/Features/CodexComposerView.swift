@@ -1,0 +1,603 @@
+import PhotosUI
+import SwiftUI
+import UIKit
+
+/// Floating Codex-style 24pt rounded composer pill supporting both active thread
+/// follow-ups (multi-image attachments, camera capture, clipboard paste, inline
+/// `@` / `/` / `$` autocomplete, skills, slash commands, quick commands, prompt
+/// history, voice dictation, stop + steer + follow-up queue, offline queueing)
+/// and new-thread launches (inline configuration chips).
+struct CodexComposerView<LeadingChips: View>: View {
+    @Binding var text: String
+    let placeholder: String
+    @Binding var isFocused: Bool
+    let isEffectivelyOffline: Bool
+    let isSending: Bool
+    let isAgentRunning: Bool
+    let isStopping: Bool
+    let canSend: Bool
+    let supportsAttachments: Bool
+    let isLoadingAttachment: Bool
+    var isEditable: Bool = true
+    let selectedSkill: RemoteAgentSkill?
+    var attachments: [CodexMobileComposerAttachment] = []
+    var completionHeader: String = ""
+    var completionItems: [CodexMobileCompletionItem] = []
+    var recentPrompts: [String] = []
+    let isDictationListening: Bool
+    var sendAccessibilityLabel: LocalizedStringKey? = nil
+    var caretUTF16: Binding<Int>? = nil
+    var requestedCaretUTF16: Binding<Int?>? = nil
+    var onRemoveSkill: (() -> Void)? = nil
+    var onOpenSkills: (() -> Void)? = nil
+    var onOpenSlashCommands: (() -> Void)? = nil
+    var onOpenQuickCommands: (() -> Void)? = nil
+    var onOpenPhotoPicker: (() -> Void)? = nil
+    var onOpenCamera: (() -> Void)? = nil
+    var onPasteImage: ((UIImage) -> Void)? = nil
+    var onInsertTrigger: ((String) -> Void)? = nil
+    var onSelectRecentPrompt: ((String) -> Void)? = nil
+    var onSelectCompletion: ((CodexMobileCompletionItem) -> Void)? = nil
+    var onDismissCompletion: (() -> Void)? = nil
+    var onPreviewAttachment: ((CodexMobileComposerAttachment) -> Void)? = nil
+    var onAnnotateAttachment: ((CodexMobileComposerAttachment) -> Void)? = nil
+    var onRemoveAttachment: ((UUID) -> Void)? = nil
+    var onHistoryUp: (() -> Bool)? = nil
+    var onHistoryDown: (() -> Bool)? = nil
+    var onToggleDictation: (() -> Void)? = nil
+    var onSend: () -> Void
+    var onSteerNow: (() -> Void)? = nil
+    var onStop: (() -> Void)? = nil
+    @ViewBuilder var leadingChips: () -> LeadingChips
+
+    @State private var inputHeight: CGFloat = 34
+    @State private var localCaret: Int = 0
+    @State private var localRequestedCaret: Int?
+
+    private var effectiveCaret: Binding<Int> {
+        caretUTF16 ?? $localCaret
+    }
+
+    private var effectiveRequestedCaret: Binding<Int?> {
+        requestedCaretUTF16 ?? $localRequestedCaret
+    }
+
+    private var hasPlusMenuItems: Bool {
+        onOpenPhotoPicker != nil
+            || onOpenCamera != nil
+            || onOpenSkills != nil
+            || onOpenSlashCommands != nil
+            || onOpenQuickCommands != nil
+            || onInsertTrigger != nil
+    }
+
+    private var canAddMoreImages: Bool {
+        supportsAttachments && attachments.count < 6 && !isEffectivelyOffline && !isSending && !isLoadingAttachment
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !completionItems.isEmpty, let onSelectCompletion {
+                inlineCompletionTray(onSelect: onSelectCompletion)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                if let selectedSkill {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wand.and.sparkles")
+                        Text("/\(selectedSkill.name.trimmingCharacters(in: CharacterSet(charactersIn: "/")))")
+                            .lineLimit(1)
+                        if let onRemoveSkill {
+                            Button(action: onRemoveSkill) {
+                                Image(systemName: "xmark.circle.fill")
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text("Remove selected skill"))
+                        }
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Theme.surfaceRaised)
+                    .clipShape(Capsule())
+                }
+
+                if !attachments.isEmpty {
+                    attachmentStrip
+                }
+
+                CodexGrowingTextView(
+                    text: $text,
+                    measuredHeight: $inputHeight,
+                    caretUTF16: effectiveCaret,
+                    requestedCaretUTF16: effectiveRequestedCaret,
+                    isFocused: $isFocused,
+                    placeholder: placeholder,
+                    isEditable: isEditable,
+                    isCompletionActive: !completionItems.isEmpty,
+                    onSubmit: { forceImmediate in
+                        if !completionItems.isEmpty, let first = completionItems.first, let onSelectCompletion {
+                            onSelectCompletion(first)
+                        } else if forceImmediate, isAgentRunning, let onSteerNow, canSend, !isSending, !isLoadingAttachment {
+                            onSteerNow()
+                        } else if canSend, !isSending, !isLoadingAttachment {
+                            onSend()
+                        }
+                    },
+                    onCompletionAccept: {
+                        if let first = completionItems.first, let onSelectCompletion {
+                            onSelectCompletion(first)
+                        }
+                    },
+                    onCompletionDismiss: {
+                        onDismissCompletion?()
+                    },
+                    onHistoryUp: {
+                        onHistoryUp?() ?? false
+                    },
+                    onHistoryDown: {
+                        onHistoryDown?() ?? false
+                    },
+                    onPasteImage: { image in
+                        if canAddMoreImages {
+                            onPasteImage?(image)
+                        }
+                    }
+                )
+                .frame(height: inputHeight)
+                .padding(.horizontal, 2)
+                .padding(.top, 2)
+
+                HStack(spacing: 7) {
+                    if hasPlusMenuItems {
+                        plusMenuButton
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            leadingChips()
+                        }
+                        .padding(.trailing, 12)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .mask(
+                        HStack(spacing: 0) {
+                            Rectangle()
+                            LinearGradient(
+                                colors: [.black, .clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: 14)
+                        }
+                    )
+
+                    if let onToggleDictation {
+                        Button(action: onToggleDictation) {
+                            Image(systemName: isDictationListening ? "mic.fill" : "mic")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(isDictationListening ? Theme.danger : Theme.textSecondary)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("Voice dictation"))
+                    }
+
+                    actionButtonCluster
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 9)
+            .background(Theme.composerSurface)
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.composerRadius, style: .continuous)
+                    .stroke(
+                        isFocused ? Theme.accent.opacity(0.45) : Theme.composerBorder,
+                        lineWidth: 1
+                    )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: Theme.composerRadius, style: .continuous))
+            .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+        }
+    }
+
+    // MARK: - Inline Autocomplete Tray (@ / $)
+
+    private func inlineCompletionTray(
+        onSelect: @escaping (CodexMobileCompletionItem) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(completionHeader)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                Spacer()
+                if let onDismissCompletion {
+                    Button(action: onDismissCompletion) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Dismiss suggestions"))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 7)
+            .padding(.bottom, 4)
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(completionItems) { item in
+                        Button {
+                            onSelect(item)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: item.iconName)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(width: 16)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.title)
+                                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(Theme.textPrimary)
+                                        .lineLimit(1)
+                                    if let subtitle = item.subtitle, !subtitle.isEmpty {
+                                        Text(subtitle)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Theme.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.bottom, 6)
+            }
+            .frame(maxHeight: 190)
+        }
+        .background(Theme.composerSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Theme.composerBorder, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.10), radius: 10, y: 3)
+    }
+
+    // MARK: - Multi-Image Attachment Strip
+
+    private var attachmentStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(attachments) { item in
+                    ZStack(alignment: .topTrailing) {
+                        ZStack(alignment: .bottomLeading) {
+                            Button {
+                                if let onPreviewAttachment {
+                                    onPreviewAttachment(item)
+                                } else {
+                                    onAnnotateAttachment?(item)
+                                }
+                            } label: {
+                                Image(uiImage: item.previewImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 58, height: 58)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(
+                                                item.isAnnotated ? Theme.attention : Theme.border,
+                                                lineWidth: item.isAnnotated ? 1.5 : 1
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text(onPreviewAttachment != nil ? "Preview image" : "Annotate Pins"))
+                            .contextMenu {
+                                if let onPreviewAttachment {
+                                    Button {
+                                        onPreviewAttachment(item)
+                                    } label: {
+                                        Label("Preview image", systemImage: "eye")
+                                    }
+                                }
+                                if let onAnnotateAttachment {
+                                    Button {
+                                        onAnnotateAttachment(item)
+                                    } label: {
+                                        Label("Annotate Pins", systemImage: "mappin.and.ellipse")
+                                    }
+                                }
+                                if let onRemoveAttachment {
+                                    Button(role: .destructive) {
+                                        onRemoveAttachment(item.id)
+                                    } label: {
+                                        Label("Remove attached image", systemImage: "trash")
+                                    }
+                                }
+                            }
+
+                            if let onAnnotateAttachment {
+                                Button {
+                                    onAnnotateAttachment(item)
+                                } label: {
+                                    Image(systemName: "mappin.and.ellipse")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(4)
+                                        .background(
+                                            (item.isAnnotated ? Theme.attention : Color.black.opacity(0.62)),
+                                            in: Circle()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .padding(4)
+                                .accessibilityLabel(Text("Annotate Pins"))
+                            }
+                        }
+
+                        if let onRemoveAttachment {
+                            Button {
+                                onRemoveAttachment(item.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 16))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, Color.black.opacity(0.72))
+                            }
+                            .buttonStyle(.plain)
+                            .offset(x: 4, y: -4)
+                            .accessibilityLabel(Text("Remove attached image"))
+                        }
+                    }
+                    .padding(.top, 4)
+                    .padding(.trailing, 4)
+                }
+
+                if canAddMoreImages, let onOpenPhotoPicker {
+                    Button(action: onOpenPhotoPicker) {
+                        VStack(spacing: 3) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("\(attachments.count)/6")
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        }
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 52, height: 58)
+                        .background(Theme.surfaceRaised.opacity(0.8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                    .accessibilityLabel(Text("Attach Photo"))
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    // MARK: - Plus Menu & Action Cluster
+
+    private var plusMenuButton: some View {
+        Menu {
+            if supportsAttachments, let onOpenPhotoPicker {
+                Button(action: onOpenPhotoPicker) {
+                    Label("Attach Photos", systemImage: "photo.on.rectangle.angled")
+                }
+                .disabled(!canAddMoreImages)
+            }
+            if supportsAttachments,
+               UIImagePickerController.isSourceTypeAvailable(.camera),
+               let onOpenCamera {
+                Button(action: onOpenCamera) {
+                    Label("Take Photo", systemImage: "camera")
+                }
+                .disabled(!canAddMoreImages)
+            }
+            if supportsAttachments,
+               UIPasteboard.general.hasImages,
+               let onPasteImage {
+                Button {
+                    if let img = UIPasteboard.general.image {
+                        onPasteImage(img)
+                    }
+                } label: {
+                    Label("Paste Image", systemImage: "doc.on.clipboard")
+                }
+                .disabled(!canAddMoreImages)
+            }
+
+            if onInsertTrigger != nil || onOpenSlashCommands != nil || onOpenSkills != nil {
+                Divider()
+            }
+
+            if let onInsertTrigger {
+                Button {
+                    onInsertTrigger("@")
+                } label: {
+                    Label("Mention File (@)", systemImage: "at")
+                }
+                .disabled(isEffectivelyOffline)
+            }
+            if let onOpenSlashCommands {
+                Button(action: onOpenSlashCommands) {
+                    Label("Slash Commands", systemImage: "command")
+                }
+            }
+            if let onOpenSkills {
+                Button(action: onOpenSkills) {
+                    Label("Skills", systemImage: "wand.and.sparkles")
+                }
+                .disabled(isEffectivelyOffline)
+            }
+            if let onOpenQuickCommands {
+                Button(action: onOpenQuickCommands) {
+                    Label("Quick Commands", systemImage: "bolt.horizontal")
+                }
+            }
+
+            if !recentPrompts.isEmpty, let onSelectRecentPrompt {
+                Divider()
+                Menu {
+                    ForEach(Array(recentPrompts.suffix(6).reversed().enumerated()), id: \.offset) { _, prompt in
+                        Button {
+                            onSelectRecentPrompt(prompt)
+                        } label: {
+                            Text(prompt)
+                                .lineLimit(1)
+                        }
+                    }
+                } label: {
+                    Label("Recent Prompts", systemImage: "clock.arrow.circlepath")
+                }
+            }
+        } label: {
+            Group {
+                if isLoadingAttachment {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Theme.textSecondary)
+                } else {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .frame(width: 30, height: 30)
+            .background(Theme.surfaceRaised)
+            .clipShape(Circle())
+        }
+        .accessibilityLabel(Text("Add attachment or command"))
+    }
+
+    @ViewBuilder
+    private var actionButtonCluster: some View {
+        let sendReady = canSend && !isSending && !isLoadingAttachment
+
+        HStack(spacing: 6) {
+            // Keep Stop ALWAYS accessible while the Agent is actively running.
+            if isAgentRunning && !isEffectivelyOffline, let onStop {
+                Button(action: onStop) {
+                    Group {
+                        if isStopping {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .background(Theme.danger.opacity(isStopping ? 0.6 : 0.92))
+                    .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isStopping)
+                .accessibilityLabel(Text("Stop"))
+            }
+
+            if isAgentRunning && !isEffectivelyOffline && sendReady, let onSteerNow {
+                Button(action: onSteerNow) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(Theme.surfaceRaised)
+                        .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Steer now"))
+            }
+
+            if !isAgentRunning || sendReady || isEffectivelyOffline {
+                Button {
+                    guard sendReady else { return }
+                    onSend()
+                } label: {
+                    Group {
+                        if isSending {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Theme.primaryActionForeground)
+                        } else {
+                            Image(
+                                systemName: (isEffectivelyOffline || isAgentRunning)
+                                    ? "clock.arrow.circlepath"
+                                    : "arrow.up"
+                            )
+                            .font(.system(size: 14.5, weight: .bold))
+                            .foregroundStyle(
+                                sendReady
+                                    ? (isEffectivelyOffline ? Color.white : Theme.primaryActionForeground)
+                                    : Theme.textTertiary
+                            )
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .background(
+                        sendReady
+                            ? (isEffectivelyOffline ? Theme.warning : Theme.primaryActionFill)
+                            : Theme.surfaceRaised
+                    )
+                    .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!sendReady)
+                .accessibilityLabel(
+                    sendAccessibilityLabel.map { Text($0) }
+                        ?? (isEffectivelyOffline
+                            ? Text("Queue message")
+                            : (isAgentRunning ? Text("Queue follow-up") : Text("Send")))
+                )
+            }
+        }
+    }
+}
+
+/// Compact pill chip used inside the Codex composer footer (model, effort, mode, agent, workspace).
+struct CodexComposerChipLabel: View {
+    let icon: String
+    let text: String
+    var showChevron: Bool = false
+    var tint: Color? = nil
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .medium))
+            Text(text)
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+            if showChevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+            }
+        }
+        .foregroundStyle(tint ?? Theme.textSecondary)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5.5)
+        .background((tint?.opacity(0.14)) ?? Theme.surfaceRaised.opacity(0.85))
+        .clipShape(Capsule())
+    }
+}

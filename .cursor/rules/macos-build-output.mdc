@@ -1,0 +1,15 @@
+---
+description: Explicit macOS full builds must use build.sh (Zig 0.17.0) and publish to out/mac/Adeck.app
+globs:
+  - "Desktop/**"
+alwaysApply: false
+---
+
+# macOS Build Output (`out/mac/Adeck.app`)
+
+Follow `Rules/desktop-app.md` as the canonical rule:
+
+- **Explicit builds only**: Do not build the full `Adeck.app` bundle automatically for routine edits; type-check or run focused unit tests on modified modules instead.
+- **Sync first**: Before every explicit full build or release compile, run `git fetch origin && git pull --ff-only origin $(git branch --show-current)`.
+- **Use the canonical wrapper**: Run `.agents/skills/build-macos-app/build.sh` from the repository root (pins Zig 0.17.0, applies the Xcode 26.x SDK shim, and publishes to `out/mac/Adeck.app`). A bare `zig build` fails on this machine.
+- Treat `Desktop/Vendor/ghostty/zig-out/` and `Desktop/Mac/build/` as internal staging only; verify freshness against `out/mac/Adeck.app/Contents/MacOS/adeck`.

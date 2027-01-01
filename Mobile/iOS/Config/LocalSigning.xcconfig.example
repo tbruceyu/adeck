@@ -1,0 +1,3 @@
+// Copy to LocalSigning.xcconfig and replace with the team shown in Xcode.
+// This local file is ignored by Git. Never commit your actual team identifier.
+DEVELOPMENT_TEAM = YOURTEAMID

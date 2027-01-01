@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "Adeck 使用相机拍摄照片并作为附件发送给 Agent。";
+"NSLocalNetworkUsageDescription" = "Adeck 使用本地网络与你的 Mac 建立低延迟直连终端会话。";
+"NSMicrophoneUsageDescription" = "Adeck 使用麦克风进行语音输入，以便快速录入 Agent 提示词和终端命令。";
+"NSSpeechRecognitionUsageDescription" = "Adeck 使用语音识别将你的语音实时转写为 Agent 提示词和终端命令。";
+"NSPhotoLibraryAddUsageDescription" = "当你选择保存图片时，Adeck 会将图片保存到你的相册。";

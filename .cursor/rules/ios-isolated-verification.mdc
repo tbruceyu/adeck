@@ -1,0 +1,14 @@
+---
+description: Isolated iOS build, unit test, and Mac-paired remote verification guidelines
+globs:
+  - "Mobile/iOS/**"
+alwaysApply: false
+---
+
+# Isolated iOS Verification
+
+Follow `.agents/rules/ios-isolated-verification.md` as the canonical rule.
+
+- Build the `arm64` iOS simulator `.app` bundle using `-destination 'generic/platform=iOS Simulator'` with `CODE_SIGNING_ALLOWED=NO`.
+- Run live UI/runtime verification using an isolated local iOS runner (following any machine-local user rules) and release temporary device sessions immediately when finished.
+- When verifying iOS + Mac remote flows together, pair with the isolated Debug Mac (`out/mac/Adeck.app`) and never disrupt `/Applications/Adeck.app`.

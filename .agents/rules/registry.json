@@ -1,0 +1,621 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-26",
+  "rules": [
+    {
+      "id": "R-DEVELOPMENT",
+      "title": "Monorepo Development & Change Discipline",
+      "category": "repository",
+      "path": "Rules/development.md",
+      "watched_globs": [
+        "AGENTS.md",
+        "Rules/**",
+        "AdeckDaemon/AGENTS.md",
+        "AdeckDaemon/Cargo.toml",
+        "Desktop/Mac/AdeckKit/Package.swift",
+        "Mobile/iOS/project.yml",
+        ".gitconfig.example",
+        ".agents/scripts/check-git-identity.sh"
+      ],
+      "update_triggers": [
+        "Subproject ownership boundaries, Rust/Swift modularization limits, or cross-project contract rules change",
+        "Validation commands, performance discipline, or commit/push workflow changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "AdeckDaemon/AGENTS.md"
+      ]
+    },
+    {
+      "id": "R-DESKTOP-APP",
+      "title": "macOS Desktop Build, Release & Architecture Rules",
+      "category": "repository",
+      "path": "Rules/desktop-app.md",
+      "watched_globs": [
+        "Desktop/AGENTS.md",
+        "Desktop/Mac/dist/**",
+        "Desktop/Vendor/ghostty/build.zig",
+        "Desktop/Vendor/ghostty/build.zig.zon",
+        ".agents/skills/build-macos-app/**",
+        "Desktop/Mac/Sources/App/**"
+      ],
+      "update_triggers": [
+        "macOS build wrapper, Zig/SDK pinning, or out/mac/Adeck.app delivery contract changes",
+        "Release signing identity, local Sparkle upgrade flow, or AdeckDaemon protocol boundary changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        ".cursor/rules/macos-build-output.mdc",
+        ".cursor/rules/release-explicit-only.mdc",
+        ".cursor/rules/commit-push-on-build.mdc"
+      ]
+    },
+    {
+      "id": "R-REMOTE-ACCESS",
+      "title": "Cross-Project Remote Terminal Contract",
+      "category": "repository",
+      "path": "Rules/remote-access.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/RemoteAccess/**",
+        "AdeckDaemon/crates/adeck-gateway/**",
+        "AdeckDaemon/crates/adeck-protocol/**",
+        "Mobile/iOS/AdeckMobile/Networking/**",
+        "Mobile/iOS/AdeckMobile/Models/**"
+      ],
+      "update_triggers": [
+        "Remote-access HTTP/WebSocket/WebRTC signaling, E2EE, auth, or frame contracts change",
+        "Client-server ownership or session-routing invariants change"
+      ],
+      "mirrors": []
+    },
+    {
+      "id": "R-DEPLOYMENT",
+      "title": "Deployment Targets, Release & Publication Safeguards",
+      "category": "repository",
+      "path": "Rules/deployment.md",
+      "watched_globs": [
+        ".agents/skills/deploy/**",
+        "Desktop/Mac/dist/**"
+      ],
+      "update_triggers": [
+        "Deploy targets, server topology, notarization/stapling, or Sparkle appcast release steps change"
+      ],
+      "mirrors": [
+        ".agents/skills/deploy/SKILL.md"
+      ]
+    },
+    {
+      "id": "R-RULE-MAINTENANCE",
+      "title": "Automatic Rule Maintenance & Post-Change Sync",
+      "category": "governance",
+      "path": ".agents/rules/rule-maintenance-and-auto-sync.md",
+      "watched_globs": [
+        ".agents/rules/**",
+        ".agents/scripts/check-rules-sync.py",
+        "Rules/**",
+        ".cursor/rules/**",
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Desktop/Mac/AGENTS.md",
+        "AdeckDaemon/AGENTS.md",
+        "Mobile/iOS/AGENTS.md"
+      ],
+      "update_triggers": [
+        "A rule file is added, renamed, removed, or re-scoped",
+        "Rule-sync script flags, registry schema, or post-change sync workflow changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Rules/README.md",
+        ".cursor/rules/rule-auto-sync.mdc"
+      ]
+    },
+    {
+      "id": "R-TEST-PIPELINE",
+      "title": "Automated Test Pipeline & Case Maintenance",
+      "category": "governance",
+      "path": ".agents/rules/automated-test-pipeline.md",
+      "watched_globs": [
+        "Testing/pipeline/**",
+        "Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json",
+        "Desktop/Mac/Sources/Features/AgentControl/**",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgent*",
+        "Desktop/Mac/Sources/Features/AdeckDaemon/**"
+      ],
+      "update_triggers": [
+        "Test pipeline stages, L1/L2 runners, mock agent engine, or cases.json schema change",
+        "Tracked feature areas or pre-commit verification commands change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Rules/development.md"
+      ]
+    },
+    {
+      "id": "R-INTERACTIONS",
+      "title": "Complete Feature Interactions, Shortcut Hints & Title Disambiguation",
+      "category": "desktop-ui",
+      "path": ".agents/rules/complete-feature-interactions.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Helpers/ShortcutTooltipFormatter.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionTitleStore.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgent*",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionDetail.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentHistorySidebar.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentDrawerComposerView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VerticalTabRail*.swift",
+        "Desktop/Mac/Sources/Features/Terminal/DiffReview*.swift",
+        "Desktop/Mac/Sources/Features/Terminal/WincGitChangesView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/GitLogWindow.swift",
+        "Desktop/Mac/Sources/Features/Terminal/GitConflictResolverWindow.swift",
+        "Desktop/Mac/Sources/Features/AdeckDaemon/**",
+        "Desktop/Mac/Sources/Features/AgenticLauncher/ALController.swift",
+        "Desktop/Mac/Sources/Ghostty/Surface View/SurfaceView_AppKit.swift",
+        "Desktop/Vendor/ghostty/src/terminal/table.zig"
+      ],
+      "update_triggers": [
+        "A new UI surface, toolbar action, context menu pattern, or picker interaction standard is introduced",
+        "Keyboard shortcut tooltip formatting (`ShortcutTooltipFormatter`) or session title sanitization (`AgentSessionTitleStore`) rules evolve",
+        "Terminal table detection, double/triple-click selection, or table context menu copy semantics change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md"
+      ]
+    },
+    {
+      "id": "R-DESKTOP-PARADIGM",
+      "title": "macOS Desktop Interaction Paradigm",
+      "category": "desktop-ui",
+      "path": ".agents/rules/desktop-interaction-paradigm.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/Window Styles/**",
+        "Desktop/Mac/Sources/Features/Terminal/TerminalWorkspaceHostView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/EmbeddedToolTabs.swift",
+        "Desktop/Mac/Sources/Features/Update/**",
+        "Desktop/Mac/Sources/Features/Settings/**",
+        "Desktop/Mac/Sources/Features/QuickTerminal/**"
+      ],
+      "update_triggers": [
+        "Native macOS window archetypes, titlebar chrome, focus acquisition/restoration, or shortcut hint standards change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md"
+      ]
+    },
+    {
+      "id": "R-WINDOW-SCOPE",
+      "title": "Window Ownership Scope & Tab Layering",
+      "category": "desktop-ui",
+      "path": ".agents/rules/window-scope-and-tab-layering.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/Window Styles/**",
+        "Desktop/Mac/Sources/Features/Terminal/TerminalController.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TabGroupChromeCoordinator.swift",
+        "Desktop/Mac/Sources/Features/Update/**",
+        "Desktop/Mac/Sources/Features/GlobalStatus/**",
+        "Desktop/Mac/Sources/Features/Settings/**"
+      ],
+      "update_triggers": [
+        "App-wide vs single-tab window attachment, floating level yielding, or full-screen Space behavior changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md"
+      ]
+    },
+    {
+      "id": "R-WINDOW-THEME",
+      "title": "Adaptive Window & Surface Theme Support",
+      "category": "desktop-ui",
+      "path": ".agents/rules/window-theme-support.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/WincEditor/**",
+        "Desktop/Mac/Sources/Features/FilePreview/**",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentCreationView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionDetail.swift",
+        "Desktop/Mac/Sources/Features/Terminal/DiffReviewWindow.swift",
+        "Desktop/Mac/Sources/Features/Terminal/GitLogWindow.swift",
+        "Desktop/Mac/Sources/Features/Terminal/GitConflictResolverWindow.swift"
+      ],
+      "update_triggers": [
+        "Theme propagation, light/dark adaptive palette tokens, or search-input auto-focus mechanisms change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md"
+      ]
+    },
+    {
+      "id": "R-BRAND-HIGHLIGHT",
+      "title": "Canonical Crisp Sky-Cyan Brand Highlight Color (AdeckHighlight)",
+      "category": "desktop-ui",
+      "path": ".agents/rules/brand-highlight-color.md",
+      "watched_globs": [
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AdeckHighlight.swift",
+        "Desktop/Mac/AdeckKit/Tests/AdeckCoreTests/AdeckHighlightTests.swift",
+        "Desktop/Mac/Assets.xcassets/AccentColor.colorset/**",
+        "Mobile/iOS/AdeckMobile/Resources/Assets.xcassets/AccentColor.colorset/**",
+        "Mobile/iOS/AdeckMobile/Theme/Theme.swift",
+        "Desktop/Vendor/winc-embed/src/palette.rs"
+      ],
+      "update_triggers": [
+        "Canonical brand highlight sRGB/hex tokens, AdeckHighlight API, or cross-surface accent palettes change",
+        "Highlight contrast requirements or carve-out rules evolve across macOS, iOS, Winc, or Web"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md",
+        ".agents/rules/window-theme-support.md"
+      ]
+    },
+    {
+      "id": "R-WINC-RENDERING",
+      "title": "Winc Embedded Engine for Text, Code, Diff & Markdown Rendering",
+      "category": "desktop-ui",
+      "path": ".agents/rules/winc-text-rendering.md",
+      "watched_globs": [
+        "Desktop/Vendor/winc-embed/**",
+        "Desktop/Mac/Sources/Features/WincEditor/**",
+        "Desktop/Mac/Sources/Features/FilePreview/**"
+      ],
+      "update_triggers": [
+        "Winc embed C-ABI/FFI surface, WincEditorView/WincEditorController usage, or supported preview/diff/merge modes change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md"
+      ]
+    },
+    {
+      "id": "R-SECONDARY-ESCAPE",
+      "title": "Layered Escape Dismissal for Secondary Windows & Panels",
+      "category": "desktop-ui",
+      "path": ".agents/rules/secondary-window-escape.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Helpers/*Escape*",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionDetail.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentSessionSupport.swift",
+        "Desktop/Mac/Sources/Features/AgenticLauncher/ALController.swift",
+        "Desktop/Mac/Sources/Features/AdeckDaemon/AdeckDaemonWindowController.swift"
+      ],
+      "update_triggers": [
+        "Layered Escape dismissal precedence or terminal Escape passthrough contracts change"
+      ],
+      "mirrors": [
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md"
+      ]
+    },
+    {
+      "id": "R-SELECTABLE-COPY",
+      "title": "Selectable Text Cmd+C Copy Fidelity",
+      "category": "desktop-ui",
+      "path": ".agents/rules/selectable-text-copy.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/App/AppDelegate.swift",
+        "Desktop/Mac/Sources/Helpers/*Shortcut*",
+        "Desktop/Mac/Sources/Features/WincEditor/WincInlineMarkdownView.swift",
+        "Desktop/Mac/Sources/Features/WincEditor/WincConversationView.swift"
+      ],
+      "update_triggers": [
+        "StandardTextEditingShortcuts routing or Edit menu text-input shortcut synchronization changes"
+      ],
+      "mirrors": [
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md"
+      ]
+    },
+    {
+      "id": "R-LOCALIZATION",
+      "title": "English & Simplified Chinese Localization Discipline",
+      "category": "desktop-ui",
+      "path": ".agents/rules/localize-all-strings.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Localizable.xcstrings",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/L10n.swift",
+        ".agents/scripts/check-localizations.sh"
+      ],
+      "update_triggers": [
+        "New localization catalogs, terminology conventions, or check-localizations.sh rules are added"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md",
+        ".cursor/rules/localize-all-strings.mdc"
+      ]
+    },
+    {
+      "id": "R-DAEMON-AGENT-SOURCE",
+      "title": "AdeckDaemon Sole Agent Session & Protocol Source (Red Line)",
+      "category": "architecture",
+      "path": ".agents/rules/adeck-daemon-sole-agent-source.md",
+      "watched_globs": [
+        "AdeckDaemon/crates/adeck-agent-core/**",
+        "AdeckDaemon/crates/adeck-daemon/src/agent_api.rs",
+        "AdeckDaemon/crates/adeck-daemon/src/remote_host.rs",
+        "AdeckDaemon/crates/adeck-daemon/src/provider_registry.rs",
+        "AdeckDaemon/crates/adeck-daemon/src/api.rs",
+        "Desktop/Mac/Sources/Features/RemoteAccess/RemoteAgentDetailService.swift",
+        "Desktop/Mac/Sources/Features/RemoteAccess/RemoteAccessController.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionDetail.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentHistorySidebar.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentLaunchFlagsExtractor.swift",
+        "Desktop/Mac/Sources/Features/Terminal/BaseTerminalController.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TokenUsageAggregator.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckCore/AdeckDaemonStoreClient.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckCore/JSONLTailer.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState*.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/HookServer.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/SessionTitleStore.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/Antigravity*.swift",
+        "Mobile/iOS/AdeckMobile/Networking/MobileAgentObserver.swift"
+      ],
+      "update_triggers": [
+        "Agent session discovery, resume/PID identity resolution, transcript location, or transcript/turn/tool/diff parsing ownership changes",
+        "A new Agent detail, session list, or transcript endpoint is added or migrated from upper layers down into adeck-daemon / adeck-agent-core"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Desktop/Mac/AGENTS.md",
+        "AdeckDaemon/AGENTS.md",
+        "Mobile/iOS/AGENTS.md",
+        "Rules/desktop-app.md",
+        "Rules/development.md",
+        ".cursor/rules/adeck-daemon-sole-agent-source.mdc"
+      ]
+    },
+    {
+      "id": "R-CONCURRENCY-LOGGING",
+      "title": "Concurrency, Main-Thread Responsiveness & Logging Discipline",
+      "category": "architecture",
+      "path": ".agents/rules/concurrency-and-logging.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/AdeckDaemonAgentClient.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckCore/AdeckDaemonStoreClient.swift",
+        ".agents/scripts/check-code-boundaries.py",
+        ".agents/scripts/code-boundary-baseline.json"
+      ],
+      "update_triggers": [
+        "Main-thread sync transport guardrails, DispatchSemaphore ban, OSLog/tracing logging discipline, or code-boundary static gate baseline changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Desktop/Mac/AGENTS.md",
+        "AdeckDaemon/AGENTS.md",
+        "Rules/development.md",
+        "Rules/desktop-app.md"
+      ]
+    },
+    {
+      "id": "R-METRICS-SSOT",
+      "title": "Single Source of Truth for Shared Metrics & Live State",
+      "category": "architecture",
+      "path": ".agents/rules/single-source-of-truth-metrics.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/GlobalStatus/**",
+        "Desktop/Mac/Sources/Features/Terminal/TokenUsageAggregator.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift",
+        "Desktop/Mac/Sources/Features/Terminal/TabHoverDetailCard.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AdeckHUDManager.swift"
+      ],
+      "update_triggers": [
+        "A new shared metric domain or canonical store/aggregator is introduced or moved",
+        "Resource, token, quota, or session-count calculation methodology changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Rules/development.md",
+        "Rules/desktop-app.md",
+        ".cursor/rules/single-source-of-truth-metrics.mdc"
+      ]
+    },
+    {
+      "id": "R-CLI-SETTINGS",
+      "title": "CLI-Configurable Settings Registry Parity",
+      "category": "architecture",
+      "path": ".agents/rules/cli-configurable-settings.md",
+      "watched_globs": [
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AdeckSettingsRegistry.swift",
+        "Desktop/Mac/AdeckKit/Tests/AdeckCoreTests/AdeckSettingsRegistryTests.swift",
+        "Desktop/Mac/Sources/Features/Settings/**",
+        "Desktop/Mac/Sources/Features/AgentControl/AgentControlServer.swift"
+      ],
+      "update_triggers": [
+        "Setting registration conventions, SettingEffectTiming semantics, or `adeck +ctl config` contract changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Rules/desktop-app.md"
+      ]
+    },
+    {
+      "id": "R-IOS-ISOLATED",
+      "title": "Isolated iOS Build & Runtime Verification",
+      "category": "mobile",
+      "path": ".agents/rules/ios-isolated-verification.md",
+      "watched_globs": [
+        "Mobile/iOS/project.yml",
+        "Mobile/iOS/AGENTS.md",
+        ".agents/rules/ios-isolated-verification.md",
+        ".cursor/rules/ios-isolated-verification.mdc"
+      ],
+      "update_triggers": [
+        "Isolated iOS simulator build, unit test, or Mac-paired remote verification workflow changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        ".cursor/rules/ios-isolated-verification.mdc"
+      ]
+    },
+    {
+      "id": "R-OPEN-SOURCE-SANITIZATION",
+      "title": "Open-Source Privacy, Secret Hygiene & Sanitization",
+      "category": "governance",
+      "path": ".agents/rules/open-source-sanitization.md",
+      "watched_globs": [
+        ".gitignore",
+        ".agents/rules/open-source-sanitization.md",
+        ".cursor/rules/open-source-sanitization.mdc",
+        ".agents/scripts/check-sensitive-leaks.py"
+      ],
+      "update_triggers": [
+        "Ignored secret/local file patterns, placeholder allowlists, or check-sensitive-leaks.py rules change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Rules/development.md",
+        ".cursor/rules/open-source-sanitization.mdc"
+      ]
+    },
+    {
+      "id": "R-AGENT-INPUT",
+      "title": "Agent Input Immediate Optimistic Send & Non-Blocking Delivery",
+      "category": "architecture",
+      "path": ".agents/rules/agent-input-optimistic-send.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/AgentDrawerComposerView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionDetail.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentCreationView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentStreamingSessionView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentSessionSupport.swift",
+        "Desktop/Mac/Sources/Features/AdeckDaemon/AdeckDaemonStore.swift",
+        "Desktop/Mac/Sources/Features/AdeckDaemon/AdeckDaemonChatView.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/Channels/ChannelCoordinator.swift",
+        "Desktop/Mac/Sources/Features/AgentControl/AgentControlServer.swift",
+        "Mobile/iOS/AdeckMobile/Features/CodexWorkspaceShellView.swift",
+        "Mobile/iOS/AdeckMobile/Features/CodexComposerView.swift",
+        "Mobile/iOS/AdeckMobile/Models/AgentThreadTimelineReconciler.swift",
+        "Mobile/iOS/AdeckMobile/Networking/MobileAgentObserver.swift",
+        "Mobile/iOS/AdeckMobile/Features/BotChatSheet.swift",
+        "Mobile/iOS/AdeckMobile/Networking/MobileBotObserver.swift"
+      ],
+      "update_triggers": [
+        "Any user input surface (new-session launch, follow-up, steer, Bot chat, or future composer) submit flow, optimistic message reconciliation, draft restoration, or force-steer delivery contract changes"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Mobile/iOS/AGENTS.md"
+      ]
+    },
+    {
+      "id": "R-AGENT-CAPABILITIES",
+      "title": "CLI Agent Capabilities Matrix & Onboarding Checklist",
+      "category": "living-spec",
+      "path": "docs/agent-capabilities.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json",
+        "Desktop/Mac/Sources/Features/Terminal/AgentComposerCore.swift",
+        "Desktop/Mac/Sources/Features/AgenticLauncher/ALAgentCatalog.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentDrawerComposerView.swift",
+        "Desktop/Mac/Sources/Features/Terminal/VisualAgentSessionSupport.swift",
+        "Mobile/iOS/AdeckMobile/Features/CodexComposerEngine.swift",
+        "AdeckDaemon/assets/cli-adapters.toml"
+      ],
+      "update_triggers": [
+        "A CLI Agent is added, renamed, or gains/changes model catalog, effort, permission mode, built-in slash commands, composer parity, transcript parsing, or lifecycle capabilities"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md"
+      ]
+    },
+    {
+      "id": "R-SESSION-RESTORE",
+      "title": "Session Restoration & Upgrade-Only Agent Auto-Resume Contract",
+      "category": "living-spec",
+      "path": "docs/session-restore-and-agent-auto-resume.md",
+      "watched_globs": [
+        "Desktop/Mac/Sources/Features/Terminal/SessionPersistence.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentAutoResumeScheduler.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentHibernationController.swift",
+        "Desktop/Mac/Sources/Features/Update/UpdateHandoverCoordinator.swift"
+      ],
+      "update_triggers": [
+        "Session restore eligibility, upgrade handover markers, hibernated tab wake-up, or non-auto-resume invariants change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md"
+      ]
+    },
+    {
+      "id": "R-RUST-FFI-SAFETY",
+      "title": "Rust & C-FFI Safety Standards",
+      "category": "architecture",
+      "path": ".agents/rules/rust-ffi-safety.md",
+      "watched_globs": [
+        "AdeckDaemon/Cargo.toml",
+        "AdeckDaemon/crates/adeck-agent-core/src/ffi.rs",
+        "AdeckDaemon/crates/adeck-remote-core-ffi/src/**",
+        "AdeckDaemon/crates/adeck-protocol/src/e2ee.rs",
+        "Desktop/AdeckDeskCore/Cargo.toml",
+        "Desktop/AdeckDeskCore/crates/**",
+        "Desktop/Vendor/winc-embed/src/**",
+        ".agents/rules/rust-ffi-safety.md",
+        ".agents/skills/rust-ffi-craft/SKILL.md",
+        ".github/workflows/ci.yml"
+      ],
+      "update_triggers": [
+        "Rust unsafe/FFI invariants, error-handling policies, Tokio resource limits, or Clippy CI gates change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "AdeckDaemon/AGENTS.md"
+      ]
+    },
+    {
+      "id": "R-SWIFT-CONCURRENCY",
+      "title": "Swift 6 Concurrency, Memory & Safety Standards",
+      "category": "architecture",
+      "path": ".agents/rules/swift-concurrency-safety.md",
+      "watched_globs": [
+        "Desktop/Mac/AdeckKit/Package.swift",
+        "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState*.swift",
+        "Desktop/Mac/Sources/Features/RemoteAccess/**",
+        "Mobile/iOS/project.yml",
+        "Mobile/iOS/AdeckMobile/Networking/**",
+        ".agents/rules/swift-concurrency-safety.md",
+        ".agents/skills/swift-craft/SKILL.md"
+      ],
+      "update_triggers": [
+        "Swift 6 strict concurrency boundaries, Task lifecycle cancellation, Keychain secret handling, or SwiftUI memory reclamation standards change"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Mobile/iOS/AGENTS.md"
+      ]
+    },
+    {
+      "id": "R-DESIGN-SYSTEM",
+      "title": "Adeck Visual Design System & Native UI Craft",
+      "category": "desktop-ui",
+      "path": "docs/DESIGN.md",
+      "watched_globs": [
+        "docs/DESIGN.md",
+        ".agents/skills/macos-ui-craft/SKILL.md"
+      ],
+      "update_triggers": [
+        "Visual design tokens, spatial rhythm, concentric corner radii, Liquid Glass usage boundaries, or motion physics guidelines evolve"
+      ],
+      "mirrors": [
+        "AGENTS.md"
+      ]
+    }
+  ]
+}

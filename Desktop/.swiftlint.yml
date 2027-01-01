@@ -1,0 +1,2 @@
+included: Mac
+child_config: Mac/.swiftlint.yml

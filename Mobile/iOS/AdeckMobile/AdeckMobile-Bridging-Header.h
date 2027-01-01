@@ -1,0 +1,6 @@
+#ifndef ADECK_MOBILE_BRIDGING_HEADER_H
+#define ADECK_MOBILE_BRIDGING_HEADER_H
+
+#include "adeck_remote_core.h"
+
+#endif /* ADECK_MOBILE_BRIDGING_HEADER_H */

@@ -1,0 +1,52 @@
+/* No comment provided by engineer. */
+"Adeck Surface Identifier" = "Adeck 终端标识符";
+
+/* Bundle display name */
+"CFBundleDisplayName" = "Adeck";
+
+/* Bundle name */
+"CFBundleName" = "Adeck";
+
+/* Privacy - AppleEvents Sending Usage Description */
+"NSAppleEventsUsageDescription" = "在 Adeck 中运行的程序想要使用 AppleScript。";
+
+/* Privacy - Bluetooth Always Usage Description */
+"NSBluetoothAlwaysUsageDescription" = "Adeck 中运行的程序想要使用蓝牙。";
+
+/* Privacy - Calendars Usage Description */
+
+/* Privacy - Camera Usage Description */
+"NSCameraUsageDescription" = "Adeck 中运行的程序想要使用相机。";
+
+/* Privacy - Contacts Usage Description */
+"NSContactsUsageDescription" = "Adeck 中运行的程序想要访问您的联系人。";
+
+/* Copyright (human-readable) */
+"NSHumanReadableCopyright" = "Copyright © 2026 Adeck. 基于 Apache-2.0 协议许可。";
+
+/* Privacy - Local Network Usage Description */
+"NSLocalNetworkUsageDescription" = "Adeck 中运行的程序想要访问本地网络。";
+
+/* Privacy - Location Temporary Usage Description Dictionary */
+"NSLocationTemporaryUsageDescriptionDictionary" = "Adeck 中运行的程序想要暂时使用您的位置。";
+
+/* Privacy - Location Usage Description */
+"NSLocationUsageDescription" = "Adeck 中运行的程序想要访问您的位置信息。";
+
+/* Privacy - Microphone Usage Description */
+"NSMicrophoneUsageDescription" = "Adeck 中运行的程序想要使用您的麦克风。";
+
+/* Privacy - Motion Usage Description */
+"NSMotionUsageDescription" = "Adeck 中运行的程序想要访问运动数据。";
+
+/* Privacy - Photo Library Usage Description */
+"NSPhotoLibraryUsageDescription" = "Adeck 中运行的程序想要访问您的照片库。";
+
+/* Privacy - Reminders Usage Description */
+"NSRemindersUsageDescription" = "Adeck 中运行的程序想要访问您的提醒。";
+
+/* Privacy - Speech Recognition Usage Description */
+"NSSpeechRecognitionUsageDescription" = "Adeck 中运行的程序想要使用语音识别。";
+
+/* Privacy - System Administration Usage Description */
+"NSSystemAdministrationUsageDescription" = "在 Adeck 中运行的程序需要提升的权限。";

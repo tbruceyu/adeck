@@ -1,0 +1,80 @@
+.DS_Store
+.idea/
+.vscode/
+.adeck/
+/.gitconfig
+/.sensitive-patterns.local
+/out/
+/macos/
+
+# Secrets, keys, certificates, and local environment overrides (never commit)
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+*.mobileprovision
+*.certSigningRequest
+*.keystore
+*.jks
+*.local.xcconfig
+*.local.json
+*.local.toml
+
+# Private non-open-source companion repositories (e.g., Private/Cloud -> adeck-cloud)
+/Private/
+
+# macOS desktop build artifacts and caches
+Desktop/Vendor/ghostty/zig-out/
+Desktop/Vendor/ghostty/zig-cache/
+Desktop/Vendor/ghostty/.zig-cache/
+Desktop/Vendor/ghostty/zig-pkg/
+Desktop/Mac/build/
+Desktop/Mac/DerivedData/
+Desktop/Mac/AdeckKit/.build/
+Desktop/Mac/Vendor/WincEmbed/
+Desktop/Mac/Vendor/AdeckDeskCore/
+Desktop/Mac/Vendor/AgentCore/
+Desktop/AdeckDeskCore/target/
+Desktop/Vendor/winc-embed/target/
+Desktop/**/*.xcworkspace/xcuserdata/
+Desktop/**/*.xcodeproj/xcuserdata/
+Desktop/**/*.xcuserstate
+Adeck.xcworkspace/xcuserdata/
+Adeck.xcworkspace/xcshareddata/swiftpm/
+*.xcuserstate
+
+# Local release and verification scratch files
+*.dmg
+*.zip
+*.xcarchive
+*.notarytool-log.json
+
+# Mobile
+Mobile/iOS/build/
+Mobile/iOS/DerivedData/
+Mobile/iOS/Vendor/
+Mobile/iOS/*.xcworkspace/xcuserdata/
+Mobile/iOS/*.xcodeproj/xcuserdata/
+Mobile/iOS/*.xcodeproj/project.xcworkspace/xcuserdata/
+Mobile/iOS/*.xcuserstate
+Mobile/iOS/Config/LocalSigning.xcconfig
+Mobile/iOS/Config/LocalDevice.env
+
+# AdeckDaemon standalone Rust daemon
+AdeckDaemon/target/
+
+# Local agent scratch space and test caches (never commit)
+/tmp/
+/.claude/
+.pytest_cache/
+default.profraw
+Testing/**/__pycache__/
+Testing/**/*.py[cod]
+.agents/**/__pycache__/
+.agents/**/*.py[cod]

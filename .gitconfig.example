@@ -1,0 +1,7 @@
+# Copy this file to `.gitconfig` at the repository root (gitignored), fill in
+# your own commit identity, and run once to link it and block global fallback:
+#   .agents/scripts/check-git-identity.sh --init
+
+[user]
+	name = Your Name
+	email = you@example.com

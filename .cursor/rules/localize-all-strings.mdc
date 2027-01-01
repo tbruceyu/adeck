@@ -1,0 +1,17 @@
+---
+description: All user-visible strings must ship with English and Simplified Chinese
+alwaysApply: true
+---
+
+# All User-Visible Text Must Support English and Simplified Chinese
+
+Follow `.agents/rules/localize-all-strings.md` as the canonical rule — including its
+AI Agent domain glossary, context-first translation checks, and compact UI length
+discipline. Every visible string must ship with natural English and Simplified Chinese
+in the same change across `Desktop/Mac/Sources/Localizable.xcstrings`,
+`Desktop/Mac/AdeckKit/Sources/AdeckHUD/L10n.swift`, and
+`Mobile/iOS/AdeckMobile/Resources/Localizable.xcstrings`. Always inspect the UI call
+site before translating ambiguous words, avoid machine-translated terms (such as
+`成绩单`, `代理` for AI Agent, `方向盘`, `转弯`, `工作智能体`, `工作树`), keep compact
+buttons/pills concise, preserve placeholders, and run
+`.agents/scripts/check-localizations.sh` before finishing.

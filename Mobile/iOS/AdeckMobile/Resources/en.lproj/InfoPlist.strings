@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "Adeck uses the camera to capture photos and attach them to Agent prompts.";
+"NSLocalNetworkUsageDescription" = "Adeck uses the local network to connect directly to your Mac and establish low-latency peer-to-peer terminal sessions.";
+"NSMicrophoneUsageDescription" = "Adeck uses the microphone for voice dictation into Agent prompts and terminal commands.";
+"NSSpeechRecognitionUsageDescription" = "Adeck uses speech recognition to transcribe voice dictation into Agent prompts and terminal commands.";
+"NSPhotoLibraryAddUsageDescription" = "Adeck saves downloaded or annotated images to your Photos library when you choose to save them.";

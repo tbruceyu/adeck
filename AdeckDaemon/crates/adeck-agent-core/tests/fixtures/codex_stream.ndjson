@@ -1,0 +1,10 @@
+{"type":"thread.started","thread_id":"codex-golden-1","model":"gpt-5.4"}
+{"type":"item.started","item":{"id":"reason-1","type":"reasoning","text":"Planning shell check"}}
+{"type":"item.completed","item":{"id":"reason-1","type":"reasoning","text":"Planning shell check"}}
+{"type":"item.started","item":{"id":"cmd-1","type":"command_execution","command":"rg -n cursor broker.rs"}}
+{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","command":"rg -n cursor broker.rs","aggregated_output":"broker.rs:42","exit_code":0}}
+{"type":"item.started","item":{"id":"collab-1","type":"collab_tool_call","tool":"spawn_agent","prompt":"Audit drivers"}}
+{"type":"item.completed","item":{"id":"collab-1","type":"collab_tool_call","tool":"spawn_agent","prompt":"Audit drivers"}}
+{"type":"item.agent_message.delta","item_id":"msg-1","delta":"Codex "}
+{"type":"item.completed","item":{"id":"msg-1","type":"agent_message","text":"Codex verified."}}
+{"type":"turn.completed","usage":{"input_tokens":54000,"cached_input_tokens":40000,"output_tokens":900}}

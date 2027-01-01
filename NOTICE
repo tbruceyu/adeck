@@ -1,0 +1,101 @@
+Adeck
+=====
+
+Copyright (c) 2026 Adeck
+https://github.com/tbruceyu/adeck
+
+License Scope
+-------------
+Unless otherwise stated in a subdirectory or file header, original source code,
+documentation, and assets in this repository are licensed under the
+Apache License, Version 2.0 — SPDX: Apache-2.0.
+See the root LICENSE file for the full text.
+
+Third-Party & Upstream Components
+---------------------------------
+This repository incorporates, embeds, or depends on third-party open-source
+software and font software. Apache-2.0 applies only to Adeck's own original
+work; all upstream and third-party components remain governed by their own
+original licenses, copyright notices, and terms. Never strip or replace
+upstream licenses or notices.
+
+See THIRD_PARTY_NOTICES.md for the full open-source software usage,
+attribution, and compliance requirements.
+
+1. Ghostty (Desktop/Vendor/ghostty/)
+   Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
+   Website: https://ghostty.org
+   Source: https://github.com/ghostty-org/ghostty
+   License: MIT License (see Desktop/Vendor/ghostty/LICENSE and
+            Desktop/Vendor/ghostty/NOTICE)
+
+   Adeck's macOS terminal core is derived from Ghostty. Adeck is an
+   independent project and is not affiliated with, sponsored by, or endorsed
+   by the Ghostty project or its contributors. The "Ghostty" name and logo
+   belong to their respective owners and are referenced solely for
+   attribution.
+
+2. Winc (Desktop/Vendor/winc/ and adapter Desktop/Vendor/winc-embed/)
+   winc
+   Copyright 2026 Chenyme and DEEIX AI
+   Website: https://winc.si
+   Source: https://github.com/DEEIX-AI/Winc
+   License: Apache License, Version 2.0 (see Desktop/Vendor/winc/LICENSE and
+            Desktop/Vendor/winc/NOTICE)
+
+   Adeck embeds Winc via the Apache-2.0 Rust FFI bridge in
+   Desktop/Vendor/winc-embed/ for native text, source code, diff, three-way
+   merge, and Markdown rendering. Per Apache License 2.0 Section 4(d), the
+   upstream Winc NOTICE attribution is reproduced below:
+
+   --- Begin Upstream Winc NOTICE ---
+   winc
+   Copyright 2026 Chenyme and DEEIX AI
+
+   This product is licensed under the Apache License, Version 2.0.
+   See the LICENSE file for the full license text.
+
+   Website: https://winc.si
+   Source: https://github.com/DEEIX-AI/Winc
+
+   Third-party components:
+   Windows builds include conpty.dll and OpenConsole.exe from Windows Terminal
+   (https://github.com/microsoft/terminal), used under the MIT License
+   (Copyright (c) Microsoft Corporation. All rights reserved.).
+   --- End Upstream Winc NOTICE ---
+
+   Adeck is an independent project and is not affiliated with, sponsored by,
+   or endorsed by Chenyme or DEEIX AI.
+
+3. xterm.js (Mobile/iOS/AdeckMobile/Resources/OrcaTerminal/xterm-engine.*)
+   Copyright (c) 2014-2026 The xterm.js authors
+   Source: https://github.com/xtermjs/xterm.js
+   License: MIT License
+
+4. Bundled Font Software (Mobile/iOS/AdeckMobile/Resources/OrcaTerminal/fonts/)
+   All bundled web fonts are licensed under the SIL Open Font License,
+   Version 1.1 (OFL-1.1). Full license texts are distributed alongside each
+   font file in the fonts/ directory:
+   - Fira Code — Copyright 2014-2020 The Fira Code Project Authors
+     (https://github.com/tonsky/FiraCode) — FiraCode-OFL.txt
+   - Geist Mono — Copyright 2024 The Geist Project Authors
+     (https://github.com/vercel/geist-font) — GeistMono-OFL.txt
+   - JetBrains Mono — Copyright 2020 The JetBrains Mono Project Authors
+     (https://github.com/JetBrains/JetBrainsMono) — JetBrainsMono-OFL.txt
+   - Noto Sans Symbols 2 — Copyright 2022 The Noto Project Authors
+     (https://github.com/notofonts/symbols) — NotoSansSymbols2-OFL.txt
+   - Symbols Nerd Font Mono — Copyright (c) 2014 Ryan L McIntyre
+     (https://ryanlmcintyre.com) — SymbolsNerdFontMono-OFL.txt
+
+5. Swift Package Dependencies
+   - Sparkle (https://github.com/sparkle-project/Sparkle) — MIT License
+   - Yams (https://github.com/jpsim/Yams) — MIT License
+   - Nuke (https://github.com/kean/Nuke) — MIT License
+   - WebRTC prebuilt framework (https://github.com/stasel/WebRTC,
+     upstream Google WebRTC) — BSD 3-Clause License
+
+6. Rust Crate Dependencies
+   AdeckDaemon/ and Desktop/Vendor/winc-embed/ depend on open-source Rust
+   crates declared in their respective Cargo.toml and Cargo.lock files under
+   permissive open-source licenses (such as MIT, Apache-2.0, BSD-2-Clause,
+   BSD-3-Clause, ISC, and Zlib).

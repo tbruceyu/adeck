@@ -1,0 +1,978 @@
+{
+  "agents": [
+    {
+      "id": "claude",
+      "displayName": "Claude Code",
+      "color": "#D9804D",
+      "detection": {
+        "tokens": ["claude"],
+        "resumeSessionCommand": "claude --resume {{sessionId}}",
+        "forkSessionCommand": "claude --resume {{sessionId}} --fork-session"
+      },
+      "cliContract": {
+        "promptMode": "positional",
+        "promptSeparator": true,
+        "modelFlag": "--model",
+        "resumeStyle": "flag",
+        "resumeFlag": "--resume",
+        "requiredHeadlessFlags": ["-p", "--output-format", "stream-json", "--verbose"],
+        "coordinatorOutputFormat": "claude_json",
+        "runtimeHomeEnv": "CLAUDE_CONFIG_DIR"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name"],
+        "sessionIdFields": ["session_id"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name"],
+        "toolInputFields": ["tool_input"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse", "SubagentStart"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse", "PermissionDenied"] },
+          { "kind": "activity", "names": ["PreCompact", "PostCompact", "Elicitation", "ElicitationResult", "TaskCompleted", "TeammateIdle"], "activity": "Thinking…" },
+          { "kind": "idle", "names": ["Notification"], "activity": "$message" },
+          { "kind": "ended", "names": ["Stop", "SessionEnd", "SubagentStop"], "activity": "Done" },
+          { "kind": "errored", "names": ["StopFailure", "PostToolUseFailure"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.claude",
+        "presentCommands": ["claude"],
+        "installer": {
+          "type": "claude-json",
+          "configPath": "~/.claude/settings.json",
+          "plainEvents": ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "Notification", "SessionEnd", "PreCompact", "PostCompact", "Elicitation", "ElicitationResult", "TaskCompleted", "TeammateIdle"],
+          "matcherEvents": ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied"]
+        }
+      },
+      "resources": {
+        "skills": [
+          { "glob": ".agents/skills/*/SKILL.md", "scope": "workspace" },
+          { "glob": "~/.claude/skills/*/SKILL.md", "scope": "global" },
+          { "glob": "~/.agent-tty/skills/*/SKILL.md", "scope": "global" }
+        ],
+        "rules": [
+          { "path": "CLAUDE.md", "scope": "workspace" },
+          { "path": "AGENTS.md", "scope": "workspace" },
+          { "path": "~/.claude/CLAUDE.md", "scope": "global" }
+        ],
+        "memory": [
+          { "glob": "~/.claude/memory/*", "scope": "global" },
+          { "glob": "~/.agent-tty/memory/*", "scope": "global" }
+        ],
+        "commands": [
+          { "glob": ".agents/commands/*", "scope": "workspace" },
+          { "glob": "~/.claude/commands/*", "scope": "global" }
+        ],
+        "plugins": [
+          { "glob": "~/.claude/plugins/*", "scope": "global" }
+        ]
+      },
+      "interactiveInput": {
+        "busyQueue": "enter",
+        "busySteer": "none",
+        "mainComposerMarkers": ["❯", "? for shortcuts", "shift+tab", "esc to interrupt", "ctrl+c"],
+        "overlayMarkers": []
+      }
+    },
+    {
+      "id": "codex",
+      "displayName": "Codex",
+      "color": "#4DCC99",
+      "detection": {
+        "tokens": ["codex"],
+        "resumeSessionCommand": "codex resume {{sessionId}}",
+        "forkSessionCommand": "codex fork {{sessionId}}"
+      },
+      "cliContract": {
+        "promptMode": "positional",
+        "promptSeparator": true,
+        "modelFlag": "--model",
+        "resumeStyle": "subcommand_after_first",
+        "resumeFlag": "resume",
+        "requiredHeadlessFlags": ["exec", "--json", "--skip-git-repo-check"],
+        "coordinatorOutputFormat": "codex_jsonl",
+        "runtimeHomeEnv": "CODEX_HOME"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "type", "event"],
+        "sessionIdFields": ["session_id", "thread_id", "conversation_id"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart", "sessionstart", "session_start"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit", "userpromptsubmit", "user_prompt_submit", "taskstart"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse", "pretooluse", "pre_tool_use", "toolstart", "exec", "execcommand"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse", "posttooluse", "post_tool_use", "toolend"] },
+          { "kind": "activity", "names": ["PermissionRequest", "Notification", "PreCompact"], "activity": "Waiting…" },
+          { "kind": "ended", "names": ["Stop", "stop", "SessionEnd", "sessionend", "session_end", "taskcomplete", "subagentstop"], "activity": "Done" },
+          { "kind": "errored", "names": ["PostToolUseFailure", "error", "stopfailure", "taskerror"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.codex",
+        "presentCommands": ["codex"],
+        "installer": {
+          "type": "json-nested",
+          "configPath": "~/.codex/hooks.json",
+          "objectPath": ["hooks"],
+          "events": ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "PreCompact", "Stop"]
+        }
+      },
+      "resources": {
+        "skills": [
+          { "glob": ".agents/skills/*/SKILL.md", "scope": "workspace" },
+          { "glob": "~/.codex/skills/*/SKILL.md", "scope": "global" },
+          { "glob": "~/.agent-tty/skills/*/SKILL.md", "scope": "global" }
+        ],
+        "rules": [
+          { "path": "AGENTS.md", "scope": "workspace" },
+          { "path": "~/.codex/AGENTS.md", "scope": "global" },
+          { "path": "~/.codex/instructions.md", "scope": "global" }
+        ],
+        "memory": [
+          { "glob": "~/.codex/memory/*", "scope": "global" },
+          { "glob": "~/.agent-tty/memory/*", "scope": "global" }
+        ],
+        "commands": [
+          { "glob": ".agents/commands/*", "scope": "workspace" },
+          { "glob": "~/.codex/prompts/*", "scope": "global" }
+        ],
+        "plugins": [
+          { "glob": "~/.codex/plugins/*", "scope": "global" }
+        ]
+      },
+      "interactiveInput": {
+        "busyQueue": "tab",
+        "busySteer": "enter",
+        "mainComposerMarkers": ["›", "❯", "? for shortcuts", "to queue message", "esc to interrupt", "context left"],
+        "overlayMarkers": []
+      }
+    },
+    {
+      "id": "cursor",
+      "displayName": "Cursor",
+      "color": "#6699FF",
+      "detection": {
+        "tokens": ["cursor", "cursor-agent", "agent"],
+        "resumeSessionCommand": "agent --resume={{sessionId}}"
+      },
+      "cliContract": {
+        "promptMode": "positional",
+        "promptSeparator": true,
+        "modelFlag": "--model",
+        "resumeStyle": "flag",
+        "resumeFlag": "--resume",
+        "requiredHeadlessFlags": ["-p", "--output-format", "stream-json", "--trust"],
+        "coordinatorOutputFormat": "cursor_stream_json",
+        "runtimeHomeEnv": "CURSOR_CONFIG_DIR"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["conversation_id", "session_id", "generation_id"],
+        "cwdFields": ["cwd"],
+        "workspaceRootsFields": ["workspace_roots"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name"],
+        "toolInputFields": ["tool_input"],
+        "mappings": [
+          { "kind": "started", "names": ["sessionStart", "beforeSubmitPrompt"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "activity", "names": ["afterAgentResponse"], "activity": "$text" },
+          { "kind": "activity", "names": ["afterAgentThought", "preCompact", "workspaceOpen"], "activity": "Thinking…" },
+          { "kind": "toolStart", "names": ["preToolUse", "beforeShellExecution", "beforeMCPExecution", "beforeReadFile", "beforeTabFileRead", "subagentStart"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["postToolUse", "afterShellExecution", "afterMCPExecution", "afterFileEdit", "afterTabFileEdit"] },
+          { "kind": "errored", "names": ["stop", "subagentStop"], "activity": "Error", "matchField": "status", "matchValues": ["error", "aborted"] },
+          { "kind": "errored", "names": ["sessionEnd"], "activity": "Error", "matchField": "reason", "matchValues": ["error", "aborted"] },
+          { "kind": "ended", "names": ["stop", "sessionEnd", "subagentStop"], "activity": "Done" },
+          { "kind": "errored", "names": ["postToolUseFailure"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.cursor",
+        "presentCommands": ["agent", "cursor-agent", "cursor"],
+        "installer": {
+          "type": "json-list",
+          "configPath": "~/.cursor/hooks.json",
+          "objectPath": ["hooks"],
+          "events": [
+            "sessionStart",
+            "sessionEnd",
+            "preToolUse",
+            "postToolUse",
+            "postToolUseFailure",
+            "subagentStart",
+            "subagentStop",
+            "beforeShellExecution",
+            "afterShellExecution",
+            "beforeMCPExecution",
+            "afterMCPExecution",
+            "beforeReadFile",
+            "afterFileEdit",
+            "beforeSubmitPrompt",
+            "preCompact",
+            "stop",
+            "afterAgentResponse",
+            "afterAgentThought",
+            "workspaceOpen"
+          ],
+          "commandStyle": "string",
+          "version": 1
+        }
+      },
+      "resources": {
+        "skills": [
+          { "glob": ".agents/skills/*/SKILL.md", "scope": "workspace" },
+          { "glob": "~/.cursor/skills/*/SKILL.md", "scope": "global" },
+          { "glob": "~/.agent-tty/skills/*/SKILL.md", "scope": "global" }
+        ],
+        "rules": [
+          { "glob": ".cursor/rules/*.mdc", "scope": "workspace" },
+          { "glob": "~/.cursor/rules/*.mdc", "scope": "global" },
+          { "path": "AGENTS.md", "scope": "workspace" }
+        ],
+        "memory": [
+          { "glob": "~/.cursor/memory/*", "scope": "global" },
+          { "glob": "~/.agent-tty/memory/*", "scope": "global" }
+        ],
+        "commands": [
+          { "glob": ".cursor/commands/*.md", "scope": "workspace" },
+          { "glob": "~/.cursor/commands/*.md", "scope": "global" }
+        ],
+        "plugins": [
+          { "glob": "~/.cursor/plugins/*", "scope": "global" }
+        ]
+      },
+      "interactiveInput": {
+        "busyQueue": "host_queue",
+        "busySteer": "none",
+        "mainComposerMarkers": ["❯", "›", "@ to mention", "add context", "? for shortcuts"],
+        "overlayMarkers": []
+      }
+    },
+    {
+      "id": "opencode",
+      "displayName": "OpenCode",
+      "color": "#B380FF",
+      "detection": {
+        "tokens": ["opencode"],
+        "resumeSessionCommand": "opencode --session {{sessionId}}"
+      },
+      "cliContract": {
+        "promptMode": "positional",
+        "promptSeparator": true,
+        "modelFlag": "--model",
+        "resumeStyle": "flag",
+        "resumeFlag": "--session",
+        "requiredHeadlessFlags": ["run", "--format", "json"],
+        "coordinatorOutputFormat": "opencode_jsonl",
+        "runtimeHomeEnv": "XDG_CONFIG_HOME"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["sessionID", "session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool", "tool_name"],
+        "toolInputFields": ["args", "tool_input"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart", "session.start", "sessionstart"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit", "userpromptsubmit", "SessionBusy", "session.busy", "session.retry", "message.start"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse", "tool.execute.before", "pretooluse", "SubagentStart", "PermissionRequest", "questionasked"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse", "tool.execute.after", "posttooluse", "SubagentStop"] },
+          { "kind": "ended", "names": ["Stop", "session.idle", "session.end", "stop", "SessionEnd", "sessionend"], "activity": "Done" },
+          { "kind": "errored", "names": ["StopFailure", "PostToolUseFailure", "session.error", "error"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.config/opencode",
+        "presentCommands": ["opencode"],
+        "installer": {
+          "type": "opencode-plugin",
+          "configPath": "~/.config/opencode/plugins/adeck.js",
+          "events": ["session.created", "session.updated", "session.deleted", "session.status", "session.idle", "session.error", "message.updated", "message.part.updated", "permission.asked", "permission.replied", "question.asked", "question.replied", "question.rejected"]
+        }
+      },
+      "resources": {
+        "skills": [
+          { "glob": ".agents/skills/*/SKILL.md", "scope": "workspace" },
+          { "glob": "~/.config/opencode/skills/*/SKILL.md", "scope": "global" },
+          { "glob": "~/.agent-tty/skills/*/SKILL.md", "scope": "global" }
+        ],
+        "rules": [
+          { "path": "AGENTS.md", "scope": "workspace" },
+          { "path": "~/.config/opencode/AGENTS.md", "scope": "global" },
+          { "path": "~/.config/opencode/opencode.json", "scope": "global" }
+        ],
+        "memory": [
+          { "glob": "~/.config/opencode/memory/*", "scope": "global" },
+          { "glob": "~/.agent-tty/memory/*", "scope": "global" }
+        ],
+        "commands": [
+          { "glob": ".agents/commands/*", "scope": "workspace" },
+          { "glob": "~/.config/opencode/commands/*", "scope": "global" }
+        ],
+        "plugins": [
+          { "glob": "~/.config/opencode/plugins/*", "scope": "global" }
+        ]
+      },
+      "interactiveInput": {
+        "busyQueue": "host_queue",
+        "busySteer": "none",
+        "mainComposerMarkers": ["❯", "›", "ask anything", "ctrl+p", "? for shortcuts"],
+        "overlayMarkers": []
+      }
+    },
+    {
+      "id": "xcode",
+      "displayName": "Xcode",
+      "color": "#4DA3FF",
+      "detection": {
+        "tokens": ["xcodebuild", "Xcode"]
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "pid"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": []
+      },
+      "resources": {
+        "skills": [],
+        "rules": [
+          { "path": "AGENTS.md", "scope": "workspace" }
+        ],
+        "memory": [],
+        "commands": [],
+        "plugins": []
+      }
+    },
+    {
+      "id": "gemini",
+      "displayName": "Gemini CLI",
+      "color": "#4285F4",
+      "detection": {
+        "tokens": ["gemini"],
+        "resumeSessionCommand": "gemini --resume {{sessionId}}"
+      },
+      "cliContract": {
+        "promptMode": "flag",
+        "promptFlag": "-p",
+        "promptSeparator": false,
+        "modelFlag": "--model",
+        "requiredHeadlessFlags": ["--output-format", "stream-json"],
+        "coordinatorOutputFormat": "gemini_stream_json",
+        "runtimeHomeEnv": "GEMINI_CLI_HOME"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["BeforeAgent", "UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["BeforeTool", "PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["AfterTool", "PostToolUse"] },
+          { "kind": "activity", "names": ["PreCompress", "PreCompact", "Notification"], "activity": "Thinking…" },
+          { "kind": "ended", "names": ["AfterAgent", "Stop", "SessionEnd"], "activity": "Done" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.gemini",
+        "presentCommands": ["gemini"],
+        "installer": {
+          "type": "json-nested",
+          "configPath": "~/.gemini/settings.json",
+          "objectPath": ["hooks"],
+          "events": ["SessionStart", "SessionEnd", "BeforeTool", "AfterTool", "BeforeAgent", "AfterAgent", "Notification", "PreCompress"]
+        }
+      },
+      "interactiveInput": {
+        "busyQueue": "host_queue",
+        "busySteer": "none",
+        "mainComposerMarkers": ["❯", "›", "type your message", "? for shortcuts", "esc to cancel"],
+        "overlayMarkers": []
+      }
+    },
+    {
+      "id": "agy",
+      "displayName": "Antigravity",
+      "color": "#6B5CE7",
+      "detection": {
+        "tokens": ["agy", "antigravity-cli", "google-antigravity"],
+        "resumeSessionCommand": "agy --resume {{sessionId}}"
+      },
+      "cliContract": {
+        "promptMode": "flag_equals",
+        "promptFlag": "-p",
+        "promptSeparator": false,
+        "modelFlag": "--model",
+        "resumeStyle": "flag",
+        "resumeFlag": "--resume",
+        "requiredHeadlessFlags": ["--output-format", "stream-json"],
+        "coordinatorOutputFormat": "antigravity_json",
+        "runtimeHomeEnv": "AGY_HOME"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "hookEventName", "event", "type"],
+        "sessionIdFields": ["session_id", "conversationId", "conversation_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "workspaceRootsFields": ["workspacePaths", "workspace_roots"],
+        "transcriptPathFields": ["transcript_path", "transcriptPath"],
+        "promptFields": ["prompt", "lastUserInput"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit", "PreInvocation"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "activity", "names": ["PostInvocation"], "activity": "Thinking…" },
+          { "kind": "toolStart", "names": ["PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse"] },
+          { "kind": "errored", "names": ["Stop"], "activity": "Error", "matchField": "terminationReason", "matchValues": ["ERROR"] },
+          { "kind": "ended", "names": ["Stop", "SessionEnd"], "activity": "Done" },
+          { "kind": "errored", "names": ["PostToolUseFailure"], "activity": "Error" }
+        ]
+      },
+      "resources": {
+        "skills": [
+          { "glob": ".agents/skills/*/SKILL.md", "scope": "workspace" },
+          { "glob": "~/.gemini/config/skills/*/SKILL.md", "scope": "global" },
+          { "glob": "~/.agent-tty/skills/*/SKILL.md", "scope": "global" }
+        ],
+        "rules": [
+          { "path": "GEMINI.md", "scope": "workspace" },
+          { "path": "AGENTS.md", "scope": "workspace" },
+          { "glob": ".agents/rules/*.md", "scope": "workspace" },
+          { "path": "~/.gemini/config/GEMINI.md", "scope": "global" }
+        ],
+        "memory": [
+          { "glob": "~/.agent-tty/memory/*", "scope": "global" }
+        ],
+        "commands": [
+          { "glob": ".agents/commands/*", "scope": "workspace" }
+        ],
+        "plugins": [
+          { "glob": "~/.gemini/config/plugins/*", "scope": "global" }
+        ]
+      },
+      "interactiveInput": {
+        "busyQueue": "enter",
+        "busySteer": "alt+m",
+        "mainComposerMarkers": ["❯", "? for shortcuts", "esc to interrupt", "esc to cancel", "alt+m"],
+        "overlayMarkers": []
+      }
+    },
+    {
+      "id": "traecli",
+      "displayName": "TraeCli",
+      "color": "#5B8DEF",
+      "detection": {
+        "tokens": ["trae", "traecli", "trae-cli", "traex", "trae-agent"],
+        "resumeSessionCommand": "traex resume {{sessionId}}",
+        "forkSessionCommand": "traex fork {{sessionId}}"
+      },
+      "cliContract": {
+        "promptMode": "positional",
+        "promptSeparator": true,
+        "modelFlag": "--model",
+        "resumeStyle": "subcommand_after_first",
+        "resumeFlag": "resume",
+        "requiredHeadlessFlags": ["exec", "--json", "--skip-git-repo-check"],
+        "coordinatorOutputFormat": "codex_jsonl",
+        "runtimeHomeEnv": "TRAE_HOME"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "type", "event"],
+        "sessionIdFields": ["session_id", "thread_id", "conversation_id"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart", "session_start"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit", "user_prompt_submit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse", "pre_tool_use", "SubagentStart", "subagent_start"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse", "post_tool_use", "SubagentStop", "subagent_stop"] },
+          { "kind": "activity", "names": ["PreCompact", "pre_compact", "PostCompact", "post_compact", "Notification", "notification"], "activity": "Thinking…" },
+          { "kind": "ended", "names": ["Stop", "stop", "SessionEnd", "session_end"], "activity": "Done" },
+          { "kind": "errored", "names": ["PostToolUseFailure", "post_tool_use_failure", "StopFailure", "stop_failure"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.trae",
+        "presentCommands": ["traecli", "traex"],
+        "installer": {
+          "type": "traecli-toml",
+          "configPath": "~/.trae/traecli.toml",
+          "events": ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "SubagentStart", "SubagentStop", "Stop", "PreCompact", "PostCompact"]
+        }
+      },
+      "interactiveInput": {
+        "busyQueue": "tab",
+        "busySteer": "enter",
+        "mainComposerMarkers": ["›", "❯", "? for shortcuts", "to queue message", "esc to interrupt", "context left"],
+        "overlayMarkers": []
+      }
+    },
+    {
+      "id": "pi",
+      "displayName": "Pi",
+      "color": "#E69F45",
+      "detection": {
+        "tokens": ["pi", "omp"],
+        "resumeSessionCommand": "pi --session {{sessionId}}"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse", "PermissionRequest"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse"] },
+          { "kind": "activity", "names": ["PreCompact", "PostCompact"], "activity": "Thinking…" },
+          { "kind": "ended", "names": ["Stop", "SessionEnd"], "activity": "Done" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.pi/agent",
+        "presentCommands": ["pi", "omp"],
+        "installer": {
+          "type": "ts-extension",
+          "configPath": "~/.pi/agent/extensions/adeck.ts",
+          "events": ["session_start", "session_shutdown", "before_agent_start", "tool_call", "tool_result", "agent_end", "session_before_compact", "session_compact"]
+        }
+      }
+    },
+    {
+      "id": "kimi",
+      "displayName": "Kimi Code",
+      "color": "#46B8E6",
+      "detection": {
+        "tokens": ["kimi", "kimi-cli"],
+        "resumeSessionCommand": "kimi --session {{sessionId}}"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse", "SubagentStart"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse", "SubagentStop"] },
+          { "kind": "activity", "names": ["PreCompact", "Notification"], "activity": "Thinking…" },
+          { "kind": "ended", "names": ["Stop", "SessionEnd"], "activity": "Done" },
+          { "kind": "errored", "names": ["PostToolUseFailure", "StopFailure"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.kimi",
+        "presentCommands": ["kimi", "kimi-cli"],
+        "installer": {
+          "type": "kimi-toml",
+          "configPath": "~/.kimi/config.toml",
+          "events": ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStart", "SubagentStop", "SessionStart", "SessionEnd", "Notification", "PreCompact"]
+        }
+      }
+    },
+    {
+      "id": "kiro",
+      "displayName": "Kiro CLI",
+      "color": "#8C6DF0",
+      "detection": {
+        "tokens": ["kiro", "kiro-cli"],
+        "resumeSessionCommand": "kiro-cli chat --resume {{sessionId}}"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["agentSpawn", "SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["userPromptSubmit", "UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["preToolUse", "PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["postToolUse", "PostToolUse"] },
+          { "kind": "ended", "names": ["stop", "Stop"], "activity": "Done" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.kiro",
+        "presentCommands": ["kiro", "kiro-cli"],
+        "installer": {
+          "type": "kiro-agent",
+          "configPath": "~/.kiro/agents/adeck.json",
+          "events": ["agentSpawn", "userPromptSubmit", "preToolUse", "postToolUse", "stop"]
+        }
+      }
+    },
+    {
+      "id": "copilot",
+      "displayName": "GitHub Copilot CLI",
+      "color": "#7C86F7",
+      "detection": {
+        "tokens": ["copilot", "github-copilot-cli"],
+        "resumeSessionCommand": "copilot --resume {{sessionId}}"
+      },
+      "cliContract": {
+        "promptMode": "flag",
+        "promptFlag": "-p",
+        "promptSeparator": false,
+        "modelFlag": "--model",
+        "coordinatorOutputFormat": "acp_json_rpc",
+        "runtimeHomeEnv": "COPILOT_HOME"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "toolName", "name"],
+        "toolInputFields": ["tool_input", "toolArgs", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["sessionStart", "SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["userPromptSubmitted", "UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["preToolUse", "PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["postToolUse", "PostToolUse"] },
+          { "kind": "ended", "names": ["agentStop", "Stop", "sessionEnd", "SessionEnd"], "activity": "Done" },
+          { "kind": "errored", "names": ["errorOccurred"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.copilot",
+        "presentCommands": ["copilot", "github-copilot-cli"],
+        "installer": {
+          "type": "copilot-json",
+          "configPath": "~/.copilot/hooks/adeck.json",
+          "events": ["sessionStart", "sessionEnd", "userPromptSubmitted", "preToolUse", "postToolUse", "agentStop", "errorOccurred"],
+          "version": 1
+        }
+      }
+    },
+    {
+      "id": "droid",
+      "displayName": "Factory Droid",
+      "color": "#F97316",
+      "detection": {
+        "tokens": ["droid", "factory"],
+        "resumeSessionCommand": "droid --resume {{sessionId}}"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse", "SubagentStart"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse", "SubagentStop"] },
+          { "kind": "idle", "names": ["Notification"], "activity": "$message" },
+          { "kind": "ended", "names": ["Stop", "SessionEnd"], "activity": "Done" },
+          { "kind": "errored", "names": ["StopFailure", "PostToolUseFailure"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.factory",
+        "presentCommands": ["droid", "factory"],
+        "installer": {
+          "type": "claude-json",
+          "configPath": "~/.factory/settings.json",
+          "events": ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SubagentStart", "SubagentStop", "Notification", "PreCompact"]
+        }
+      }
+    },
+    {
+      "id": "qwen",
+      "displayName": "Qwen Code",
+      "color": "#615CED",
+      "detection": {
+        "tokens": ["qwen", "qwen-code"],
+        "resumeSessionCommand": "qwen --resume {{sessionId}}"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse", "SubagentStart"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse", "SubagentStop"] },
+          { "kind": "idle", "names": ["Notification"], "activity": "$message" },
+          { "kind": "ended", "names": ["Stop", "SessionEnd"], "activity": "Done" },
+          { "kind": "errored", "names": ["StopFailure", "PostToolUseFailure"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.qwen",
+        "presentCommands": ["qwen", "qwen-code"],
+        "installer": {
+          "type": "claude-json",
+          "configPath": "~/.qwen/settings.json",
+          "events": ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Stop", "SubagentStart", "SubagentStop", "SessionStart", "SessionEnd", "Notification", "PreCompact"]
+        }
+      }
+    },
+    {
+      "id": "hermes",
+      "displayName": "Hermes",
+      "color": "#C084FC",
+      "detection": {
+        "tokens": ["hermes"]
+      },
+      "cliContract": {
+        "promptMode": "flag",
+        "promptFlag": "-p",
+        "promptSeparator": false,
+        "modelFlag": "--model",
+        "coordinatorOutputFormat": "plain_text",
+        "runtimeHomeEnv": "HERMES_HOME"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "transcriptPathFields": ["transcript_path"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["on_session_start", "SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["pre_llm_call", "UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["pre_tool_call", "PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["post_tool_call", "PostToolUse", "subagent_stop", "SubagentStop"] },
+          { "kind": "ended", "names": ["post_llm_call", "on_session_end", "on_session_reset", "Stop", "SessionEnd"], "activity": "Done" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.hermes",
+        "presentCommands": ["hermes"],
+        "installer": {
+          "type": "hermes-yaml",
+          "configPath": "~/.hermes/config.yaml",
+          "events": ["pre_tool_call", "post_tool_call", "pre_llm_call", "post_llm_call", "on_session_start", "on_session_end", "subagent_stop"]
+        }
+      }
+    },
+    {
+      "id": "windsurf",
+      "displayName": "Windsurf",
+      "color": "#09B6A2",
+      "detection": {
+        "tokens": ["windsurf"]
+      },
+      "adapter": {
+        "eventNameFields": ["agent_action_name", "hook_event_name", "event"],
+        "sessionIdFields": ["trajectory_id", "session_id", "execution_id"],
+        "cwdFields": ["cwd"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name"],
+        "toolInputFields": ["tool_info", "tool_input"],
+        "mappings": [
+          { "kind": "started", "names": ["pre_user_prompt", "UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["pre_read_code", "pre_write_code", "pre_run_command", "pre_mcp_tool_use", "PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["post_read_code", "post_write_code", "post_run_command", "post_mcp_tool_use", "PostToolUse"] },
+          { "kind": "ended", "names": ["post_cascade_response", "Stop"], "activity": "Done" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.codeium/windsurf",
+        "presentCommands": ["windsurf"],
+        "installer": {
+          "type": "windsurf-json",
+          "configPath": "~/.codeium/windsurf/hooks.json",
+          "objectPath": ["hooks"],
+          "events": ["pre_user_prompt", "pre_read_code", "post_read_code", "pre_write_code", "post_write_code", "pre_run_command", "post_run_command", "pre_mcp_tool_use", "post_mcp_tool_use", "post_cascade_response"]
+        }
+      }
+    },
+    {
+      "id": "amp",
+      "displayName": "Amp",
+      "color": "#F34E3F",
+      "detection": {
+        "tokens": ["amp"],
+        "resumeSessionCommand": "amp threads continue {{sessionId}}"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "threadId"],
+        "cwdFields": ["cwd"],
+        "promptFields": ["prompt", "message"],
+        "toolNameFields": ["tool_name", "tool", "name"],
+        "toolInputFields": ["tool_input", "input"],
+        "mappings": [
+          { "kind": "idle", "names": ["session.start", "SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["agent.start", "UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["tool.call", "PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["tool.result", "PostToolUse"] },
+          { "kind": "ended", "names": ["agent.end", "Stop"], "activity": "Done" },
+          { "kind": "errored", "names": ["StopFailure", "PostToolUseFailure"], "activity": "Error" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.config/amp",
+        "presentCommands": ["amp"],
+        "installer": {
+          "type": "ts-plugin",
+          "configPath": "~/.config/amp/plugins/adeck.ts",
+          "events": ["session.start", "agent.start", "tool.call", "tool.result", "agent.end"]
+        }
+      }
+    },
+    {
+      "id": "auggie",
+      "displayName": "Auggie",
+      "color": "#38BDF8",
+      "detection": {
+        "tokens": ["auggie"],
+        "resumeSessionCommand": "auggie --resume {{sessionId}}"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "started", "names": ["UserPromptSubmit"], "activity": "Thinking…", "titleFromPrompt": true },
+          { "kind": "toolStart", "names": ["PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse"] },
+          { "kind": "errored", "names": ["Stop"], "activity": "Error", "matchField": "agent_stop_cause", "matchValues": ["error", "failed"] },
+          { "kind": "ended", "names": ["Stop", "SessionEnd"], "activity": "Done" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.augment",
+        "presentCommands": ["auggie"],
+        "installer": {
+          "type": "auggie-json",
+          "configPath": "~/.augment/settings.json",
+          "objectPath": ["hooks"],
+          "events": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]
+        }
+      }
+    },
+    {
+      "id": "goose",
+      "displayName": "Goose",
+      "color": "#2DD4BF",
+      "detection": {
+        "tokens": ["goose"],
+        "resumeSessionCommand": "goose session -r --name {{sessionId}}"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd", "working_dir"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "idle", "names": ["SessionStart"], "activity": "Idle" },
+          { "kind": "toolStart", "names": ["PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse"] },
+          { "kind": "ended", "names": ["Stop"], "activity": "Done" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.config/goose",
+        "presentCommands": ["goose"],
+        "installer": {
+          "type": "goose-plugin",
+          "configPath": "~/.agents/plugins/adeck/hooks/hooks.json",
+          "objectPath": ["hooks"],
+          "events": ["SessionStart", "PreToolUse", "PostToolUse", "Stop"]
+        }
+      }
+    },
+    {
+      "id": "crush",
+      "displayName": "Crush",
+      "color": "#EC4899",
+      "detection": {
+        "tokens": ["crush"]
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": [
+          { "kind": "toolStart", "names": ["PreToolUse"], "summarizeTool": true },
+          { "kind": "toolEnd", "names": ["PostToolUse"] },
+          { "kind": "ended", "names": ["Stop"], "activity": "Done" }
+        ]
+      },
+      "hooks": {
+        "presentPath": "~/.config/crush",
+        "presentCommands": ["crush"],
+        "installer": {
+          "type": "crush-json",
+          "configPath": "~/.config/crush/crush.json",
+          "objectPath": ["hooks"],
+          "events": ["PreToolUse", "PostToolUse", "Stop"]
+        }
+      }
+    },
+    {
+      "id": "aider",
+      "displayName": "Aider",
+      "color": "#22C55E",
+      "detection": {
+        "tokens": ["aider"],
+        "resumeSessionCommand": "aider --restore-chat-history"
+      },
+      "adapter": {
+        "eventNameFields": ["hook_event_name", "event", "type"],
+        "sessionIdFields": ["session_id", "sessionId"],
+        "cwdFields": ["cwd"],
+        "promptFields": ["prompt"],
+        "toolNameFields": ["tool_name", "name"],
+        "toolInputFields": ["tool_input", "arguments"],
+        "mappings": []
+      }
+    }
+  ]
+}

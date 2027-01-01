@@ -1,0 +1,14 @@
+---
+description: Commit and push only current-task files to origin after validation passes
+alwaysApply: true
+---
+
+# Commit & Push Discipline
+
+Follow `Rules/development.md` and `Rules/desktop-app.md` as the canonical rules:
+
+- Before **every** explicit full build/compile, sync with remote first: `git fetch origin && git pull --ff-only origin $(git branch --show-current)`.
+- Do **not** trigger a full `out/mac/Adeck.app` build automatically for routine code edits unless explicitly requested; validate only the modified files/modules and focused tests.
+- After validation passes (and after running `python3 .agents/scripts/check-rules-sync.py --diff origin/main`), stage **only** current-task files explicitly (`git add -- <files>`). **Never** run `git add .` or `git add -A` in a dirty worktree.
+- Verify the project-local `.gitconfig` author with `.agents/scripts/check-git-identity.sh` (never fall back to global/system identity).
+- Push **only** to `origin` (`git push origin main`), never to `upstream` (`ghostty-org/ghostty`), and never create empty commits or PRs.

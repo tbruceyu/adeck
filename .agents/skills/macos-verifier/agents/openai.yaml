@@ -1,0 +1,4 @@
+interface:
+  display_name: "macOS Verifier"
+  short_description: "Run Adeck's isolated macOS unit, XCUITest, and visual verification subagent"
+  default_prompt: "Use $macos-verifier to verify the recent macOS and UI changes with fast checks, XCUITest, and isolated visual inspection."

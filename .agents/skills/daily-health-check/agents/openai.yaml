@@ -1,0 +1,4 @@
+interface:
+  display_name: "Daily Health Check"
+  short_description: "Run Adeck's 8-dimension daily health audit and push an ultra-minimal summary"
+  default_prompt: "Use $daily-health-check to run today's Adeck health check, save the full report to tmp/health-check/reports/, and reply with only the ultra-minimal push summary."
