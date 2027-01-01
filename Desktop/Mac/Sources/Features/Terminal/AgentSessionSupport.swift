@@ -4561,46 +4561,90 @@ enum AgentSessionRowPresentation {
     }
 }
 
-/// Subtle left-to-right highlight shimmer for live "Thinking" status in the
-/// right sidebar. Keeps the text mask fixed at the exact un-offset glyph bounds
-/// while sweeping only the highlight gradient band across it.
+/// Pure stateless timing and geometry math for the right-sidebar `"Thinking"`
+/// shimmer, aligned with the Status HUD's `TypingIndicator` (`NotchPanelView`):
+/// 60pt soft feathered band, 2.5s ease-in-out sweep with natural off-edge
+/// breathing room, and graceful scaling for wider localized labels.
+enum AgentThinkingShimmerMotion {
+    static let cycleDuration: TimeInterval = 2.5
+    static let baseBandWidth: CGFloat = 60
+    static let maxBandWidth: CGFloat = 96
+    static let leadInGap: CGFloat = 4
+    static let leadOutRest: CGFloat = 24
+
+    static let baseOpacityDark: Double = 0.35
+    static let baseOpacityLight: Double = 0.38
+    static let reducedMotionOpacity: Double = 0.55
+    static let midOpacity: Double = 0.30
+    static let peakOpacity: Double = 0.50
+
+    /// Highlight band width aligned with the Status HUD `TypingIndicator`
+    /// (`60pt` on `"Thinking"`), widening smoothly up to `96pt` for longer
+    /// labels such as `"Running background task"`.
+    static func bandWidth(for textWidth: CGFloat) -> CGFloat {
+        let clampedWidth = max(textWidth, 1)
+        return min(max(baseBandWidth, clampedWidth * 0.85), maxBandWidth)
+    }
+
+    /// Smooth ease-in-out sweep progress in `0...1` over `cycleDuration`,
+    /// derived deterministically from elapsed wall time.
+    static func easedProgress(
+        at time: TimeInterval,
+        cycleDuration: TimeInterval = Self.cycleDuration
+    ) -> Double {
+        guard cycleDuration > 0 else { return 0 }
+        let raw = time.truncatingRemainder(dividingBy: cycleDuration)
+        let phase = min(max((raw >= 0 ? raw : raw + cycleDuration) / cycleDuration, 0), 1)
+        return 0.5 * (1.0 - cos(.pi * phase))
+    }
+
+    /// Leading-edge horizontal offset of the highlight band in the label's
+    /// coordinate space (`0...textWidth`). Begins fully off the left edge and
+    /// finishes past the right edge so each sweep ends with a calm rest beat.
+    static func bandOffsetX(
+        easedProgress: Double,
+        textWidth: CGFloat,
+        bandWidth: CGFloat
+    ) -> CGFloat {
+        let clampedProgress = CGFloat(min(max(easedProgress, 0), 1))
+        let clampedWidth = max(textWidth, 1)
+        let startX = -bandWidth - leadInGap
+        let endX = clampedWidth + leadOutRest
+        return startX + (endX - startX) * clampedProgress
+    }
+}
+
+/// Subtle left-to-right feathered highlight shimmer for live `"Thinking"`
+/// status in the right sidebar, matching the Status HUD's `TypingIndicator`
+/// cadence and soft 5-stop luminance curve while adapting to Dark/Light themes.
 private struct AgentThinkingLabel: View {
     let text: String
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isAnimating = false
 
     var body: some View {
-        let baseColor = colorScheme == .dark
-            ? Color.white.opacity(0.46)
-            : Color.black.opacity(0.45)
-        let peakColor = colorScheme == .dark
-            ? Color.white.opacity(0.96)
-            : Color.black.opacity(0.95)
+        let inkColor: Color = colorScheme == .dark ? .white : .black
+        let baseOpacity: Double = if reduceMotion {
+            AgentThinkingShimmerMotion.reducedMotionOpacity
+        } else if colorScheme == .dark {
+            AgentThinkingShimmerMotion.baseOpacityDark
+        } else {
+            AgentThinkingShimmerMotion.baseOpacityLight
+        }
 
         Text(text)
             .font(.system(size: 11, design: .monospaced))
             .lineLimit(1)
             .truncationMode(.tail)
-            .foregroundStyle(baseColor)
+            .foregroundStyle(inkColor.opacity(baseOpacity))
             .overlay {
                 if !reduceMotion {
                     GeometryReader { proxy in
-                        let width = max(proxy.size.width, 1)
-                        let bandWidth = max(24, width * 0.45)
-                        let startX = -bandWidth
-                        let endX = width
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: peakColor, location: 0.5),
-                                .init(color: .clear, location: 1),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
+                        AgentThinkingShimmerSweepLayer(
+                            width: proxy.size.width,
+                            height: proxy.size.height,
+                            highlightColor: inkColor
                         )
-                        .frame(width: bandWidth, height: proxy.size.height)
-                        .offset(x: isAnimating ? endX : startX)
                     }
                     .clipped()
                     .mask(alignment: .leading) {
@@ -4610,18 +4654,60 @@ private struct AgentThinkingLabel: View {
                             .truncationMode(.tail)
                     }
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
-            .task(id: reduceMotion) {
-                isAnimating = false
-                guard !reduceMotion else { return }
-                withAnimation(.linear(duration: 1.8).repeatForever(autoreverses: false)) {
-                    isAnimating = true
-                }
+    }
+}
+
+/// Leaf timeline view driving only the feathered highlight band's horizontal
+/// offset so parent session rows are never invalidated on animation frames.
+private struct AgentThinkingShimmerSweepLayer: View {
+    let width: CGFloat
+    let height: CGFloat
+    let highlightColor: Color
+
+    var body: some View {
+        let resolvedWidth = max(width, 1)
+        let resolvedHeight = max(height, 1)
+        let bandWidth = AgentThinkingShimmerMotion.bandWidth(for: resolvedWidth)
+
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+            let progress = AgentThinkingShimmerMotion.easedProgress(
+                at: context.date.timeIntervalSinceReferenceDate
+            )
+            let offsetX = AgentThinkingShimmerMotion.bandOffsetX(
+                easedProgress: progress,
+                textWidth: resolvedWidth,
+                bandWidth: bandWidth
+            )
+            ZStack(alignment: .leading) {
+                Color.clear
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(
+                            color: highlightColor.opacity(AgentThinkingShimmerMotion.midOpacity),
+                            location: 0.4
+                        ),
+                        .init(
+                            color: highlightColor.opacity(AgentThinkingShimmerMotion.peakOpacity),
+                            location: 0.5
+                        ),
+                        .init(
+                            color: highlightColor.opacity(AgentThinkingShimmerMotion.midOpacity),
+                            location: 0.6
+                        ),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: bandWidth, height: resolvedHeight)
+                .offset(x: offsetX)
             }
-            .onDisappear {
-                isAnimating = false
-            }
+            .frame(width: resolvedWidth, height: resolvedHeight, alignment: .leading)
+        }
     }
 }
 

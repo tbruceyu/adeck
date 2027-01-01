@@ -5212,6 +5212,43 @@ struct AgentSessionDetailTests {
         #expect(midRipple.opacity > endRipple.opacity)
     }
 
+    @Test func thinkingShimmerMotionMatchesStatusHUDCadenceAndSoftBandGeometry() {
+        // Timing & luminance constants mirror NotchPanelView.TypingIndicator (bright: false).
+        #expect(AgentThinkingShimmerMotion.cycleDuration == 2.5)
+        #expect(AgentThinkingShimmerMotion.baseBandWidth == 60)
+        #expect(AgentThinkingShimmerMotion.baseOpacityDark == 0.35)
+        #expect(AgentThinkingShimmerMotion.midOpacity == 0.30)
+        #expect(AgentThinkingShimmerMotion.peakOpacity == 0.50)
+
+        // Short labels ("Thinking" ≈ 53pt, "思考中" ≈ 33pt) keep the full 60pt soft band;
+        // longer labels scale smoothly and clamp at 96pt.
+        #expect(AgentThinkingShimmerMotion.bandWidth(for: 33) == 60)
+        #expect(AgentThinkingShimmerMotion.bandWidth(for: 53) == 60)
+        #expect(abs(AgentThinkingShimmerMotion.bandWidth(for: 100) - 85) < 0.001)
+        #expect(AgentThinkingShimmerMotion.bandWidth(for: 160) == 96)
+
+        // Smooth ease-in-out curve over 2.5s starts slow, peaks at midpoint, and wraps cleanly.
+        let p0 = AgentThinkingShimmerMotion.easedProgress(at: 0.0)
+        let pQuarter = AgentThinkingShimmerMotion.easedProgress(at: 0.625)
+        let pHalf = AgentThinkingShimmerMotion.easedProgress(at: 1.25)
+        let pThreeQuarters = AgentThinkingShimmerMotion.easedProgress(at: 1.875)
+        let pWrap = AgentThinkingShimmerMotion.easedProgress(at: 2.5)
+        #expect(abs(p0 - 0.0) < 0.0001)
+        #expect(pQuarter > 0.0 && pQuarter < 0.25)
+        #expect(abs(pHalf - 0.5) < 0.0001)
+        #expect(pThreeQuarters > 0.75 && pThreeQuarters < 1.0)
+        #expect(abs(pWrap - 0.0) < 0.0001)
+
+        // Sweep begins fully off the left edge and finishes past the right edge with a rest beat.
+        let band = AgentThinkingShimmerMotion.bandWidth(for: 53)
+        let startX = AgentThinkingShimmerMotion.bandOffsetX(easedProgress: 0.0, textWidth: 53, bandWidth: band)
+        let endX = AgentThinkingShimmerMotion.bandOffsetX(easedProgress: 1.0, textWidth: 53, bandWidth: band)
+        #expect(startX + band < 0)
+        #expect(endX > 53)
+        #expect(startX == -64)
+        #expect(endX == 77)
+    }
+
     @Test @MainActor func responseStreamRevealControllerStreamsNewLiveRepliesAndKeepsHistoryInstant() {
         let controller = AgentResponseStreamRevealController()
         let oldTurn = AgentConversationTurn(
