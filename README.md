@@ -32,7 +32,7 @@
 
 Adeck is a pure native, GPU-accelerated workspace designed for running, inspecting, and orchestrating parallel CLI AI Coding Agents — **with zero Electron, zero Chromium, and zero Node.js runtime bloat**, and zero vendor lock-in. Built natively in **Swift 6, Rust 2024, and Zig**, the complete signed and Apple-notarized macOS desktop app ships in just a **23.7 MB DMG** (Official) / **23.3 MB DMG** (Standalone) — a fraction of typical 150–400 MB Electron-based AI IDEs and terminals — delivering instant cold startup and a low memory footprint.
 
-Inside that compact native bundle, Adeck brings together a **Ghostty + Metal terminal**, an embedded **Winc** code/diff/merge engine, a single-binary Rust **`AdeckDaemon`** protocol and Bot engine (also available as a **6.0 MB** static Linux musl archive), a cross-platform **`AdeckDeskCore`** SSH/RPC core, and a native **iOS 18+ companion** over end-to-end encrypted remote access.
+Inside that compact native bundle, Adeck brings together a **Ghostty + Metal terminal**, a native Rust-backed code/diff/merge engine, a single-binary Rust **`AdeckDaemon`** protocol and Bot engine (also available as a **6.0 MB** static Linux musl archive), a cross-platform **`AdeckDeskCore`** SSH/RPC core, and a native **iOS 18+ companion** over end-to-end encrypted remote access.
 
 ## Features
 
@@ -40,12 +40,12 @@ Inside that compact native bundle, Adeck brings together a **Ghostty + Metal ter
 | --- | --- |
 | **Terminal** | Ghostty + Metal GPU rendering with Agent-focused enhancements: bordered & borderless table detection with cell/Markdown/TSV copy, clickable attachment chips, command block navigation, semantic notifications, clipboard image path attachments, and disciplined session restoration |
 | **Visual Agent** | Switch any live session between the raw terminal and a structured Visual Agent view featuring inline per-turn task checklists, context window meters, collapsible subagent trees, per-turn unified diffs, image lightboxes, and an optimistic composer with busy follow-up & Steer routing |
-| **Code & Diff (Winc)** | Embedded Rust-backed Winc engine for file trees, syntax-highlighted code preview (Word Wrap, Sticky Scroll, Minimap, Inline Git Blame), side-by-side & unified diffs, three-way merge, and Markdown rendering with adaptive light/dark themes |
+| **Code & Diff** | Native Rust-backed editor & diff engine for file trees, syntax-highlighted code preview (Word Wrap, Sticky Scroll, Minimap, Inline Git Blame), side-by-side & unified diffs, three-way merge, and Markdown rendering with adaptive light/dark themes |
 | **HUD & Launcher** | Always-visible **AdeckHUD** notch/menu bar status pill with one-click tool approvals, alternating Memory/CPU & quota titlebar capsule, 3-tier Keep Awake, and **AgenticLauncher / QuickPalette** |
 | **Daemon & Bots** | Headless Rust **`AdeckDaemon`** (`adeck-agent-core`) acting as the sole canonical source for session discovery, incremental transcript/tool/diff/checklist parsing (including Antigravity `transcript_full.jsonl` recovery), local Adeck Hub assets (Skills, Rules, MCP, Hooks), Bots (`⌘@` / `@bot` / `adeck +ctl bot`), Feishu & WeChat Claw channels, FTS5 long-term memory, and Cron v2 schedules |
 | **SSH & Remote** | Cross-platform **`AdeckDeskCore`** with host-shared `ControlMaster` / `ControlPersist=60` multiplexing, VPN transition pause & auto-reconnect, `adeck +ssh --doctor`, SSH Inject 2.0 hook forwarding, and token-authenticated reverse-SSH RPC |
 | **iOS & E2EE v2** | Native SwiftUI iOS 18+ companion (`Mobile/iOS/`) with WebGL `xterm.js` terminal and desktop-parity Agent composer over WebRTC P2P or a zero-knowledge opaque splice relay (`adeck-gateway --standalone`) secured by dual-DH X25519 + AES-256-GCM + TOFU key pinning |
-| **Interface** | Adaptive Light & Dark macOS/iOS themes, full English and Simplified Chinese localization, complete keyboard shortcut tooltips, and offscreen GPU/Winc resource reclamation |
+| **Interface** | Adaptive Light & Dark macOS/iOS themes, full English and Simplified Chinese localization, complete keyboard shortcut tooltips, and offscreen GPU & editor resource reclamation |
 
 ## Supported CLI Agents
 
@@ -114,7 +114,7 @@ Run your own zero-knowledge WebRTC signaling and opaque WebSocket splice relay w
 
 ### Editions: Standalone vs. Official
 
-- **Standalone (Default Source Build)**: Building directly from this repository produces the 100% self-contained **Standalone** edition with zero proprietary dependencies (`ADECK_OPEN_SOURCE_BUILD=1`). All desktop terminal, Visual Agent, Winc, AdeckHUD, local Adeck Hub, SSH, Bots, and self-hosted `adeck-gateway --standalone` features work completely offline or against your own server.
+- **Standalone (Default Source Build)**: Building directly from this repository produces the 100% self-contained **Standalone** edition with zero proprietary dependencies (`ADECK_OPEN_SOURCE_BUILD=1`). All desktop terminal, Visual Agent, code & diff viewer, AdeckHUD, local Adeck Hub, SSH, Bots, and self-hosted `adeck-gateway --standalone` features work completely offline or against your own server.
 - **Official**: Prebuilt releases distributed from [adeck.dev](https://adeck.dev) optionally integrate managed relay and Personal AI Vault sync via compile-time extension points.
 
 ## Command Line
@@ -189,9 +189,9 @@ For full per-component build instructions, see [`Desktop/Mac/README.md`](Desktop
 
 | Module | Responsibility | Guide |
 | --- | --- | --- |
-| [`Desktop/Mac/`](Desktop/Mac/README.md) | Native macOS app (`Adeck.xcodeproj`, SwiftUI/AppKit, Ghostty Metal UI, Visual Agent, Winc panels, Sparkle) + `AdeckKit` SwiftPM (`AdeckCore`, `AdeckHUD`) | [macOS Guide](Desktop/Mac/README.md) · [Release & Sparkle](Desktop/Mac/dist/README.md) |
+| [`Desktop/Mac/`](Desktop/Mac/README.md) | Native macOS app (`Adeck.xcodeproj`, SwiftUI/AppKit, Ghostty Metal UI, Visual Agent, native code/diff panels, Sparkle) + `AdeckKit` SwiftPM (`AdeckCore`, `AdeckHUD`) | [macOS Guide](Desktop/Mac/README.md) · [Release & Sparkle](Desktop/Mac/dist/README.md) |
 | [`Desktop/AdeckDeskCore/`](Desktop/AdeckDeskCore/README.md) | Cross-platform Rust desktop core + C99 FFI (`libadeck_desk_core.a`): SSH mux/config/reverse-RPC, remote cache, unified daemon HTTP/SSE client | [AdeckDeskCore Guide](Desktop/AdeckDeskCore/README.md) |
-| [`Desktop/Vendor/`](Desktop/Vendor/) | Vendored Ghostty core (`ghostty/`), upstream Winc submodule (`winc/`, Apache-2.0), and Rust FFI bridge (`winc-embed/`) | — |
+| [`Desktop/Vendor/`](Desktop/Vendor/) | Vendored native terminal & editor engine libraries and FFI bridges | — |
 | [`AdeckDaemon/`](AdeckDaemon/README.md) | Headless Rust workspace (`adeck-daemon`, `adeck-agent-core`, `adeck-gateway`, `adeck-protocol`, `adeck-remote-core-ffi`): sole Agent session/transcript source, Bots, Cron, FTS5 memory, E2EE v2 relay | [AdeckDaemon Guide](AdeckDaemon/README.md) · [Self-Hosted Relay](docs/self-hosted-relay.md) |
 | [`Mobile/iOS/`](Mobile/iOS/README.md) | Native SwiftUI iOS 18+ companion (`XcodeGen`, WebRTC, WebGL `xterm.js`, Rust `AdeckRemoteCore` E2EE v2) | [iOS Guide](Mobile/iOS/README.md) |
 | [`Testing/pipeline/`](Testing/pipeline/README.md) | Deterministic two-layer (L1 headless + L2 isolated live-app mock-agent) automated regression pipeline (16 scenarios) | [Test Pipeline Guide](Testing/pipeline/README.md) |

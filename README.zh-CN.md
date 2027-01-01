@@ -32,7 +32,7 @@
 
 Adeck 是一款面向多 Agent 并发软件工程的纯原生 GPU 加速工作台——**零 Electron、零 Chromium、零 Node.js 运行时臃肿**，也无任何厂商绑定。全栈基于 **Swift 6、Rust 2024 与 Zig** 原生构建，完整签名并经 Apple 公证的 macOS 桌面端安装包仅 **23.7 MB DMG**（Official 官方版）/ **23.3 MB DMG**（Standalone 纯开源版）——相比动辄 150–400 MB 的 Electron 架构 AI IDE 与终端极致轻巧，秒级冷启动、内存占用显著更低。
 
-在这份轻巧的原生包体中，Adeck 完整整合了 **Ghostty + Metal 终端**、内嵌 **Winc** 代码/Diff/三方合并引擎、纯 Rust 单二进制 **`AdeckDaemon`** 协议与 Bot 引擎（Linux 独立静态 musl 压缩包仅 **6.0 MB**）、跨平台 **`AdeckDeskCore`** SSH/RPC 核心，以及基于端到端加密（E2EE v2）远程控制的原生 **iOS 18+ 伴侣客户端**。
+在这份轻巧的原生包体中，Adeck 完整整合了 **Ghostty + Metal 终端**、Rust 驱动的原生代码/Diff/三方合并引擎、纯 Rust 单二进制 **`AdeckDaemon`** 协议与 Bot 引擎（Linux 独立静态 musl 压缩包仅 **6.0 MB**）、跨平台 **`AdeckDeskCore`** SSH/RPC 核心，以及基于端到端加密（E2EE v2）远程控制的原生 **iOS 18+ 伴侣客户端**。
 
 ## 核心功能
 
@@ -40,12 +40,12 @@ Adeck 是一款面向多 Agent 并发软件工程的纯原生 GPU 加速工作�
 | --- | --- |
 | **终端体验** | 基于 Ghostty + Metal GPU 渲染并针对 Agent 场景深度增强：有边框/无边框表格智能选区与 Markdown/TSV 整表复制、终端附件芯片点击预览、命令块跳转、语义化通知、剪贴板图片路径粘贴，以及克制可靠的会话恢复 |
 | **双模 Agent 视图** | 任意运行中的 Agent 会话可在原始终端与结构化 **Visual Agent** 视图间一键切换，内置按轮次内联任务清单、上下文占用环、可折叠子 Agent 树、按轮次代码 Diff、图片灯箱，以及即时乐观发送与忙碌追问/强插（Steer）路由 |
-| **代码与差异（Winc）** | 内嵌 Rust 驱动的 Winc 引擎：文件树、代码高亮预览（默认自动换行、Sticky Scroll、Minimap、行内 Git Blame）、并排与统一 Diff、三方合并冲突解决与 Markdown 渲染，全面适配浅色/深色主题 |
+| **代码与差异** | Rust 驱动的原生代码与 Diff 渲染引擎：文件树、代码高亮预览（默认自动换行、Sticky Scroll、Minimap、行内 Git Blame）、并排与统一 Diff、三方合并冲突解决与 Markdown 渲染，全面适配浅色/深色主题 |
 | **HUD 与快速启动** | 常驻刘海/菜单栏 **AdeckHUD** 实时状态与一键审批、标题栏内存/CPU 与额度交替状态胶囊、三档防休眠（Keep Awake）以及 **AgenticLauncher / QuickPalette** 快速启动器 |
 | **守护引擎与 Bots** | 纯 Rust 无头后台 **`AdeckDaemon`**（`adeck-agent-core`）作为全端唯一的会话发现与增量解析源（涵盖消息、思考、工具、Diff、任务清单与 Antigravity `transcript_full.jsonl` 完整恢复），提供本地 Adeck Hub 资产管理（Skills、Rules、MCP、Hooks）、Bots 协作（`⌘@` / `@bot` / `adeck +ctl bot`）、飞书与微信 Claw 渠道、SQLite FTS5 长期记忆及 Cron v2 定时任务 |
 | **SSH 与远程开发** | 跨平台 **`AdeckDeskCore`** 核心：同主机共享 `ControlMaster` / `ControlPersist=60` 连接复用、VPN 切换暂停与自动重连、`adeck +ssh --doctor` 诊断、SSH Inject 2.0 Hook 转发以及令牌认证的反向 SSH RPC |
 | **iOS 与 E2EE v2** | 原生 SwiftUI iOS 18+ 客户端（`Mobile/iOS/`），内置 WebGL `xterm.js` 终端与桌面对齐的 Agent 输入器，支持 WebRTC P2P 直连或零知识不透明 Splice 中继（`adeck-gateway --standalone`），全程双 DH X25519 + AES-256-GCM + TOFU 指纹校验 |
-| **界面与资源治理** | 原生浅色/深色自适应主题、完整英文与简体中文界面、快捷键提示体系，以及后台离屏 GPU/Winc 显存自动回收 |
+| **界面与资源治理** | 原生浅色/深色自适应主题、完整英文与简体中文界面、快捷键提示体系，以及后台离屏 GPU 与编辑器显存自动回收 |
 
 ## 支持的 CLI Agent
 
@@ -114,7 +114,7 @@ chmod 0755 ~/.local/bin/adeck-daemon
 
 ### 版本说明：Standalone（独立开源版）与 Official（官方发行版）
 
-- **Standalone（默认源码构建）**：直接克隆并构建本仓库即产出 100% 独立自包含的开源版本（`ADECK_OPEN_SOURCE_BUILD=1`），无任何闭源依赖。全部终端、Visual Agent、Winc、AdeckHUD、本地 Adeck Hub、SSH、Bots 以及自托管 `adeck-gateway --standalone` 能力均可完全离线或对接自建服务使用。
+- **Standalone（默认源码构建）**：直接克隆并构建本仓库即产出 100% 独立自包含的开源版本（`ADECK_OPEN_SOURCE_BUILD=1`），无任何闭源依赖。全部终端、Visual Agent、代码与 Diff 视图、AdeckHUD、本地 Adeck Hub、SSH、Bots 以及自托管 `adeck-gateway --standalone` 能力均可完全离线或对接自建服务使用。
 - **Official（官方预构建版）**：通过 [adeck.dev](https://adeck.dev) 发布的预构建版本在编译期可选接入托管中继与 Personal AI Vault 云端同步。
 
 ## 命令行控制
@@ -189,9 +189,9 @@ cd Mobile/iOS && xcodegen generate && xcodebuild -project AdeckMobile.xcodeproj 
 
 | 模块 | 职责说明 | 文档入口 |
 | --- | --- | --- |
-| [`Desktop/Mac/`](Desktop/Mac/README.md) | macOS 主应用（`Adeck.xcodeproj`、SwiftUI/AppKit、Ghostty Metal 终端、Visual Agent、Winc 面板、Sparkle 更新）与 `AdeckKit` SwiftPM（`AdeckCore`、`AdeckHUD`） | [macOS 文档](Desktop/Mac/README.md) · [发布与 Sparkle](Desktop/Mac/dist/README.md) |
+| [`Desktop/Mac/`](Desktop/Mac/README.md) | macOS 主应用（`Adeck.xcodeproj`、SwiftUI/AppKit、Ghostty Metal 终端、Visual Agent、原生代码/Diff 面板、Sparkle 更新）与 `AdeckKit` SwiftPM（`AdeckCore`、`AdeckHUD`） | [macOS 文档](Desktop/Mac/README.md) · [发布与 Sparkle](Desktop/Mac/dist/README.md) |
 | [`Desktop/AdeckDeskCore/`](Desktop/AdeckDeskCore/README.md) | 跨平台 Rust 桌面核心与 C99 FFI（`libadeck_desk_core.a`）：SSH 复用/配置/反向 RPC、远端缓存、统一守护进程 HTTP/SSE 客户端 | [AdeckDeskCore 文档](Desktop/AdeckDeskCore/README.md) |
-| [`Desktop/Vendor/`](Desktop/Vendor/) | 内置 Ghostty 终端核心（`ghostty/`）、上游 Winc 子模块（`winc/`，Apache-2.0）与 Rust FFI 桥接层（`winc-embed/`） | — |
+| [`Desktop/Vendor/`](Desktop/Vendor/) | 内置原生终端、编辑器引擎静态库与 FFI 桥接层 | — |
 | [`AdeckDaemon/`](AdeckDaemon/README.md) | 无头 Rust 工作区（`adeck-daemon`、`adeck-agent-core`、`adeck-gateway`、`adeck-protocol`、`adeck-remote-core-ffi`）：唯一 Agent 会话/日志源、Bots、Cron、FTS5 记忆与 E2EE v2 中继 | [AdeckDaemon 文档](AdeckDaemon/README.md) · [自托管中继](docs/self-hosted-relay.md) |
 | [`Mobile/iOS/`](Mobile/iOS/README.md) | 原生 SwiftUI iOS 18+ 客户端（`XcodeGen`、WebRTC、WebGL `xterm.js`、Rust `AdeckRemoteCore` E2EE v2） | [iOS 文档](Mobile/iOS/README.md) |
 | [`Testing/pipeline/`](Testing/pipeline/README.md) | 确定性双层（L1 无头单测 + L2 隔离实机模拟 Agent）自动化回归流水线（16 个场景） | [测试流水线文档](Testing/pipeline/README.md) |
