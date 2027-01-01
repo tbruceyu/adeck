@@ -2037,6 +2037,22 @@
         }
       }
     },
+    "Bots & Files": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bots & Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bots 与文件"
+          }
+        }
+      }
+    },
     "Bots are temporarily unavailable.": {
       "localizations": {
         "en": {
@@ -7796,6 +7812,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "中"
+          }
+        }
+      }
+    },
+    "Mention Bot or File (@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mention Bot or File (@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提及 Bot 或文件（@）"
           }
         }
       }

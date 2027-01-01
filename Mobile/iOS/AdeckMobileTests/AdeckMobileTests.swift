@@ -3537,6 +3537,146 @@ struct AdeckMobileTests {
         #expect(!ranked.contains("README.md"))
     }
 
+    @Test func codexMobileBotMentionFiltersDisabledAndFormatsInsertionText() {
+        let profiles = [
+            RemoteBotProfile(
+                id: "assistant",
+                name: "assistant",
+                title: "Assistant",
+                description: "Task coordinator",
+                enabled: true
+            ),
+            RemoteBotProfile(
+                id: "disabled-bot",
+                name: "disabled",
+                title: "Disabled",
+                description: "Should not appear",
+                enabled: false
+            ),
+            RemoteBotProfile(
+                id: "reviewer",
+                name: "Code Reviewer",
+                title: "Code Reviewer",
+                description: "Reviews pull requests",
+                enabled: true
+            ),
+            RemoteBotProfile(
+                id: "ASSISTANT",
+                name: "duplicate",
+                title: "Duplicate",
+                description: "Duplicate ID ignored",
+                enabled: true
+            ),
+        ]
+
+        let mentions = CodexMobileBotMention.fromProfiles(profiles)
+        #expect(mentions.map(\.id) == ["assistant", "reviewer"])
+        #expect(mentions[0].handle == "assistant")
+        #expect(mentions[0].subtitle == "Task coordinator")
+        #expect(mentions[1].handle == "Code Reviewer")
+        #expect(mentions[1].subtitle == "Reviews pull requests")
+
+        let plainItem = CodexMobileCompletionItem(
+            id: "bot::assistant",
+            title: "@assistant",
+            subtitle: mentions[0].subtitle,
+            iconName: "sparkles",
+            kind: .bot(id: "assistant", handle: "assistant")
+        )
+        #expect(plainItem.isBot)
+        #expect(!plainItem.isFile)
+        #expect(plainItem.insertionText == "@assistant ")
+
+        let spacedItem = CodexMobileCompletionItem(
+            id: "bot::reviewer",
+            title: "@Code Reviewer",
+            subtitle: mentions[1].subtitle,
+            iconName: "sparkles",
+            kind: .bot(id: "reviewer", handle: "Code Reviewer")
+        )
+        #expect(spacedItem.insertionText == "@\"Code Reviewer\" ")
+
+        let trigger = CodexMobileTriggerParser.detect(
+            in: "Ask @ass to check",
+            caretUTF16: 8,
+            skillPrefix: "/"
+        )
+        #expect(trigger == .fileMention(range: NSRange(location: 4, length: 4), query: "ass"))
+        if let trigger {
+            let replaced = CodexMobileTriggerParser.replacing(
+                trigger: trigger,
+                in: "Ask @ass to check",
+                with: plainItem.insertionText
+            )
+            #expect(replaced.text == "Ask @assistant  to check")
+            #expect(replaced.caretUTF16 == 15)
+        }
+    }
+
+    @Test func codexMobileBotMentionSearchAndCombinedBuilderOrderBotsBeforeFiles() {
+        let bots = [
+            CodexMobileBotMention(
+                id: "assistant",
+                handle: "assistant",
+                title: "Assistant",
+                subtitle: "Task router and scheduler"
+            ),
+            CodexMobileBotMention(
+                id: "coder",
+                handle: "coder",
+                title: "Coder",
+                subtitle: "Writes and debugs code"
+            ),
+            CodexMobileBotMention(
+                id: "ops",
+                handle: "devops",
+                title: "Release Bot",
+                subtitle: "Handles deployments"
+            ),
+        ]
+        let files = ["README.md", "Sources/CoderHelper.swift", "CodexComposerView.swift"]
+
+        // Empty query preserves Bot order and lists Bots before Workspace Files.
+        let all = CodexMobileMentionCompletionBuilder.build(
+            query: "",
+            availableBots: bots,
+            workspaceFiles: files
+        )
+        #expect(all.header == String(localized: "Bots & Files"))
+        #expect(all.items.prefix(3).allSatisfy { $0.isBot })
+        #expect(all.items.prefix(3).map(\.title) == ["@assistant", "@coder", "@devops"])
+        #expect(all.items.dropFirst(3).allSatisfy { $0.isFile })
+
+        // Query matching both a Bot and a file puts Bot first under combined header.
+        let both = CodexMobileMentionCompletionBuilder.build(
+            query: "cod",
+            availableBots: bots,
+            workspaceFiles: files
+        )
+        #expect(both.header == String(localized: "Bots & Files"))
+        #expect(both.items.first?.kind == .bot(id: "coder", handle: "coder"))
+        #expect(both.items.contains { $0.isFile })
+
+        // Query matching only a Bot (by title/description) uses Bots header.
+        let botsOnly = CodexMobileMentionCompletionBuilder.build(
+            query: "deploy",
+            availableBots: bots,
+            workspaceFiles: files
+        )
+        #expect(botsOnly.header == String(localized: "Bots"))
+        #expect(botsOnly.items.map(\.id) == ["bot::ops"])
+
+        // When Bots are unsupported (empty list), only workspace files appear.
+        let filesOnly = CodexMobileMentionCompletionBuilder.build(
+            query: "readme",
+            availableBots: [],
+            workspaceFiles: files
+        )
+        #expect(filesOnly.header == String(localized: "Workspace Files"))
+        #expect(filesOnly.items.map(\.id) == ["file::README.md"])
+    }
+
+
     @Test func networkPermissionResolutionHandlesRestrictedAndWLANOnlyStates() {
         // Reachable probe always reports available (including WLAN-only permission on Wi-Fi).
         #expect(

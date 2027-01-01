@@ -23,6 +23,7 @@ struct CodexComposerView<LeadingChips: View>: View {
     var attachments: [CodexMobileComposerAttachment] = []
     var completionHeader: String = ""
     var completionItems: [CodexMobileCompletionItem] = []
+    var supportsBotMentions: Bool = false
     var recentPrompts: [String] = []
     let isDictationListening: Bool
     var sendAccessibilityLabel: LocalizedStringKey? = nil
@@ -210,7 +211,12 @@ struct CodexComposerView<LeadingChips: View>: View {
     private func inlineCompletionTray(
         onSelect: @escaping (CodexMobileCompletionItem) -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let hasBots = completionItems.contains(where: \.isBot)
+        let hasFiles = completionItems.contains(where: \.isFile)
+        let showGroupLabels = hasBots && hasFiles
+        let firstFileIndex = completionItems.firstIndex(where: \.isFile)
+
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(completionHeader)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -233,18 +239,41 @@ struct CodexComposerView<LeadingChips: View>: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(completionItems) { item in
+                    ForEach(Array(completionItems.enumerated()), id: \.element.id) { idx, item in
+                        if showGroupLabels && idx == 0 && item.isBot {
+                            Text(String(localized: "Bots"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.textTertiary)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 3)
+                                .padding(.bottom, 1)
+                        } else if showGroupLabels && idx == firstFileIndex {
+                            Rectangle()
+                                .fill(Theme.hairline)
+                                .frame(height: 1)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 4)
+                                .padding(.bottom, 2)
+                            Text(String(localized: "Workspace Files"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.textTertiary)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 2)
+                                .padding(.bottom, 1)
+                        }
+
                         Button {
                             onSelect(item)
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: item.iconName)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(Theme.accent)
-                                    .frame(width: 16)
+                                completionLeadingIcon(for: item)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(item.title)
-                                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                        .font(.system(
+                                            size: 13,
+                                            weight: item.isBot ? .semibold : .medium,
+                                            design: .monospaced
+                                        ))
                                         .foregroundStyle(Theme.textPrimary)
                                         .lineLimit(1)
                                     if let subtitle = item.subtitle, !subtitle.isEmpty {
@@ -266,7 +295,7 @@ struct CodexComposerView<LeadingChips: View>: View {
                 .padding(.horizontal, 4)
                 .padding(.bottom, 6)
             }
-            .frame(maxHeight: 190)
+            .frame(maxHeight: 216)
         }
         .background(Theme.composerSurface)
         .overlay(
@@ -275,6 +304,45 @@ struct CodexComposerView<LeadingChips: View>: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: .black.opacity(0.10), radius: 10, y: 3)
+    }
+
+    @ViewBuilder
+    private func completionLeadingIcon(for item: CodexMobileCompletionItem) -> some View {
+        if case .bot(let botID, let handle) = item.kind {
+            let tint = BotVisualStyle.accentColor(for: botID)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [tint, tint.opacity(0.78)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: 20, height: 20)
+                .overlay {
+                    if let symbol = BotVisualStyle.symbolName(for: botID) {
+                        Image(systemName: symbol)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                    } else {
+                        let initial = String(handle.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1))
+                            .uppercased()
+                        Text(initial.isEmpty ? "B" : initial)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                )
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: item.iconName)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(item.isFile ? Theme.textSecondary : Theme.accent)
+                .frame(width: 20)
+        }
     }
 
     // MARK: - Multi-Image Attachment Strip
@@ -433,7 +501,12 @@ struct CodexComposerView<LeadingChips: View>: View {
                 Button {
                     onInsertTrigger("@")
                 } label: {
-                    Label("Mention File (@)", systemImage: "at")
+                    Label(
+                        supportsBotMentions
+                            ? String(localized: "Mention Bot or File (@)")
+                            : String(localized: "Mention File (@)"),
+                        systemImage: "at"
+                    )
                 }
                 .disabled(isEffectivelyOffline)
             }

@@ -1,3 +1,4 @@
+import Combine
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -1082,6 +1083,8 @@ private struct CodexThreadDetailView: View {
     @State private var workspaceFiles: [String] = []
     @State private var workspaceFilesLoadedKey: String?
     @State private var workspaceFilesTask: Task<Void, Never>?
+    @State private var mentionableBots: [CodexMobileBotMention]
+    @State private var botProfilesRefreshTask: Task<Void, Never>?
     @State private var historyNavigator = CodexMobileHistoryNavigator()
     @State private var followUpHandlerToken: UUID?
     @State private var followUpHandlerDeviceID: String?
@@ -1144,6 +1147,15 @@ private struct CodexThreadDetailView: View {
             initialPresentation.reconcile(liveAgent: nil)
         }
         _presentation = State(initialValue: initialPresentation)
+
+        let initialBots: [CodexMobileBotMention] = if let initialAgent,
+            store.bots.selectedDeviceID == initialAgent.device_id,
+            store.bots.availability != .unsupported {
+            CodexMobileBotMention.fromProfiles(store.bots.botProfiles)
+        } else {
+            []
+        }
+        _mentionableBots = State(initialValue: initialBots)
 
         if let initialAgent {
             _draftText = State(initialValue: store.agents.draft(for: initialAgent))
@@ -1290,17 +1302,13 @@ private struct CodexThreadDetailView: View {
         let caps = composerCapabilities(for: agent)
         switch trigger {
         case .fileMention(_, let query):
-            let matches = CodexMobileWorkspaceFileCache.search(query: query, in: workspaceFiles, limit: 8)
-            let items = matches.map { name in
-                CodexMobileCompletionItem(
-                    id: "file::\(name)",
-                    title: name,
-                    subtitle: nil,
-                    iconName: name.hasSuffix("/") ? "folder" : "doc.text",
-                    kind: .file(relativePath: name)
-                )
-            }
-            return (String(localized: "Workspace Files"), items)
+            return CodexMobileMentionCompletionBuilder.build(
+                query: query,
+                availableBots: mentionableBots,
+                workspaceFiles: workspaceFiles,
+                botLimit: 8,
+                fileLimit: 8
+            )
 
         case .slashCommand(_, let query):
             let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1563,7 +1571,22 @@ private struct CodexThreadDetailView: View {
                 draftText = observer.draft(for: agent)
                 registerThreadDictationHandler(for: agent)
                 registerFollowUpHandlerIfNeeded(for: agent)
+                syncMentionableBots(deviceID: agent.device_id)
+            } else {
+                syncMentionableBots(deviceID: nil)
             }
+        }
+        .onReceive(store.bots.$botProfiles.removeDuplicates()) { _ in
+            syncMentionableBots()
+        }
+        .onReceive(store.bots.$selectedDeviceID.removeDuplicates()) { _ in
+            syncMentionableBots()
+        }
+        .onReceive(store.bots.$loading.removeDuplicates()) { _ in
+            syncMentionableBots()
+        }
+        .onReceive(store.bots.$snapshot.map { $0?.supportsBots }.removeDuplicates()) { _ in
+            syncMentionableBots()
         }
         .onChange(of: dictation.error) { _, newError in
             if let newError, !newError.isEmpty {
@@ -1584,6 +1607,8 @@ private struct CodexThreadDetailView: View {
             resumeResetTask = nil
             workspaceFilesTask?.cancel()
             workspaceFilesTask = nil
+            botProfilesRefreshTask?.cancel()
+            botProfilesRefreshTask = nil
             responseStreamReveal.finishImmediately()
             if let deviceID = followUpHandlerDeviceID,
                let sessionID = followUpHandlerSessionID {
@@ -1598,6 +1623,7 @@ private struct CodexThreadDetailView: View {
             followUpHandlerSessionID = nil
         }
         .task(id: "\(agent?.device_id ?? "")::\(agent?.session_id ?? "")") {
+            syncMentionableBots(deviceID: agent?.device_id)
             syncResponseStreamReveal(seedOnly: true)
             await hydrateDetailFromDiskCacheIfNeeded()
         }
@@ -2555,6 +2581,7 @@ private struct CodexThreadDetailView: View {
                 attachments: attachments,
                 completionHeader: completion.header,
                 completionItems: completion.items,
+                supportsBotMentions: !mentionableBots.isEmpty,
                 recentPrompts: history,
                 isDictationListening: dictation.isListening,
                 sendAccessibilityLabel: savedSessionMode == .autoResumeOnPrompt(isResuming: false)
@@ -3136,7 +3163,36 @@ private struct CodexThreadDetailView: View {
         )
         activeTrigger = detected
         if case .fileMention = detected {
+            ensureBotProfilesLoaded(for: agent)
             ensureWorkspaceFilesLoaded(for: agent)
+        }
+    }
+
+    private func syncMentionableBots(deviceID: String? = nil) {
+        guard let targetDeviceID = deviceID ?? agent?.device_id,
+              store.bots.selectedDeviceID == targetDeviceID,
+              store.bots.availability != .unsupported else {
+            if !mentionableBots.isEmpty {
+                mentionableBots = []
+            }
+            return
+        }
+        let next = CodexMobileBotMention.fromProfiles(store.bots.botProfiles)
+        if mentionableBots != next {
+            mentionableBots = next
+        }
+    }
+
+    private func ensureBotProfilesLoaded(for agent: RemoteAgent) {
+        syncMentionableBots(deviceID: agent.device_id)
+        guard !isComposerOfflineMode,
+              store.bots.selectedDeviceID == agent.device_id,
+              store.bots.availability != .unsupported else { return }
+        botProfilesRefreshTask?.cancel()
+        botProfilesRefreshTask = Task {
+            await store.bots.refreshBotProfiles()
+            guard !Task.isCancelled else { return }
+            syncMentionableBots(deviceID: agent.device_id)
         }
     }
 
@@ -4488,6 +4544,8 @@ private struct CodexNewThreadCanvasView: View {
     @State private var workspaceFiles: [String] = []
     @State private var workspaceFilesLoadedKey: String?
     @State private var workspaceFilesTask: Task<Void, Never>?
+    @State private var mentionableBots: [CodexMobileBotMention]
+    @State private var botProfilesRefreshTask: Task<Void, Never>?
     @State private var historyNavigator = CodexMobileHistoryNavigator()
     @State private var dictationToken: UUID?
     @State private var composerFocused = false
@@ -4521,6 +4579,14 @@ private struct CodexNewThreadCanvasView: View {
         observer = store.agents
         deviceChannel = store.deviceChannel
         _cwd = State(initialValue: initialResumeSelection?.cwd ?? initialCwd ?? "")
+        let initialBots: [CodexMobileBotMention] = if let deviceID = store.selectedDeviceID,
+            store.bots.selectedDeviceID == deviceID,
+            store.bots.availability != .unsupported {
+            CodexMobileBotMention.fromProfiles(store.bots.botProfiles)
+        } else {
+            []
+        }
+        _mentionableBots = State(initialValue: initialBots)
     }
 
     private var selectedDevice: RemoteDevice? {
@@ -4620,17 +4686,13 @@ private struct CodexNewThreadCanvasView: View {
         guard let trigger = activeTrigger else { return ("", []) }
         switch trigger {
         case .fileMention(_, let query):
-            let matches = CodexMobileWorkspaceFileCache.search(query: query, in: workspaceFiles, limit: 8)
-            let items = matches.map { name in
-                CodexMobileCompletionItem(
-                    id: "file::\(name)",
-                    title: name,
-                    subtitle: nil,
-                    iconName: name.hasSuffix("/") ? "folder" : "doc.text",
-                    kind: .file(relativePath: name)
-                )
-            }
-            return (String(localized: "Workspace Files"), items)
+            return CodexMobileMentionCompletionBuilder.build(
+                query: query,
+                availableBots: mentionableBots,
+                workspaceFiles: workspaceFiles,
+                botLimit: 8,
+                fileLimit: 8
+            )
 
         case .slashCommand(_, let query):
             let lower = query.lowercased()
@@ -4938,6 +5000,7 @@ private struct CodexNewThreadCanvasView: View {
                         attachments: attachments,
                         completionHeader: completion.header,
                         completionItems: completion.items,
+                        supportsBotMentions: !mentionableBots.isEmpty,
                         recentPrompts: history,
                         isDictationListening: dictation.isListening,
                         caretUTF16: $caretUTF16,
@@ -5080,6 +5143,22 @@ private struct CodexNewThreadCanvasView: View {
         }
         .onAppear {
             registerNewThreadDictationHandler()
+            syncMentionableBots()
+        }
+        .onChange(of: store.selectedDeviceID) { _, nextDeviceID in
+            syncMentionableBots(deviceID: nextDeviceID)
+        }
+        .onReceive(store.bots.$botProfiles.removeDuplicates()) { _ in
+            syncMentionableBots()
+        }
+        .onReceive(store.bots.$selectedDeviceID.removeDuplicates()) { _ in
+            syncMentionableBots()
+        }
+        .onReceive(store.bots.$loading.removeDuplicates()) { _ in
+            syncMentionableBots()
+        }
+        .onReceive(store.bots.$snapshot.map { $0?.supportsBots }.removeDuplicates()) { _ in
+            syncMentionableBots()
         }
         .onChange(of: dictation.error) { _, newError in
             if let newError, !newError.isEmpty {
@@ -5091,6 +5170,8 @@ private struct CodexNewThreadCanvasView: View {
             dictationToken = nil
             workspaceFilesTask?.cancel()
             workspaceFilesTask = nil
+            botProfilesRefreshTask?.cancel()
+            botProfilesRefreshTask = nil
         }
         .sheet(isPresented: $showingDirectoryBrowser) {
             if let deviceID = store.selectedDeviceID {
@@ -5726,7 +5807,35 @@ private struct CodexNewThreadCanvasView: View {
         )
         activeTrigger = detected
         if case .fileMention = detected, let deviceID = store.selectedDeviceID {
+            ensureBotProfilesLoaded(deviceID: deviceID)
             ensureWorkspaceFilesLoaded(deviceID: deviceID)
+        }
+    }
+
+    private func syncMentionableBots(deviceID: String? = nil) {
+        guard let targetDeviceID = deviceID ?? store.selectedDeviceID,
+              store.bots.selectedDeviceID == targetDeviceID,
+              store.bots.availability != .unsupported else {
+            if !mentionableBots.isEmpty {
+                mentionableBots = []
+            }
+            return
+        }
+        let next = CodexMobileBotMention.fromProfiles(store.bots.botProfiles)
+        if mentionableBots != next {
+            mentionableBots = next
+        }
+    }
+
+    private func ensureBotProfilesLoaded(deviceID: String) {
+        syncMentionableBots(deviceID: deviceID)
+        guard store.bots.selectedDeviceID == deviceID,
+              store.bots.availability != .unsupported else { return }
+        botProfilesRefreshTask?.cancel()
+        botProfilesRefreshTask = Task {
+            await store.bots.refreshBotProfiles()
+            guard !Task.isCancelled else { return }
+            syncMentionableBots(deviceID: deviceID)
         }
     }
 

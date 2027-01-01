@@ -33,7 +33,7 @@ struct CodexMobileComposerAttachment: Identifiable, Equatable {
     }
 }
 
-// MARK: - Inline Trigger Parser (@ Files, / Slash Commands, $ Skills)
+// MARK: - Inline Trigger Parser (@ Bots & Files, / Slash Commands, $ Skills)
 
 enum CodexMobileTrigger: Equatable, Sendable {
     case fileMention(range: NSRange, query: String)
@@ -114,8 +114,94 @@ enum CodexMobileTriggerParser {
     }
 }
 
+struct CodexMobileBotMention: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let handle: String
+    let title: String
+    let subtitle: String?
+
+    init(id: String, handle: String, title: String, subtitle: String? = nil) {
+        self.id = id
+        let trimmedHandle = handle.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.handle = trimmedHandle.isEmpty ? id : trimmedHandle
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = trimmedTitle.isEmpty ? self.handle : trimmedTitle
+        let trimmedSubtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.subtitle = (trimmedSubtitle?.isEmpty == false) ? trimmedSubtitle : nil
+    }
+
+    init(profile: RemoteBotProfile) {
+        let trimmedName = profile.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let handle = trimmedName.isEmpty ? profile.id : trimmedName
+        let trimmedTitle = profile.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedDesc = profile.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subtitle: String?
+        if !trimmedTitle.isEmpty && trimmedTitle.caseInsensitiveCompare(handle) != .orderedSame {
+            subtitle = trimmedDesc.isEmpty ? trimmedTitle : "\(trimmedTitle) · \(trimmedDesc)"
+        } else {
+            subtitle = trimmedDesc.isEmpty ? nil : trimmedDesc
+        }
+        self.init(
+            id: profile.id,
+            handle: handle,
+            title: trimmedTitle.isEmpty ? handle : trimmedTitle,
+            subtitle: subtitle
+        )
+    }
+
+    static func fromProfiles(_ profiles: [RemoteBotProfile]) -> [CodexMobileBotMention] {
+        var seen = Set<String>()
+        var result: [CodexMobileBotMention] = []
+        for profile in profiles where profile.enabled {
+            let mention = CodexMobileBotMention(profile: profile)
+            guard seen.insert(mention.id.lowercased()).inserted else { continue }
+            result.append(mention)
+        }
+        return result
+    }
+
+    static func search(
+        query: String,
+        in bots: [CodexMobileBotMention],
+        limit: Int = 8
+    ) -> [CodexMobileBotMention] {
+        guard !bots.isEmpty, limit > 0 else { return [] }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.isEmpty {
+            return Array(bots.prefix(limit))
+        }
+        var scored: [(score: Int, order: Int, bot: CodexMobileBotMention)] = []
+        for (idx, bot) in bots.enumerated() {
+            let candidates = [bot.handle, bot.id, bot.title]
+            var bestScore: Int?
+            for candidate in candidates {
+                if let score = CodexMobileAgentCapabilities.matchScore(
+                    query: trimmed,
+                    name: candidate,
+                    description: bot.subtitle ?? ""
+                ) {
+                    if let current = bestScore {
+                        bestScore = max(current, score)
+                    } else {
+                        bestScore = score
+                    }
+                }
+            }
+            if let bestScore {
+                scored.append((score: bestScore, order: idx, bot: bot))
+            }
+        }
+        scored.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.order < rhs.order
+        }
+        return Array(scored.prefix(limit).map(\.bot))
+    }
+}
+
 struct CodexMobileCompletionItem: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable {
+        case bot(id: String, handle: String)
         case file(relativePath: String)
         case slashCommand(name: String, insertsSpace: Bool)
         case skill(name: String, prefix: String)
@@ -127,8 +213,21 @@ struct CodexMobileCompletionItem: Identifiable, Equatable, Sendable {
     let iconName: String
     let kind: Kind
 
+    var isBot: Bool {
+        if case .bot = kind { return true }
+        return false
+    }
+
+    var isFile: Bool {
+        if case .file = kind { return true }
+        return false
+    }
+
     var insertionText: String {
         switch kind {
+        case .bot(_, let handle):
+            let formatted = handle.contains(" ") ? "@\"\(handle)\"" : "@\(handle)"
+            return "\(formatted) "
         case .file(let path):
             let formatted = path.contains(" ") ? "@\"\(path)\"" : "@\(path)"
             return "\(formatted) "
@@ -137,6 +236,58 @@ struct CodexMobileCompletionItem: Identifiable, Equatable, Sendable {
         case .skill(let name, let prefix):
             return "\(prefix)\(name) "
         }
+    }
+}
+
+enum CodexMobileMentionCompletionBuilder {
+    static func build(
+        query: String,
+        availableBots: [CodexMobileBotMention],
+        workspaceFiles: [String],
+        botLimit: Int = 8,
+        fileLimit: Int = 8
+    ) -> (header: String, items: [CodexMobileCompletionItem]) {
+        let matchedBots = CodexMobileBotMention.search(
+            query: query,
+            in: availableBots,
+            limit: botLimit
+        )
+        let botItems = matchedBots.map { bot in
+            CodexMobileCompletionItem(
+                id: "bot::\(bot.id)",
+                title: "@\(bot.handle)",
+                subtitle: bot.subtitle,
+                iconName: BotVisualStyle.symbolName(for: bot.id) ?? "sparkles",
+                kind: .bot(id: bot.id, handle: bot.handle)
+            )
+        }
+
+        let matchedFiles = CodexMobileWorkspaceFileCache.search(
+            query: query,
+            in: workspaceFiles,
+            limit: fileLimit
+        )
+        let fileItems = matchedFiles.map { name in
+            CodexMobileCompletionItem(
+                id: "file::\(name)",
+                title: name,
+                subtitle: nil,
+                iconName: name.hasSuffix("/") ? "folder" : "doc.text",
+                kind: .file(relativePath: name)
+            )
+        }
+
+        let hasBots = !botItems.isEmpty
+        let hasFiles = !fileItems.isEmpty
+        let header: String
+        if hasBots && hasFiles {
+            header = String(localized: "Bots & Files")
+        } else if hasBots {
+            header = String(localized: "Bots")
+        } else {
+            header = String(localized: "Workspace Files")
+        }
+        return (header, botItems + fileItems)
     }
 }
 
