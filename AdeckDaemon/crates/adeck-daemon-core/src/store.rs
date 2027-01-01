@@ -3769,6 +3769,281 @@ fn row_to_passive_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<PassiveHost
     })
 }
 
+/// Per-turn token usage record projected from AdeckDaemon Bot `messages.metadata_json`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct BotTokenUsageTurn {
+    pub timestamp_secs: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub call_count: u64,
+    pub reports_cache: bool,
+}
+
+/// Lightweight assistant turn timestamp span for Bot token usage aggregation.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct BotTokenUsageSpan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_secs: Option<f64>,
+}
+
+/// Canonical per-session Bot token usage bundle served by AdeckDaemon so
+/// upper layers never open `~/.adeck/daemon/state.db` directly.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct BotTokenUsageSession {
+    pub session_id: String,
+    pub title: String,
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlying_cli_session_id: Option<String>,
+    pub last_modified_secs: f64,
+    pub turns: Vec<BotTokenUsageTurn>,
+    pub turn_spans: Vec<BotTokenUsageSpan>,
+}
+
+impl StateStore {
+    /// Reads aggregated Bot coordinator token usage across all assistant turns
+    /// directly from AdeckDaemon's own `state.db`.
+    pub fn list_bot_token_usage_sessions(&self) -> Result<Vec<BotTokenUsageSession>> {
+        let conn = self.conn.lock().unwrap();
+        Self::list_bot_token_usage_sessions_from_conn(&conn)
+    }
+
+    /// Reads aggregated Bot coordinator token usage from an explicit SQLite
+    /// `state.db` path in read-only mode (returns empty if the file does not exist).
+    pub fn list_bot_token_usage_sessions_at(path: &Path) -> Result<Vec<BotTokenUsageSession>> {
+        if !path.is_file() {
+            return Ok(Vec::new());
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1000));
+        Self::list_bot_token_usage_sessions_from_conn(&conn)
+    }
+
+    fn list_bot_token_usage_sessions_from_conn(
+        conn: &Connection,
+    ) -> Result<Vec<BotTokenUsageSession>> {
+        let mut stmt = conn.prepare(
+            "SELECT
+                s.id,
+                s.title,
+                s.default_workspace,
+                s.default_executor,
+                s.coordinator_cli_session_id,
+                s.agent_id,
+                COALESCE(NULLIF(TRIM(a.title), ''), NULLIF(TRIM(a.name), ''), s.agent_id, '') AS bot_name,
+                s.updated_at,
+                m.created_at,
+                m.metadata_json
+             FROM messages m
+             JOIN sessions s ON s.id = m.session_id
+             LEFT JOIN agents a ON a.id = s.agent_id
+             WHERE m.role = 'assistant'
+             ORDER BY m.created_at ASC",
+        )?;
+
+        struct Accum {
+            session_id: String,
+            raw_title: String,
+            workspace: String,
+            default_executor: Option<String>,
+            cli_session_id: Option<String>,
+            bot_id: Option<String>,
+            bot_name: Option<String>,
+            updated_at_secs: Option<f64>,
+            latest_executor: Option<String>,
+            turns: Vec<BotTokenUsageTurn>,
+            turn_spans: Vec<BotTokenUsageSpan>,
+        }
+
+        let mut by_id: std::collections::HashMap<String, Accum> = std::collections::HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<String>>(9)?,
+            ))
+        })?;
+
+        let trim_opt = |opt: Option<String>| -> Option<String> {
+            opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        };
+        let parse_ts_opt = |opt: Option<String>| -> Option<f64> {
+            let raw = trim_opt(opt)?;
+            DateTime::parse_from_rfc3339(&raw)
+                .ok()
+                .map(|dt| dt.timestamp_millis() as f64 / 1000.0)
+        };
+
+        for row in rows {
+            let (
+                session_id,
+                raw_title,
+                workspace,
+                default_executor,
+                cli_session_id,
+                bot_id,
+                bot_name,
+                updated_raw,
+                created_raw,
+                metadata_raw,
+            ) = row?;
+            if session_id.trim().is_empty() {
+                continue;
+            }
+            let updated_secs = parse_ts_opt(updated_raw);
+            let created_secs = parse_ts_opt(created_raw).or(updated_secs);
+            let metadata_json = metadata_raw.unwrap_or_default();
+
+            let acc = by_id.entry(session_id.clone()).or_insert_with(|| {
+                order.push(session_id.clone());
+                Accum {
+                    session_id: session_id.clone(),
+                    raw_title: raw_title.unwrap_or_default().trim().to_string(),
+                    workspace: workspace.unwrap_or_default().trim().to_string(),
+                    default_executor: trim_opt(default_executor),
+                    cli_session_id: trim_opt(cli_session_id),
+                    bot_id: trim_opt(bot_id),
+                    bot_name: trim_opt(bot_name),
+                    updated_at_secs: updated_secs,
+                    latest_executor: None,
+                    turns: Vec::new(),
+                    turn_spans: Vec::new(),
+                }
+            });
+
+            acc.turn_spans.push(BotTokenUsageSpan {
+                started_at_secs: created_secs,
+                ended_at_secs: created_secs,
+            });
+
+            if metadata_json.contains("\"usage\"")
+                && let Ok(root) = serde_json::from_str::<serde_json::Value>(&metadata_json)
+            {
+                if let Some(cli) = root
+                    .get("coordinator_cli")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    acc.latest_executor = Some(cli.to_string());
+                }
+                if let Some(usage) = root.get("usage").and_then(|v| v.as_object()) {
+                    let u64_val = |v: Option<&serde_json::Value>| -> u64 {
+                        v.and_then(|x| {
+                            x.as_u64()
+                                .or_else(|| x.as_i64().filter(|&n| n > 0).map(|n| n as u64))
+                                .or_else(|| x.as_f64().filter(|&f| f > 0.0).map(|f| f as u64))
+                        })
+                        .unwrap_or(0)
+                    };
+                    let input_tokens = u64_val(usage.get("input_tokens"));
+                    let output_tokens = u64_val(usage.get("output_tokens"));
+                    if input_tokens > 0 || output_tokens > 0 {
+                        let cache_read_tokens = u64_val(
+                            usage
+                                .get("cached_input_tokens")
+                                .or_else(|| usage.get("cache_read_tokens")),
+                        );
+                        let cache_write_tokens = u64_val(usage.get("cache_write_tokens"));
+                        let reports_cache = usage
+                            .get("reports_cache")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(cache_read_tokens > 0 || cache_write_tokens > 0);
+                        let model = usage
+                            .get("model")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string);
+                        let ts = created_secs
+                            .unwrap_or_else(|| Utc::now().timestamp_millis() as f64 / 1000.0);
+                        acc.turns.push(BotTokenUsageTurn {
+                            timestamp_secs: ts,
+                            model,
+                            input_tokens,
+                            output_tokens,
+                            cache_read_tokens,
+                            cache_write_tokens,
+                            call_count: 1,
+                            reports_cache,
+                        });
+                    }
+                }
+            }
+        }
+
+        let now_secs = Utc::now().timestamp_millis() as f64 / 1000.0;
+        let mut results = Vec::with_capacity(order.len());
+        for sid in order {
+            let Some(acc) = by_id.remove(&sid) else {
+                continue;
+            };
+            if acc.turns.is_empty() {
+                continue;
+            }
+            let latest_turn_secs = acc
+                .turns
+                .iter()
+                .map(|t| t.timestamp_secs)
+                .fold(0.0_f64, f64::max);
+            let last_modified_secs = acc
+                .updated_at_secs
+                .unwrap_or(0.0)
+                .max(latest_turn_secs);
+            let effective_last_modified = if last_modified_secs > 0.0 {
+                last_modified_secs
+            } else {
+                now_secs
+            };
+            let short_id: String = acc.session_id.chars().take(8).collect();
+            let title = if !acc.raw_title.is_empty() {
+                acc.raw_title
+            } else if let Some(ref bot_name) = acc.bot_name {
+                format!("#{bot_name} · {short_id}")
+            } else {
+                short_id
+            };
+            results.push(BotTokenUsageSession {
+                session_id: acc.session_id,
+                title,
+                workspace: acc.workspace,
+                bot_id: acc.bot_id,
+                bot_name: acc.bot_name,
+                executor_id: acc.latest_executor.or(acc.default_executor),
+                underlying_cli_session_id: acc.cli_session_id,
+                last_modified_secs: effective_last_modified,
+                turns: acc.turns,
+                turn_spans: acc.turn_spans,
+            });
+        }
+        Ok(results)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4296,5 +4571,62 @@ mod tests {
 
         assert!(store.delete_acp_agent("my-custom.agent").unwrap());
         assert!(store.get_acp_agent("my-custom.agent").unwrap().is_none());
+    }
+
+    #[test]
+    fn list_bot_token_usage_sessions_aggregates_assistant_usage_turns() {
+        let store = StateStore::open_in_memory().unwrap();
+        let (session, _) = store
+            .resolve_or_create_session(
+                "ui:bot-usage-chat",
+                &[],
+                None,
+                ChannelKind::Cli,
+                &serde_json::json!({}),
+                Some("Token Triage"),
+                Some("local"),
+                Some("/tmp/bot-ws"),
+                Some("claude"),
+            )
+            .unwrap();
+        let _ = store.update_session_coordinator_cli_session_id(&session.id, Some("cli-usage-1"));
+        let _ = store.append_message(
+            &session.id,
+            None,
+            "user",
+            "Analyze usage",
+            &serde_json::json!({}),
+        );
+        let _ = store.append_message(
+            &session.id,
+            None,
+            "assistant",
+            "Done",
+            &serde_json::json!({
+                "coordinator_cli": "claude",
+                "usage": {
+                    "input_tokens": 12000,
+                    "output_tokens": 350,
+                    "cached_input_tokens": 4000,
+                    "cache_write_tokens": 200,
+                    "model": "claude-sonnet-4-6",
+                    "reports_cache": true
+                }
+            }),
+        );
+
+        let sessions = store.list_bot_token_usage_sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        let row = &sessions[0];
+        assert_eq!(row.session_id, session.id);
+        assert_eq!(row.title, "Token Triage");
+        assert_eq!(row.executor_id.as_deref(), Some("claude"));
+        assert_eq!(row.underlying_cli_session_id.as_deref(), Some("cli-usage-1"));
+        assert_eq!(row.turns.len(), 1);
+        assert_eq!(row.turns[0].input_tokens, 12000);
+        assert_eq!(row.turns[0].output_tokens, 350);
+        assert_eq!(row.turns[0].cache_read_tokens, 4000);
+        assert_eq!(row.turns[0].cache_write_tokens, 200);
+        assert!(row.turns[0].reports_cache);
     }
 }

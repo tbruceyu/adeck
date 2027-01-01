@@ -49,5 +49,8 @@ event loops non-blocking and emit structured, privacy-safe logs.
 `.agents/scripts/check-code-boundaries.py` (run in L1 `./Testing/pipeline/run.sh --stage fast`)
 enforces a strict baseline against new `DispatchSemaphore(` waits and new
 `print(` / `NSLog(` calls in `Desktop/Mac/Sources/` and
-`Desktop/Mac/AdeckKit/Sources/`. Existing baseline entries are frozen and may
+`Desktop/Mac/AdeckKit/Sources/`, as well as a zero-violation (`0`) ceiling on
+`upper-layer-sqlite` and `upper-layer-transcript-path` across
+`Desktop/Mac/Sources/`, `Desktop/Mac/AdeckKit/Sources/`, and
+`Mobile/iOS/AdeckMobile/`. Existing baseline entries are frozen and may
 only shrink as legacy call sites are migrated.

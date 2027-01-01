@@ -495,69 +495,31 @@ struct AgentComposerSlashCommand: Identifiable, Hashable {
     }
 
     static func defaults(for agentID: String) -> [AgentComposerSlashCommand] {
-        let normalized = AgentLiveModelCatalogLoader.normalizedID(agentID)
-        switch normalized {
-        case "agy", "google-antigravity", "antigravity-cli", "googleantigravity":
-            return [
-                AgentComposerSlashCommand(name: "plan", description: String(localized: "Switch to Plan mode"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "grill-me", description: String(localized: "Interview you to align on a plan before starting"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "goal", description: String(localized: "Run autonomously until the goal is verified complete"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "model", description: String(localized: "Switch active model"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "effort", description: String(localized: "Set reasoning effort (low/medium/high/xhigh/max)"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "compact", description: String(localized: "Compact conversation context"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "clear", description: String(localized: "Start a fresh conversation"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "usage", description: String(localized: "Show model quota usage"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "context", description: String(localized: "Show context usage breakdown"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "boost", description: String(localized: "Run multi-agent deep reasoning loop"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "teamwork", description: String(localized: "Launch collaborative multi-agent team"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "swarm", description: String(localized: "Run a swarm of workers on a shared board"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "browser", description: String(localized: "Delegate web browsing or UI checks to browser agent"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "schedule", description: String(localized: "Set a one-shot timer or recurring schedule"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "learn", description: String(localized: "Capture session lessons as persistent rules or skills"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "btw", description: String(localized: "Ask a side question without interrupting the turn"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "fork", description: String(localized: "Branch the current conversation into a new session"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "rewind", description: String(localized: "Roll back conversation history to a previous message"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "diff", description: String(localized: "Show Git diff summary"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "permissions", description: String(localized: "Configure tool permissions"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "artifact", description: String(localized: "Open the Artifact Review panel"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "agents", description: String(localized: "Manage custom agents and background subagents"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "skills", description: String(localized: "Browse or reload loaded skills"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "tasks", description: String(localized: "Monitor background tasks and logs"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "mcp", description: String(localized: "Manage MCP servers and tools"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "hooks", description: String(localized: "Browse active lifecycle hooks"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "plugin", description: String(localized: "Manage plugins"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "rename", description: String(localized: "Rename the current conversation"), insertsSpace: true),
-                AgentComposerSlashCommand(name: "copy", description: String(localized: "Copy the last agent response"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "config", description: String(localized: "Open Settings overlay"), insertsSpace: false),
-                AgentComposerSlashCommand(name: "help", description: String(localized: "Show commands and keyboard shortcuts"), insertsSpace: false),
-            ]
-        default:
-            break
+        let canonical = AdeckDaemonAgentClient.canonicalDesktopIDSync(agentID)
+        let normalized = AgentLiveModelCatalogLoader.normalizedID(canonical)
+        // Prefer canonical built-in slash commands published by AdeckDaemon's
+        // `agent-manifest.json` (loaded into `AgentCapabilityStore`).
+        if let manifestCommands = AgentCapabilityStore.agent(id: normalized)?.builtInSlashCommands,
+           !manifestCommands.isEmpty {
+            return manifestCommands.map { spec in
+                AgentComposerSlashCommand(
+                    name: spec.name,
+                    description: Bundle.main.localizedString(
+                        forKey: spec.description,
+                        value: spec.description,
+                        table: nil
+                    ),
+                    insertsSpace: spec.insertsSpace
+                )
+            }
         }
-
-        var list: [AgentComposerSlashCommand] = [
+        return [
             AgentComposerSlashCommand(name: "plan", description: String(localized: "Switch to Plan mode"), insertsSpace: true),
             AgentComposerSlashCommand(name: "model", description: String(localized: "Switch active model"), insertsSpace: true),
             AgentComposerSlashCommand(name: "compact", description: String(localized: "Compact conversation context"), insertsSpace: false),
             AgentComposerSlashCommand(name: "clear", description: String(localized: "Start a fresh conversation"), insertsSpace: false),
             AgentComposerSlashCommand(name: "status", description: String(localized: "Show session status and usage"), insertsSpace: false),
         ]
-        switch normalized {
-        case "codex":
-            list.insert(AgentComposerSlashCommand(name: "permissions", description: String(localized: "Configure sandbox & approval permissions"), insertsSpace: false), at: 2)
-            list.insert(AgentComposerSlashCommand(name: "review", description: String(localized: "Review current working-tree changes"), insertsSpace: true), at: 3)
-            list.append(AgentComposerSlashCommand(name: "diff", description: String(localized: "Show Git diff summary"), insertsSpace: false))
-        case "claude":
-            list.insert(AgentComposerSlashCommand(name: "effort", description: String(localized: "Set reasoning effort (low/medium/high/max)"), insertsSpace: true), at: 2)
-            list.append(AgentComposerSlashCommand(name: "cost", description: String(localized: "Show token usage and cost"), insertsSpace: false))
-            list.append(AgentComposerSlashCommand(name: "review", description: String(localized: "Review code changes"), insertsSpace: true))
-        case "traecli", "traex":
-            list.insert(AgentComposerSlashCommand(name: "permissions", description: String(localized: "Set permission mode (default/auto/full-access/read-only)"), insertsSpace: true), at: 2)
-            list.append(AgentComposerSlashCommand(name: "review", description: String(localized: "Review code changes"), insertsSpace: true))
-        default:
-            break
-        }
-        return list
     }
 
     /// Scores a slash command or skill candidate against a lowercased query.

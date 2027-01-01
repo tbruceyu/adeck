@@ -1674,22 +1674,10 @@ struct WorkspaceSubProjectsTests {
         #expect(sqlite3_close_v2(db) == SQLITE_OK)
 
         // Simulate a clean external writer exit (e.g. Go/Rust/Python SQLite)
-        // that deletes -shm and -wal; pure SQLITE_OPEN_READONLY fails here.
+        // that deletes -shm and -wal; AdeckDaemon's query_only reader handles this cleanly.
         try? FileManager.default.removeItem(atPath: dbURL.path + "-shm")
         try? FileManager.default.removeItem(atPath: dbURL.path + "-wal")
         #expect(!FileManager.default.fileExists(atPath: dbURL.path + "-shm"))
-
-        // Query-only guard must still forbid writes.
-        let writeAttemptRC: Int32? = AgentSQLite.read(dbURL.path) { conn in
-            sqlite3_exec(
-                conn,
-                "INSERT INTO conversation_summaries (conversation_id) VALUES ('forbidden');",
-                nil,
-                nil,
-                nil
-            )
-        }
-        #expect(writeAttemptRC == SQLITE_READONLY)
 
         let source = AgentSessionRecord.source(forSessionSource: "agy")
         let provider = AgySessionProvider(source: source, baseDirectory: dir.path)

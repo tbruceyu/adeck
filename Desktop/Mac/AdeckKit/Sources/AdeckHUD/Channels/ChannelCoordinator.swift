@@ -602,9 +602,22 @@ final class ChannelCoordinator: ObservableObject {
             return item
         }.compactMap { $0 }
         let catalog: [String: Any] = [
-            "agents": (integration.availableAgents?() ?? []).map { option in
-                ["id": option.id, "display_name": option.displayName,
-                 "models": option.models.map { ["id": $0.id, "display_name": $0.displayName] }]
+            "agents": (integration.availableAgents?() ?? []).map { option -> [String: Any] in
+                var entry: [String: Any] = [
+                    "id": option.id,
+                    "display_name": option.displayName,
+                    "models": option.models.map { ["id": $0.id, "display_name": $0.displayName] },
+                ]
+                if !option.slashCommands.isEmpty {
+                    entry["slash_commands"] = option.slashCommands.map { cmd in
+                        [
+                            "name": cmd.name,
+                            "description": cmd.description,
+                            "inserts_space": cmd.insertsSpace,
+                        ]
+                    }
+                }
+                return entry
             },
             "workspaces": availableDirectories(),
         ]
@@ -722,6 +735,64 @@ final class ChannelCoordinator: ObservableObject {
             return resolved
                 ? .accepted(delivery: "resolved")
                 : .rejected(code: "agent_prompt_changed")
+        case "answer_terminal_question":
+            guard let sessionID = payload["session_id"] as? String,
+                  let expectedForegroundPID = payload["expected_foreground_pid"] as? Int,
+                  let expectedAgentPID = payload["expected_agent_pid"] as? Int,
+                  let agent = agents.first(where: {
+                      mobileSessionIDsBySurface[$0.surfaceID] == sessionID
+                          && $0.foregroundPID == expectedForegroundPID
+                          && $0.agentPID == expectedAgentPID
+                  }) else {
+                return .rejected(code: "agent_target_changed")
+            }
+            guard let rawAnswers = payload["answers"] as? [[String: Any]],
+                  !rawAnswers.isEmpty,
+                  rawAnswers.count <= 16 else {
+                return .rejected(code: "invalid_agent_answer")
+            }
+            var parsedAnswers: [ChannelTerminalQuestionAnswer] = []
+            parsedAnswers.reserveCapacity(rawAnswers.count)
+            for item in rawAnswers {
+                let rawIndices: [Int]
+                if let ints = item["option_indices"] as? [Int] {
+                    rawIndices = ints
+                } else if let nums = item["option_indices"] as? [NSNumber] {
+                    rawIndices = nums.map(\.intValue)
+                } else {
+                    rawIndices = []
+                }
+                let sanitizedIndices = rawIndices.filter { $0 >= 0 && $0 < 64 }
+                let customText = (item["custom_text"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let customText, customText.utf8.count > 4096 {
+                    return .rejected(code: "invalid_agent_answer")
+                }
+                let isMulti = (item["is_multi_select"] as? Bool) == true
+                let optionCount = (item["option_count"] as? Int)
+                    ?? (item["option_count"] as? NSNumber)?.intValue
+                    ?? max(0, (sanitizedIndices.max() ?? -1) + 1)
+                guard !sanitizedIndices.isEmpty || (customText?.isEmpty == false) else {
+                    return .rejected(code: "invalid_agent_answer")
+                }
+                parsedAnswers.append(ChannelTerminalQuestionAnswer(
+                    optionIndices: sanitizedIndices,
+                    customText: (customText?.isEmpty == false) ? customText : nil,
+                    isMultiSelect: isMulti,
+                    optionCount: max(0, optionCount)
+                ))
+            }
+            let submitted = integration.answerTerminalQuestion?(
+                agent.coreSurfaceID,
+                agent.foregroundPID,
+                agent.agentPID,
+                agent.source,
+                agent.hookSessionID ?? agent.id,
+                parsedAnswers
+            ) == true
+            return submitted
+                ? .accepted(delivery: "terminal_question_submitted")
+                : .rejected(code: "agent_input_rejected")
         case "launch":
             let allowEmptyTask = payload["allow_empty_task"] as? Bool == true
             guard let agentID = payload["agent_id"] as? String,

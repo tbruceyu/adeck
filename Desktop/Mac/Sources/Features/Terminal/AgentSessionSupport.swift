@@ -1,6 +1,5 @@
 import AppKit
 import CryptoKit
-import SQLite3
 import SwiftUI
 import AdeckHUD
 import AdeckCore
@@ -1633,19 +1632,18 @@ final class AgentSessionContentCache: @unchecked Sendable {
 }
 
 /// Claude Code: one JSONL transcript per session under
-/// `~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl`.
+/// Claude Code sessions: production discovery delegates to AdeckDaemon
+/// (`POST /v1/agent-core/sessions/catalog`); explicit `projectsBase` injection
+/// is retained strictly for isolated temp-directory unit tests.
 struct ClaudeSessionProvider: SessionProvider {
     let source: AgentSource
-    private let projectsBase: URL
+    private let projectsBase: URL?
     private let currentHome: URL
 
     init(source: AgentSource) {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        self.init(
-            source: source,
-            projectsBase: home.appendingPathComponent(".claude/projects"),
-            currentHome: home
-        )
+        self.source = source
+        self.projectsBase = nil
+        self.currentHome = FileManager.default.homeDirectoryForCurrentUser
     }
 
     init(source: AgentSource, projectsBase: URL, currentHome: URL) {
@@ -1655,8 +1653,26 @@ struct ClaudeSessionProvider: SessionProvider {
     }
 
     func sessions(cwd: String, limit: Int) -> [AgentSessionRecord] {
+        guard let projectsBase else {
+            return (AdeckDaemonAgentClient.querySessionsCatalogSync(
+                provider: "claude",
+                cwd: cwd,
+                limit: limit
+            ) ?? []).map { row in
+                let modified = Date(timeIntervalSince1970: row.lastModifiedSecs)
+                return AgentSessionRecord(
+                    id: row.sessionId,
+                    source: source,
+                    title: row.title,
+                    transcriptPath: row.transcriptPath,
+                    lastModified: modified,
+                    isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold,
+                    titleIsSummary: row.titleIsSummary
+                )
+            }
+        }
         let fm = FileManager.default
-        let directories = projectDirectories(cwd: cwd, fm: fm)
+        let directories = projectDirectories(cwd: cwd, base: projectsBase, fm: fm)
         var recordsByID: [String: AgentSessionRecord] = [:]
 
         for directory in directories {
@@ -1703,6 +1719,23 @@ struct ClaudeSessionProvider: SessionProvider {
     }
 
     func sessionHistory() -> [AgentSessionHistoryRecord] {
+        guard let projectsBase else {
+            return (AdeckDaemonAgentClient.querySessionsCatalogSync(provider: "claude") ?? []).map { row in
+                let modified = Date(timeIntervalSince1970: row.lastModifiedSecs)
+                return AgentSessionHistoryRecord(
+                    record: AgentSessionRecord(
+                        id: row.sessionId,
+                        source: source,
+                        title: row.title,
+                        transcriptPath: row.transcriptPath,
+                        lastModified: modified,
+                        isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold,
+                        titleIsSummary: row.titleIsSummary
+                    ),
+                    directoryPath: row.workspacePath
+                )
+            }
+        }
         let fm = FileManager.default
         guard let directories = try? fm.contentsOfDirectory(
             at: projectsBase,
@@ -1789,6 +1822,7 @@ struct ClaudeSessionProvider: SessionProvider {
 
     private func projectDirectories(
         cwd: String,
+        base: URL,
         fm: FileManager
     ) -> [(url: URL, requiresCwdMatch: Bool)] {
         let equivalentPaths = CwdMatch.equivalentPaths(for: cwd)
@@ -1796,7 +1830,7 @@ struct ClaudeSessionProvider: SessionProvider {
         var seenPaths = Set<String>()
 
         for candidateCwd in equivalentPaths {
-            let exact = projectsBase.appendingPathComponent(
+            let exact = base.appendingPathComponent(
                 AgentPathEncoding.claudeProjectDir(candidateCwd),
                 isDirectory: true
             )
@@ -1814,7 +1848,7 @@ struct ClaudeSessionProvider: SessionProvider {
             return "-" + AgentPathEncoding.claudeProjectDir(relativePath).lowercased()
         }
         guard !suffixes.isEmpty else { return directories }
-        let candidates = Self.projectDirListCache.subdirectories(at: projectsBase, fm: fm)
+        let candidates = Self.projectDirListCache.subdirectories(at: base, fm: fm)
 
         for candidate in candidates {
             let candidatePath = candidate.url.standardizedFileURL.path
@@ -2062,23 +2096,33 @@ struct TraeCliSessionProvider: SessionProvider {
 /// `~/.gemini/antigravity-cli/brain/<conversation_id>/.system_generated/logs/transcript.jsonl`.
 struct AgySessionProvider: SessionProvider {
     let source: AgentSource
-    let baseDirectory: String
+    let baseDirectory: String?
 
     init(
         source: AgentSource,
-        baseDirectory: String = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/antigravity-cli").path
+        baseDirectory: String? = nil
     ) {
         self.source = source
         self.baseDirectory = baseDirectory
     }
 
     private var dbPath: String {
-        (baseDirectory as NSString).appendingPathComponent("conversation_summaries.db")
+        AdeckDaemonStoreClient.antigravityDatabasePath(dataDirectory: baseDirectory)
     }
 
     func transcriptPath(for conversationId: String) -> String {
-        "\(baseDirectory)/brain/\(conversationId)/.system_generated/logs/transcript.jsonl"
+        if let baseDirectory, !baseDirectory.isEmpty {
+            let logsDir = "\(baseDirectory)/brain/\(conversationId)/.system_generated/logs"
+            let fullPath = "\(logsDir)/transcript_full.jsonl"
+            if FileManager.default.fileExists(atPath: fullPath) {
+                return fullPath
+            }
+            return "\(logsDir)/transcript.jsonl"
+        }
+        return AdeckDaemonStoreClient.locateTranscript(
+            executorId: "agy",
+            sessionId: conversationId
+        ) ?? ""
     }
 
     func sessions(cwd: String, limit: Int) -> [AgentSessionRecord] {
@@ -2250,69 +2294,28 @@ struct AgySessionProvider: SessionProvider {
     }
 }
 
-/// Cursor: one JSONL transcript per session under
-/// `~/.cursor/projects/<encoded-cwd>/agent-transcripts/<sessionId>/<sessionId>.jsonl`.
+/// Cursor sessions: owned and discovered exclusively via AdeckDaemon
+/// (`POST /v1/agent-core/sessions/catalog`).
 struct CursorSessionProvider: SessionProvider {
     let source: AgentSource
 
     func sessions(cwd: String, limit: Int) -> [AgentSessionRecord] {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let fm = FileManager.default
-        var recordsByID: [String: AgentSessionRecord] = [:]
-        var seenBases = Set<String>()
-
-        for candidateCwd in CwdMatch.equivalentPaths(for: cwd) {
-            let transcriptsBase = "\(home)/.cursor/projects/\(AgentPathEncoding.appProjectDir(candidateCwd))/agent-transcripts"
-            guard seenBases.insert(transcriptsBase).inserted else { continue }
-            guard let sessionDirs = try? fm.contentsOfDirectory(atPath: transcriptsBase) else { continue }
-
-            for sessionDir in sessionDirs {
-                guard !Task.isCancelled else { return [] }
-                let dirPath = "\(transcriptsBase)/\(sessionDir)"
-                let canonicalPath = "\(dirPath)/\(sessionDir).jsonl"
-                if let attrs = try? fm.attributesOfItem(atPath: canonicalPath) {
-                    let modified = attrs[.modificationDate] as? Date ?? .distantPast
-                    if let existing = recordsByID[sessionDir], existing.lastModified >= modified {
-                        continue
-                    }
-                    let title = TitleCache.shared.title(path: canonicalPath, modified: modified) {
-                        .derived(TranscriptParser.cursorTitle(path: canonicalPath) ?? String(sessionDir.prefix(8)))
-                    }
-                    recordsByID[sessionDir] = AgentSessionRecord(
-                        id: sessionDir,
-                        source: source,
-                        title: title.text,
-                        transcriptPath: canonicalPath,
-                        lastModified: modified,
-                        isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold
-                    )
-                    continue
-                }
-                guard let files = try? fm.contentsOfDirectory(atPath: dirPath) else { continue }
-                for file in files where file.hasSuffix(".jsonl") {
-                    guard !Task.isCancelled else { return [] }
-                    let path = "\(dirPath)/\(file)"
-                    guard let attrs = try? fm.attributesOfItem(atPath: path) else { continue }
-                    let modified = attrs[.modificationDate] as? Date ?? .distantPast
-                    let sessionId = String(file.dropLast(".jsonl".count))
-                    if let existing = recordsByID[sessionId], existing.lastModified >= modified {
-                        continue
-                    }
-                    let title = TitleCache.shared.title(path: path, modified: modified) {
-                        .derived(TranscriptParser.cursorTitle(path: path) ?? String(sessionId.prefix(8)))
-                    }
-                    recordsByID[sessionId] = AgentSessionRecord(
-                        id: sessionId,
-                        source: source,
-                        title: title.text,
-                        transcriptPath: path,
-                        lastModified: modified,
-                        isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold
-                    )
-                }
-            }
+        (AdeckDaemonAgentClient.querySessionsCatalogSync(
+            provider: "cursor",
+            cwd: cwd,
+            limit: limit
+        ) ?? []).map { row in
+            let modified = Date(timeIntervalSince1970: row.lastModifiedSecs)
+            return AgentSessionRecord(
+                id: row.sessionId,
+                source: source,
+                title: row.title,
+                transcriptPath: row.transcriptPath,
+                lastModified: modified,
+                isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold,
+                titleIsSummary: row.titleIsSummary
+            )
         }
-        return Array(recordsByID.values.sorted { $0.lastModified > $1.lastModified }.prefix(limit))
     }
 
     func conversation(path: String) -> [ConversationMessage] {
@@ -2320,100 +2323,46 @@ struct CursorSessionProvider: SessionProvider {
     }
 
     func sessionHistory() -> [AgentSessionHistoryRecord] {
-        let fm = FileManager.default
-        let projectsBase = fm.homeDirectoryForCurrentUser.appendingPathComponent(".cursor/projects")
-        guard let projects = try? fm.contentsOfDirectory(
-            at: projectsBase,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-
-        var records: [AgentSessionHistoryRecord] = []
-        for project in projects {
-            guard !Task.isCancelled else { return [] }
-            let transcripts = project.appendingPathComponent("agent-transcripts")
-            guard let sessions = try? fm.contentsOfDirectory(
-                at: transcripts,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-            let cwd = Self.workspacePath(projectDirectory: project)
-                ?? project.lastPathComponent
-            for session in sessions {
-                let path = session.appendingPathComponent("\(session.lastPathComponent).jsonl").path
-                guard let attributes = try? fm.attributesOfItem(atPath: path) else { continue }
-                let modified = attributes[.modificationDate] as? Date ?? .distantPast
-                let sessionID = session.lastPathComponent
-                let title = TitleCache.shared.title(path: path, modified: modified) {
-                    .derived(TranscriptParser.cursorTitle(path: path) ?? String(sessionID.prefix(8)))
-                }
-                records.append(AgentSessionHistoryRecord(
-                    record: AgentSessionRecord(
-                        id: sessionID,
-                        source: source,
-                        title: title.text,
-                        transcriptPath: path,
-                        lastModified: modified,
-                        isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold
-                    ),
-                    directoryPath: cwd
-                ))
-            }
+        (AdeckDaemonAgentClient.querySessionsCatalogSync(provider: "cursor") ?? []).map { row in
+            let modified = Date(timeIntervalSince1970: row.lastModifiedSecs)
+            return AgentSessionHistoryRecord(
+                record: AgentSessionRecord(
+                    id: row.sessionId,
+                    source: source,
+                    title: row.title,
+                    transcriptPath: row.transcriptPath,
+                    lastModified: modified,
+                    isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold,
+                    titleIsSummary: row.titleIsSummary
+                ),
+                directoryPath: row.workspacePath
+            )
         }
-        return records.sorted { $0.record.lastModified > $1.record.lastModified }
-    }
-
-    private static func workspacePath(projectDirectory: URL) -> String? {
-        let trustFile = projectDirectory.appendingPathComponent(".workspace-trusted")
-        guard let data = try? Data(contentsOf: trustFile),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let path = json["workspacePath"] as? String,
-              !path.isEmpty else { return nil }
-        return path
     }
 }
 
-/// Gemini: one JSON file per session under
-/// `~/.gemini/tmp/<projectDir>/chats/session-*.json`. The project dir is matched
-/// to `cwd` via a `.project_root` sidecar (or `~/.gemini/projects.json`).
+/// Gemini sessions: owned and discovered exclusively via AdeckDaemon
+/// (`POST /v1/agent-core/sessions/catalog`).
 struct GeminiSessionProvider: SessionProvider {
     let source: AgentSource
 
     func sessions(cwd: String, limit: Int) -> [AgentSessionRecord] {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let fm = FileManager.default
-        let tmpBase = "\(home)/.gemini/tmp"
-        let projectDirs = Self.projectDirs(for: cwd, tmpBase: tmpBase, home: home, fm: fm)
-        guard !projectDirs.isEmpty else { return [] }
-
-        var recordsByID: [String: AgentSessionRecord] = [:]
-        for projectDir in projectDirs {
-            let chatsBase = "\(tmpBase)/\(projectDir)/chats"
-            guard let files = try? fm.contentsOfDirectory(atPath: chatsBase) else { continue }
-
-            for file in files where file.hasPrefix("session-") && file.hasSuffix(".json") {
-                guard !Task.isCancelled else { return [] }
-                let path = "\(chatsBase)/\(file)"
-                guard let attrs = try? fm.attributesOfItem(atPath: path) else { continue }
-                let modified = attrs[.modificationDate] as? Date ?? .distantPast
-                let sessionId = String(file.dropFirst("session-".count).dropLast(".json".count))
-                if let existing = recordsByID[sessionId], existing.lastModified >= modified {
-                    continue
-                }
-                let title = TitleCache.shared.title(path: path, modified: modified) {
-                    .derived(TranscriptParser.geminiTitle(path: path) ?? String(sessionId.prefix(8)))
-                }
-                recordsByID[sessionId] = AgentSessionRecord(
-                    id: sessionId,
-                    source: source,
-                    title: title.text,
-                    transcriptPath: path,
-                    lastModified: modified,
-                    isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold
-                )
-            }
+        (AdeckDaemonAgentClient.querySessionsCatalogSync(
+            provider: "gemini",
+            cwd: cwd,
+            limit: limit
+        ) ?? []).map { row in
+            let modified = Date(timeIntervalSince1970: row.lastModifiedSecs)
+            return AgentSessionRecord(
+                id: row.sessionId,
+                source: source,
+                title: row.title,
+                transcriptPath: row.transcriptPath,
+                lastModified: modified,
+                isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold,
+                titleIsSummary: row.titleIsSummary
+            )
         }
-        return Array(recordsByID.values.sorted { $0.lastModified > $1.lastModified }.prefix(limit))
     }
 
     func conversation(path: String) -> [ConversationMessage] {
@@ -2421,107 +2370,41 @@ struct GeminiSessionProvider: SessionProvider {
     }
 
     func sessionHistory() -> [AgentSessionHistoryRecord] {
-        let fm = FileManager.default
-        let base = fm.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/tmp")
-        guard let projects = try? fm.contentsOfDirectory(
-            at: base,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-
-        var records: [AgentSessionHistoryRecord] = []
-        for project in projects {
-            guard !Task.isCancelled else { return [] }
-            let rootFile = project.appendingPathComponent(".project_root")
-            guard let data = try? Data(contentsOf: rootFile),
-                  let cwd = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !cwd.isEmpty else { continue }
-            let chats = project.appendingPathComponent("chats")
-            guard let files = try? fm.contentsOfDirectory(
-                at: chats,
-                includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-            for file in files where file.lastPathComponent.hasPrefix("session-")
-                && file.pathExtension == "json" {
-                let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
-                    .contentModificationDate ?? .distantPast
-                let sessionID = String(file.deletingPathExtension().lastPathComponent.dropFirst("session-".count))
-                let title = TitleCache.shared.title(path: file.path, modified: modified) {
-                    .derived(TranscriptParser.geminiTitle(path: file.path) ?? String(sessionID.prefix(8)))
-                }
-                records.append(AgentSessionHistoryRecord(
-                    record: AgentSessionRecord(
-                        id: sessionID,
-                        source: source,
-                        title: title.text,
-                        transcriptPath: file.path,
-                        lastModified: modified,
-                        isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold
-                    ),
-                    directoryPath: cwd
-                ))
-            }
+        (AdeckDaemonAgentClient.querySessionsCatalogSync(provider: "gemini") ?? []).map { row in
+            let modified = Date(timeIntervalSince1970: row.lastModifiedSecs)
+            return AgentSessionHistoryRecord(
+                record: AgentSessionRecord(
+                    id: row.sessionId,
+                    source: source,
+                    title: row.title,
+                    transcriptPath: row.transcriptPath,
+                    lastModified: modified,
+                    isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold,
+                    titleIsSummary: row.titleIsSummary
+                ),
+                directoryPath: row.workspacePath
+            )
         }
-        return records.sorted { $0.record.lastModified > $1.record.lastModified }
-    }
-
-    private static func projectDirs(for cwd: String, tmpBase: String, home: String, fm: FileManager) -> [String] {
-        let targetKeys = CwdMatch.equivalentNormalizedKeys(for: cwd)
-        let targetPaths = CwdMatch.equivalentPaths(for: cwd)
-        var matched: [String] = []
-        var seen = Set<String>()
-
-        // Prefer the explicit map, then scan .project_root files so symlinked and
-        // canonical workspace registrations are both discovered.
-        if let data = fm.contents(atPath: "\(home)/.gemini/projects.json"),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
-            for (key, mapped) in json
-            where CwdMatch.matchesPrecomputed(recorded: key, targetKeys: targetKeys, targetPaths: targetPaths, currentHome: nil)
-                && fm.fileExists(atPath: "\(tmpBase)/\(mapped)")
-                && seen.insert(mapped).inserted {
-                matched.append(mapped)
-            }
-        }
-        if let dirs = try? fm.contentsOfDirectory(atPath: tmpBase) {
-            for dir in dirs where !seen.contains(dir) {
-                guard !Task.isCancelled else { return matched }
-                guard let data = fm.contents(atPath: "\(tmpBase)/\(dir)/.project_root"),
-                      let root = String(data: data, encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines),
-                      CwdMatch.matchesPrecomputed(recorded: root, targetKeys: targetKeys, targetPaths: targetPaths, currentHome: nil) else { continue }
-                seen.insert(dir)
-                matched.append(dir)
-            }
-        }
-        return matched
     }
 }
 
-/// OpenCode: sessions live in a SQLite database at
-/// `~/.local/share/opencode/opencode.db`, scoped to `cwd` via `session.directory`.
+/// OpenCode: sessions are owned and queried exclusively through AdeckDaemon
+/// (`adeck-agent-core`), never via direct upper-layer SQLite reads.
 struct OpenCodeSessionProvider: SessionProvider {
     let source: AgentSource
-
-    private var dbPath: String {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/share/opencode/opencode.db").path
-    }
 
     func sessions(cwd: String, limit: Int) -> [AgentSessionRecord] {
         scanSessions(cwd: cwd, limit: limit) ?? []
     }
 
     func scanSessions(cwd: String, limit: Int) -> [AgentSessionRecord]? {
-        guard FileManager.default.fileExists(atPath: dbPath) else { return [] }
         let normalizedKeys = Array(CwdMatch.equivalentNormalizedKeys(for: cwd))
         guard !normalizedKeys.isEmpty else { return [] }
         var recordsByID: [String: AgentSessionRecord] = [:]
         var anySucceeded = false
         for key in normalizedKeys {
             guard let rows = AdeckDaemonStoreClient.openCodeSessions(
-                databasePath: dbPath,
+                databasePath: nil,
                 cwdNormalized: key,
                 limit: limit
             ) else {
@@ -2537,7 +2420,7 @@ struct OpenCodeSessionProvider: SessionProvider {
                     id: row.id,
                     source: source,
                     title: row.title.isEmpty ? String(row.id.prefix(8)) : row.title,
-                    transcriptPath: "\(dbPath)#\(row.id)",
+                    transcriptPath: row.transcriptPath,
                     lastModified: modified,
                     isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold,
                     titleIsSummary: !row.title.isEmpty
@@ -2549,149 +2432,21 @@ struct OpenCodeSessionProvider: SessionProvider {
     }
 
     static func hasAnyPart(dbPath: String, sessionID: String) -> Bool? {
-        guard FileManager.default.fileExists(atPath: dbPath) else { return false }
-        return AdeckDaemonStoreClient.openCodeHasAnyPart(
-            databasePath: dbPath,
+        AdeckDaemonStoreClient.openCodeHasAnyPart(
+            databasePath: dbPath.isEmpty ? nil : dbPath,
             sessionId: sessionID
         )
     }
 
     func conversation(path: String) -> [ConversationMessage] {
-        // transcriptPath is "<dbPath>#<sessionId>".
-        let parts = path.components(separatedBy: "#")
-        guard parts.count == 2 else { return [] }
-        let dbPath = parts[0]
-        let sessionId = parts[1]
-        return AgentSQLite.read(dbPath) { db in
-            let sql = """
-                SELECT p.message_id, json_extract(m.data, '$.role'), p.time_created, p.data
-                FROM part p
-                JOIN message m ON m.id = p.message_id
-                WHERE p.session_id = ?
-                ORDER BY p.time_created ASC
-                LIMIT 600;
-                """
-            guard let stmt = AgentSQLite.prepare(db, sql) else { return [] }
-            defer { AgentSQLite.finalize(stmt) }
-            AgentSQLite.bindText(sessionId, stmt, 1)
-
-            struct OpenCodeDraft {
-                let messageID: String
-                let isUser: Bool
-                let timestamp: Date
-                var textParts: [String] = []
-                var attachments: [ConversationImageAttachment] = []
-                var seenAttachmentKeys: Set<String> = []
-            }
-
-            var drafts: [OpenCodeDraft] = []
-            var draftIndexByMessageID: [String: Int] = [:]
-
-            while AgentSQLite.step(stmt) {
-                guard let messageID = AgentSQLite.text(stmt, 0),
-                      let role = AgentSQLite.text(stmt, 1),
-                      let data = AgentSQLite.text(stmt, 3),
-                      let jsonData = data.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else { continue }
-                let isUser = role == "user"
-                guard isUser || role == "assistant" else { continue }
-                let partType = (json["type"] as? String)?.lowercased() ?? ""
-                let timestamp = Date(
-                    timeIntervalSince1970: TimeInterval(AgentSQLite.int(stmt, 2)) / 1000
-                )
-
-                func ensureDraftIndex() -> Int {
-                    if let existing = draftIndexByMessageID[messageID] { return existing }
-                    let idx = drafts.count
-                    drafts.append(OpenCodeDraft(messageID: messageID, isUser: isUser, timestamp: timestamp))
-                    draftIndexByMessageID[messageID] = idx
-                    return idx
-                }
-
-                if partType == "text",
-                   let text = (json["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !text.isEmpty {
-                    let idx = ensureDraftIndex()
-                    drafts[idx].textParts.append(text)
-                } else if isUser && (partType == "file" || partType == "image" || partType == "video") {
-                    let mime = ((json["mime"] as? String) ?? (json["mimeType"] as? String) ?? (json["media_type"] as? String))?
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .lowercased()
-                    let rawRef = (json["url"] as? String) ?? (json["path"] as? String) ?? (json["uri"] as? String)
-                    guard let rawRef, !rawRef.isEmpty else { continue }
-                    if let attachment = Self.openCodeFileAttachment(
-                        rawRef: rawRef,
-                        mimeType: mime,
-                        ordinal: 0
-                    ) {
-                        let idx = ensureDraftIndex()
-                        guard drafts[idx].attachments.count < CursorPromptAttachmentParser.maxAttachments,
-                              drafts[idx].seenAttachmentKeys.insert(attachment.stableIdentity).inserted else { continue }
-                        drafts[idx].attachments.append(ConversationImageAttachment(
-                            ordinal: drafts[idx].attachments.count + 1,
-                            source: attachment.source,
-                            mediaKind: attachment.mediaKind
-                        ))
-                    }
-                }
-            }
-
-            var messages: [ConversationMessage] = []
-            for draft in drafts {
-                let text = draft.textParts.joined(separator: "\n")
-                guard !text.isEmpty || !draft.attachments.isEmpty else { continue }
-                messages.append(ConversationMessage(
-                    isUser: draft.isUser,
-                    text: text,
-                    turnID: draft.messageID,
-                    timestamp: draft.timestamp,
-                    imageAttachments: draft.attachments
-                ))
-            }
-            return messages
-        } ?? []
-    }
-
-    private static func openCodeFileAttachment(
-        rawRef: String,
-        mimeType: String?,
-        ordinal: Int
-    ) -> ConversationImageAttachment? {
-        let trimmed = rawRef.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
-        if trimmed.hasPrefix("data:"),
-           let comma = trimmed.firstIndex(of: ",") {
-            let header = trimmed[trimmed.index(trimmed.startIndex, offsetBy: 5)..<comma]
-            let headerParts = header.split(separator: ";")
-            let dataMime = headerParts.first.map(String.init)?.lowercased() ?? mimeType ?? ""
-            guard headerParts.contains(where: { $0.caseInsensitiveCompare("base64") == .orderedSame }),
-                  dataMime.hasPrefix("image/") else { return nil }
-            let encoded = String(trimmed[trimmed.index(after: comma)...])
-            guard let source = AgentPromptEmbeddedImageValidator.decodeSource(
-                encoded: encoded,
-                mediaType: dataMime
-            ) else { return nil }
-            return ConversationImageAttachment(ordinal: ordinal, source: source, mediaKind: .image)
+        guard !path.isEmpty,
+              let result = AdeckDaemonAgentClient.fetchTranscriptConversationSync(
+                  agentID: "opencode",
+                  path: path
+              ) else {
+            return []
         }
-        let url: URL
-        if trimmed.hasPrefix("file://") {
-            guard let parsed = URL(string: trimmed), parsed.isFileURL else { return nil }
-            url = parsed.standardizedFileURL
-        } else if trimmed.hasPrefix("/") {
-            url = URL(fileURLWithPath: trimmed).standardizedFileURL
-        } else {
-            return nil
-        }
-        let isVideo = (mimeType?.hasPrefix("video/") == true) || FilePreviewKind.isVideoURL(url)
-        let isImage = (mimeType?.hasPrefix("image/") == true)
-            || (!isVideo && FilePreviewKind.wincNativeImageExtensions.contains(url.pathExtension.lowercased()))
-            || (!isVideo && ["heic", "heif", "tif", "tiff", "avif", "svg"].contains(url.pathExtension.lowercased()))
-        guard isVideo || isImage else { return nil }
-        return ConversationImageAttachment(
-            ordinal: ordinal,
-            source: .file(url),
-            mediaKind: isVideo ? .video : .image
-        )
+        return AgentSessionDetailLoader.conversationMessages(from: result.messages)
     }
 
     func sessionHistory() -> [AgentSessionHistoryRecord] {
@@ -2699,8 +2454,7 @@ struct OpenCodeSessionProvider: SessionProvider {
     }
 
     func scanSessionHistory() -> [AgentSessionHistoryRecord]? {
-        guard FileManager.default.fileExists(atPath: dbPath) else { return [] }
-        guard let rows = AdeckDaemonStoreClient.openCodeSessions(databasePath: dbPath) else {
+        guard let rows = AdeckDaemonStoreClient.openCodeSessions(databasePath: nil) else {
             return nil
         }
         return rows.map { row in
@@ -2710,7 +2464,7 @@ struct OpenCodeSessionProvider: SessionProvider {
                     id: row.id,
                     source: source,
                     title: row.title.isEmpty ? String(row.id.prefix(8)) : row.title,
-                    transcriptPath: "\(dbPath)#\(row.id)",
+                    transcriptPath: row.transcriptPath,
                     lastModified: modified,
                     isRunning: modified.timeIntervalSinceNow > -agentRunningThreshold,
                     titleIsSummary: !row.title.isEmpty
@@ -2878,144 +2632,19 @@ enum TraeCliHome {
     }
 }
 
-// MARK: - SQLite helpers
+// MARK: - Timestamp helpers
 
-/// Thin, query-only SQLite wrapper for external database-backed providers
-/// (Antigravity, OpenCode). Handles WAL-mode databases safely even after the
-/// last writer exits cleanly and deletes its `-shm` file.
-enum AgentSQLite {
-    static func read<T>(_ path: String, _ body: (OpaquePointer) -> T?) -> T? {
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-
-        // Open existing DBs with READWRITE (never CREATE) + PRAGMA query_only = ON
-        // so WAL databases without an existing -shm file can initialize shared-memory
-        // index structures without mutating any table data.
-        if let db = openReadWriteQueryOnly(path: path) {
-            defer { sqlite3_close_v2(db) }
-            return body(db)
-        }
-
-        // Fallback when file/directory permissions forbid READWRITE: try standard
-        // READONLY first (works when -shm exists or DB is non-WAL), then immutable
-        // URI mode when no active -wal file exists.
-        if let db = openReadOnlyFallback(path: path) {
-            defer { sqlite3_close_v2(db) }
-            return body(db)
-        }
-
-        return nil
-    }
-
-    private static func openReadWriteQueryOnly(path: String) -> OpaquePointer? {
-        var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK,
-              let db else {
-            if let db { sqlite3_close_v2(db) }
-            return nil
-        }
-        sqlite3_busy_timeout(db, 1000)
-        guard sqlite3_exec(db, "PRAGMA query_only = ON;", nil, nil, nil) == SQLITE_OK,
-              probeReadable(db) else {
-            sqlite3_close_v2(db)
-            return nil
-        }
-        return db
-    }
-
-    private static func openReadOnlyFallback(path: String) -> OpaquePointer? {
-        var db: OpaquePointer?
-        let roFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
-        if sqlite3_open_v2(path, &db, roFlags, nil) == SQLITE_OK, let db {
-            sqlite3_busy_timeout(db, 1000)
-            if probeReadable(db) {
-                return db
-            }
-            sqlite3_close_v2(db)
-        } else if let db {
-            sqlite3_close_v2(db)
-        }
-
-        // Only use immutable=1 when no -wal file exists, because immutable mode
-        // ignores any uncommitted WAL frames.
-        guard !FileManager.default.fileExists(atPath: "\(path)-wal") else { return nil }
-        let encodedPath = URL(fileURLWithPath: path).path
-            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-        let uri = "file:\(encodedPath)?immutable=1"
-        var immutableDB: OpaquePointer?
-        let uriFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(uri, &immutableDB, uriFlags, nil) == SQLITE_OK,
-              let immutableDB else {
-            if let immutableDB { sqlite3_close_v2(immutableDB) }
-            return nil
-        }
-        sqlite3_busy_timeout(immutableDB, 1000)
-        guard probeReadable(immutableDB) else {
-            sqlite3_close_v2(immutableDB)
-            return nil
-        }
-        return immutableDB
-    }
-
-    private static func probeReadable(_ db: OpaquePointer) -> Bool {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master LIMIT 1;", -1, &stmt, nil) == SQLITE_OK,
-              let stmt else {
-            if let stmt { sqlite3_finalize(stmt) }
-            return false
-        }
-        defer { sqlite3_finalize(stmt) }
-        let rc = sqlite3_step(stmt)
-        return rc == SQLITE_ROW || rc == SQLITE_DONE
-    }
-
-    static func prepare(_ db: OpaquePointer, _ sql: String) -> OpaquePointer? {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            if let stmt { sqlite3_finalize(stmt) }
-            return nil
-        }
-        return stmt
-    }
-
-    static func finalize(_ stmt: OpaquePointer) { sqlite3_finalize(stmt) }
-    static func step(_ stmt: OpaquePointer) -> Bool { sqlite3_step(stmt) == SQLITE_ROW }
-    static func stepCode(_ stmt: OpaquePointer) -> Int32 { sqlite3_step(stmt) }
-
-    static func bindText(_ text: String, _ stmt: OpaquePointer, _ index: Int32) {
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        _ = text.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }
-    }
-
-    static func bindInt(_ value: Int64, _ stmt: OpaquePointer, _ index: Int32) {
-        sqlite3_bind_int64(stmt, index, value)
-    }
-
-    static func text(_ stmt: OpaquePointer, _ index: Int32) -> String? {
-        guard let value = sqlite3_column_text(stmt, index) else { return nil }
-        return String(cString: UnsafeRawPointer(value).assumingMemoryBound(to: CChar.self))
-    }
-
-    static func int(_ stmt: OpaquePointer, _ index: Int32) -> Int64 {
-        sqlite3_column_int64(stmt, index)
-    }
-
-    static func blob(_ stmt: OpaquePointer, _ index: Int32) -> Data? {
-        let count = Int(sqlite3_column_bytes(stmt, index))
-        guard count > 0, let bytes = sqlite3_column_blob(stmt, index) else { return nil }
-        return Data(bytes: bytes, count: count)
-    }
-
+/// Lightweight RFC-3339 timestamp parser shared by quota and session helpers.
+enum AgentRFC3339Parser {
     private static let rfc3339Formatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
 
-    static func rfc3339(_ text: String?) -> Date? {
+    static func parse(_ text: String?) -> Date? {
         guard let text else { return nil }
         if let d = rfc3339Formatter.date(from: text) { return d }
-        // Fall back to no-fractional-seconds form.
         let f = ISO8601DateFormatter()
         return f.date(from: text)
     }

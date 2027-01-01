@@ -13,6 +13,7 @@ use crate::checklist::{self, SessionChecklist};
 use crate::diffs::CodeDiffRecord;
 use crate::ir::{THINKING_ACTIVITY_NAME, TokenUsage, TranscriptMessage};
 use crate::prompt_helpers::{is_internal_user_text, strip_prompt_wrappers};
+use crate::question::{self, PendingQuestion};
 use crate::tools::ToolUseRecord;
 
 pub const DEFAULT_LEGACY_MAX_PAYLOAD_BYTES: usize = 280_000;
@@ -187,6 +188,7 @@ pub fn build_agent_detail_json(params: &AgentDetailBuildParams<'_>) -> Value {
         .checklist
         .cloned()
         .or_else(|| per_turn_checklists.last().cloned());
+    let pending_question = question::extract_pending_question(params.tools);
 
     let start_turn_index = end_index.saturating_sub(serialized_turns.len());
     let has_more = start_turn_index > 0;
@@ -196,6 +198,7 @@ pub fn build_agent_detail_json(params: &AgentDetailBuildParams<'_>) -> Value {
         params.diffs,
         &per_turn_checklists,
         resolved_checklist.as_ref(),
+        pending_question.as_ref(),
     );
 
     let mut obj = serde_json::Map::new();
@@ -238,6 +241,13 @@ pub fn build_agent_detail_json(params: &AgentDetailBuildParams<'_>) -> Value {
         && let Ok(val) = serde_json::to_value(cl)
     {
         obj.insert("checklist".to_string(), val);
+    }
+
+    if let Some(ref pq) = pending_question
+        && !pq.items.is_empty()
+        && let Ok(val) = serde_json::to_value(pq)
+    {
+        obj.insert("pending_question".to_string(), val);
     }
 
     Value::Object(obj)
@@ -1126,6 +1136,7 @@ fn compute_content_signature(
     diffs: &[CodeDiffRecord],
     per_turn_checklists: &[SessionChecklist],
     checklist: Option<&SessionChecklist>,
+    pending_question: Option<&PendingQuestion>,
 ) -> i64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
@@ -1190,6 +1201,16 @@ fn compute_content_signature(
     } else if let Some(cl) = checklist {
         feed_checklist(cl);
     }
+    if let Some(pq) = pending_question {
+        feed(b"pending_question");
+        feed(pq.tool_id.as_bytes());
+        for item in &pq.items {
+            feed(item.question.as_bytes());
+            for opt in &item.options {
+                feed(opt.label.as_bytes());
+            }
+        }
+    }
 
     (h & 0x001F_FFFF_FFFF_FFFF) as i64
 }
@@ -1208,6 +1229,7 @@ mod tests {
                 text: format!("Prompt {i}"),
                 turn_id: Some(format!("turn-{i}")),
                 timestamp_secs: Some(1000.0 + (i as f64) * 10.0),
+                attachments: Vec::new(),
             });
             messages.push(TranscriptMessage {
                 id: format!("a-{i}"),
@@ -1215,6 +1237,7 @@ mod tests {
                 text: format!("Reply {i}"),
                 turn_id: Some(format!("turn-{i}")),
                 timestamp_secs: Some(1005.0 + (i as f64) * 10.0),
+                attachments: Vec::new(),
             });
         }
 
@@ -1332,6 +1355,7 @@ mod tests {
                 text: "Check cron".to_string(),
                 turn_id: Some("agy-step-0".to_string()),
                 timestamp_secs: Some(1.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "a1".to_string(),
@@ -1339,6 +1363,7 @@ mod tests {
                 text: "Fixed cron".to_string(),
                 turn_id: Some("agy-step-0".to_string()),
                 timestamp_secs: Some(2.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "u2".to_string(),
@@ -1346,6 +1371,7 @@ mod tests {
                 text: "Text truncated".to_string(),
                 turn_id: Some("agy-step-10".to_string()),
                 timestamp_secs: Some(10.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "a2a".to_string(),
@@ -1353,6 +1379,7 @@ mod tests {
                 text: "Running repro".to_string(),
                 turn_id: Some("agy-step-10".to_string()),
                 timestamp_secs: Some(11.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "a2b".to_string(),
@@ -1360,6 +1387,7 @@ mod tests {
                 text: "Running probes".to_string(),
                 turn_id: Some("agy-step-10".to_string()),
                 timestamp_secs: Some(12.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "a2c".to_string(),
@@ -1367,6 +1395,7 @@ mod tests {
                 text: "Fixed truncation".to_string(),
                 turn_id: Some("agy-step-10".to_string()),
                 timestamp_secs: Some(13.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "u3".to_string(),
@@ -1374,6 +1403,7 @@ mod tests {
                 text: "Why duplicate?".to_string(),
                 turn_id: Some("agy-step-20".to_string()),
                 timestamp_secs: Some(20.0),
+                attachments: Vec::new(),
             },
         ];
         let live_tail = vec![
@@ -1441,6 +1471,7 @@ mod tests {
                 text: "continue".to_string(),
                 turn_id: Some("t1".to_string()),
                 timestamp_secs: Some(1.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "ra1".to_string(),
@@ -1448,6 +1479,7 @@ mod tests {
                 text: "Done part 1".to_string(),
                 turn_id: Some("t1".to_string()),
                 timestamp_secs: Some(2.0),
+                attachments: Vec::new(),
             },
         ];
         let repeat_live = vec![
@@ -1468,6 +1500,7 @@ mod tests {
                 text: "continue".to_string(),
                 turn_id: Some("t2".to_string()),
                 timestamp_secs: Some(3.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "ra2".to_string(),
@@ -1475,6 +1508,7 @@ mod tests {
                 text: "Done part 2".to_string(),
                 turn_id: Some("t2".to_string()),
                 timestamp_secs: Some(4.0),
+                attachments: Vec::new(),
             },
         ];
         let repeat_detail = build_agent_detail_json(&AgentDetailBuildParams {
@@ -1503,6 +1537,7 @@ mod tests {
             text: "Audit memory leaks".to_string(),
             turn_id: Some("agy-step-1024".to_string()),
             timestamp_secs: Some(100.0),
+            attachments: Vec::new(),
         }];
         let make_checklist = |done_count: usize| SessionChecklist {
             steps: (0..5)
@@ -1595,6 +1630,7 @@ mod tests {
                 text: "First task".to_string(),
                 turn_id: Some("turn-1".to_string()),
                 timestamp_secs: Some(100.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "a1".to_string(),
@@ -1602,6 +1638,7 @@ mod tests {
                 text: "First done".to_string(),
                 turn_id: Some("turn-1".to_string()),
                 timestamp_secs: Some(110.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "u2".to_string(),
@@ -1609,6 +1646,7 @@ mod tests {
                 text: "Follow up question".to_string(),
                 turn_id: Some("turn-2".to_string()),
                 timestamp_secs: Some(120.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "a2".to_string(),
@@ -1616,6 +1654,7 @@ mod tests {
                 text: "Answered".to_string(),
                 turn_id: Some("turn-2".to_string()),
                 timestamp_secs: Some(125.0),
+                attachments: Vec::new(),
             },
             TranscriptMessage {
                 id: "u3".to_string(),
@@ -1623,6 +1662,7 @@ mod tests {
                 text: "Second task".to_string(),
                 turn_id: Some("turn-3".to_string()),
                 timestamp_secs: Some(130.0),
+                attachments: Vec::new(),
             },
         ];
         let tools = vec![
@@ -1666,5 +1706,89 @@ mod tests {
         assert!(detail["turns"][1].get("checklist").is_none());
         assert_eq!(detail["turns"][2]["checklist"]["steps"][0]["title"], "Fix Alt+M");
         assert_eq!(detail["checklist"]["turn_id"], "turn-3");
+    }
+
+    #[test]
+    fn emits_untruncated_pending_question_and_updates_signature_when_answered() {
+        let messages = vec![TranscriptMessage {
+            id: "u1".to_string(),
+            role: "user".to_string(),
+            text: "Release".to_string(),
+            turn_id: Some("agy-step-1".to_string()),
+            timestamp_secs: Some(100.0),
+            attachments: Vec::new(),
+        }];
+        let long_option = format!("(Recommended) {}", "Detailed release option ".repeat(80));
+        let ask_input = serde_json::json!({
+            "questions": serde_json::json!([
+                {
+                    "is_multi_select": false,
+                    "question": "Scope?",
+                    "options": [long_option, "Both repos"]
+                },
+                {
+                    "is_multi_select": true,
+                    "question": "Targets?",
+                    "options": ["macOS DMG", "Linux musl", "Sparkle appcast"]
+                }
+            ]).to_string()
+        })
+        .to_string();
+        assert!(ask_input.len() > MAX_TOOL_INPUT_CHARS);
+
+        let running_tool = ToolUseRecord {
+            id: "agy-tool-2-0".to_string(),
+            name: "ask_question".to_string(),
+            input: ask_input.clone(),
+            output: None,
+            status: "running".to_string(),
+            turn_id: Some("agy-step-1".to_string()),
+            timestamp_secs: Some(102.0),
+        };
+        let detail_open = build_agent_detail_json(&AgentDetailBuildParams {
+            session_id: "sess-q",
+            working_directory: Some("/tmp/repo"),
+            messages: &messages,
+            tools: std::slice::from_ref(&running_tool),
+            diffs: &[],
+            token_usage: None,
+            checklist: None,
+            live_tail: &[],
+            is_live_running: true,
+            max_turns: 5,
+            before_turn_index: None,
+            max_payload_bytes: ENCRYPTED_CHANNEL_MAX_PAYLOAD_BYTES,
+            snapshot_revision: 1,
+        });
+        assert_eq!(detail_open["pending_question"]["tool_id"], "agy-tool-2-0");
+        assert_eq!(detail_open["pending_question"]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            detail_open["pending_question"]["items"][1]["is_multi_select"],
+            true
+        );
+
+        let mut answered_tool = running_tool;
+        answered_tool.status = "completed".to_string();
+        answered_tool.output = Some("Answered".to_string());
+        let detail_closed = build_agent_detail_json(&AgentDetailBuildParams {
+            session_id: "sess-q",
+            working_directory: Some("/tmp/repo"),
+            messages: &messages,
+            tools: std::slice::from_ref(&answered_tool),
+            diffs: &[],
+            token_usage: None,
+            checklist: None,
+            live_tail: &[],
+            is_live_running: true,
+            max_turns: 5,
+            before_turn_index: None,
+            max_payload_bytes: ENCRYPTED_CHANNEL_MAX_PAYLOAD_BYTES,
+            snapshot_revision: 2,
+        });
+        assert!(detail_closed.get("pending_question").is_none());
+        assert_ne!(
+            detail_open["content_signature"],
+            detail_closed["content_signature"]
+        );
     }
 }

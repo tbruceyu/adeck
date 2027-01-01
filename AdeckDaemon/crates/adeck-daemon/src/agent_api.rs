@@ -12,10 +12,13 @@ use adeck_agent_core::diffs::{self, CodeDiffRecord};
 use adeck_agent_core::driver::StreamDecoder;
 use adeck_agent_core::drivers::AgentRegistry;
 use adeck_agent_core::incremental::{AdvanceOutcome, FileStatFingerprint, IncrementalSessionState};
-use adeck_agent_core::ir::{CanonicalEvent, StreamFinishResult, TokenUsage, TranscriptMessage, UsageTurn};
+use adeck_agent_core::ir::{
+    CanonicalEvent, StreamFinishResult, TokenUsage, TranscriptMessage, TurnTiming, UsageTurn,
+};
 use adeck_agent_core::launch_flags::{self, ExtractedAgentInvocation};
 use adeck_agent_core::process_argv;
 use adeck_agent_core::project_catalog::{self, ScannedRolloutSession};
+use adeck_agent_core::question::PendingQuestion;
 use adeck_agent_core::session_detail::{
     self, AgentDetailBuildParams, DEFAULT_LEGACY_MAX_PAYLOAD_BYTES,
     ENCRYPTED_CHANNEL_MAX_PAYLOAD_BYTES, LiveTailMessage,
@@ -389,6 +392,7 @@ struct SessionWatchBroadcast {
     usage: Option<TokenUsage>,
     checklist: Option<SessionChecklist>,
     checklists: Vec<SessionChecklist>,
+    pending_question: Option<PendingQuestion>,
     subagents_changed: bool,
 }
 
@@ -1099,6 +1103,14 @@ pub fn router(ctx: AppContext) -> Router {
             post(store_antigravity_summaries),
         )
         .route(
+            "/v1/agent-core/store/antigravity/db-path",
+            post(store_antigravity_db_path),
+        )
+        .route(
+            "/v1/agent-core/store/paths",
+            get(store_canonical_paths).post(store_canonical_paths),
+        )
+        .route(
             "/v1/agent-core/store/antigravity/steps",
             post(store_antigravity_steps),
         )
@@ -1110,6 +1122,23 @@ pub fn router(ctx: AppContext) -> Router {
         .route(
             "/v1/agent-core/store/opencode/has-parts",
             post(store_opencode_has_parts),
+        )
+        .route(
+            "/v1/agent-core/store/opencode/active-lookup",
+            post(store_opencode_active_lookup),
+        )
+        .route(
+            "/v1/agent-core/store/watch-roots",
+            get(store_watch_roots).post(store_watch_roots),
+        )
+        .route(
+            "/v1/agent-core/usage/bot-sessions",
+            get(usage_bot_sessions).post(usage_bot_sessions_post),
+        )
+        .route("/v1/agent-core/sessions/catalog", post(query_sessions_catalog))
+        .route(
+            "/v1/agent-core/remote/scan-script",
+            get(get_remote_scan_script).post(get_remote_scan_script),
         )
         .route("/v1/agent-core/turn/completion", post(query_turn_completion))
         .route(
@@ -1343,9 +1372,13 @@ struct SessionQueryResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     messages_total: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    turn_timings: Option<Vec<TurnTiming>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     checklist: Option<Option<SessionChecklist>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     checklists: Option<Vec<SessionChecklist>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_question: Option<Option<PendingQuestion>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     media_turns: Option<Vec<AgyTranscriptMediaTurn>>,
 }
@@ -1532,10 +1565,19 @@ async fn execute_session_query(
             resp.messages = Some(sliced);
         }
 
+        if fields.contains("turn_timings") {
+            let cached = state.ensure_turn_timings(&reg);
+            resp.turn_timings = Some((*cached).clone());
+        }
+
         if fields.contains("checklist") {
             let checklists = state.ensure_checklists();
             resp.checklist = Some(checklists.last().cloned());
             resp.checklists = Some(checklists);
+        }
+
+        if fields.contains("pending_question") {
+            resp.pending_question = Some(state.ensure_pending_question());
         }
 
         if fields.contains("media_turns") {
@@ -1683,6 +1725,7 @@ fn project_stream_payload(
         "usage": event.usage,
         "checklist": event.checklist,
         "checklists": event.checklists,
+        "pending_question": event.pending_question,
         "subagents_changed": event.subagents_changed,
     })
 }
@@ -1727,6 +1770,7 @@ async fn stream_session_updates(
             let usage = state.ensure_usage(&reg);
             let checklists = state.ensure_checklists();
             let checklist = checklists.last().cloned();
+            let pending_question = state.ensure_pending_question();
             SessionWatchBroadcast {
                 etag: state.etag(),
                 revision: state.revision(),
@@ -1739,6 +1783,7 @@ async fn stream_session_updates(
                 usage,
                 checklist,
                 checklists,
+                pending_question,
                 subagents_changed: false,
             }
         }
@@ -1834,6 +1879,7 @@ async fn stream_session_updates(
                         let usage = state.ensure_usage(&reg_c);
                         let checklists = state.ensure_checklists();
                         let checklist = checklists.last().cloned();
+                        let pending_question = state.ensure_pending_question();
                         Some(SessionWatchBroadcast {
                             etag: state.etag(),
                             revision: curr_rev,
@@ -1846,6 +1892,7 @@ async fn stream_session_updates(
                             usage,
                             checklist,
                             checklists,
+                            pending_question,
                             subagents_changed: sub_changed,
                         })
                     })
@@ -3193,6 +3240,8 @@ struct StoreAntigravitySummariesRequest {
     #[serde(default)]
     database_path: Option<String>,
     #[serde(default)]
+    data_directory: Option<String>,
+    #[serde(default)]
     transcript_path: Option<String>,
     #[serde(default)]
     include_all: bool,
@@ -3208,6 +3257,12 @@ async fn store_antigravity_summaries(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
+        .or_else(|| {
+            req.data_directory
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|dir| PathBuf::from(dir).join("conversation_summaries.db"))
+        })
         .unwrap_or_else(|| {
             session_store::antigravity_summaries_db_path(req.transcript_path.as_deref(), None)
         });
@@ -3232,6 +3287,42 @@ async fn store_antigravity_summaries(
     Ok(Json(json!({
         "ok": true,
         "summaries": summaries,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StoreAntigravityDbPathRequest {
+    #[serde(default)]
+    transcript_path: Option<String>,
+    #[serde(default)]
+    home_directory: Option<String>,
+    #[serde(default)]
+    data_directory: Option<String>,
+}
+
+async fn store_antigravity_db_path(
+    body: Option<Json<StoreAntigravityDbPathRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let path = if let Some(dir) = req.data_directory.as_deref().filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(dir).join("conversation_summaries.db")
+    } else {
+        session_store::antigravity_summaries_db_path(
+            req.transcript_path.as_deref(),
+            req.home_directory.as_deref().filter(|s| !s.trim().is_empty()),
+        )
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "path": path.to_string_lossy(),
+    })))
+}
+
+async fn store_canonical_paths() -> Result<Json<Value>, ApiError> {
+    let paths = session_store::canonical_store_paths();
+    Ok(Json(json!({
+        "ok": true,
+        "paths": paths,
     })))
 }
 
@@ -3332,7 +3423,8 @@ async fn store_opencode_sessions(
 
 #[derive(Debug, Deserialize)]
 struct StoreOpenCodeHasPartsRequest {
-    database_path: String,
+    #[serde(default)]
+    database_path: Option<String>,
     session_id: String,
 }
 
@@ -3344,12 +3436,157 @@ async fn store_opencode_has_parts(
     let has_parts = ctx
         .agent_core
         .run_blocking_bounded(move || {
-            store.opencode_has_any_part(Path::new(&req.database_path), &req.session_id)
+            let db_path = req
+                .database_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(Path::new);
+            store.opencode_has_any_part(db_path, &req.session_id)
         })
         .await?;
     Ok(Json(json!({
         "ok": true,
         "has_parts": has_parts,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct StoreOpenCodeActiveLookupRequest {
+    cwd: String,
+    #[serde(default)]
+    database_path: Option<String>,
+    #[serde(default)]
+    after_epoch_ms: Option<i64>,
+    #[serde(default)]
+    message_limit: Option<usize>,
+}
+
+async fn store_opencode_active_lookup(
+    State(ctx): State<AppContext>,
+    Json(req): Json<StoreOpenCodeActiveLookupRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let store = Arc::clone(&ctx.agent_core.session_store);
+    let session = ctx
+        .agent_core
+        .run_blocking_bounded(move || {
+            let db_path = req
+                .database_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(Path::new);
+            store.opencode_find_active_session(
+                db_path,
+                &req.cwd,
+                req.after_epoch_ms,
+                req.message_limit.unwrap_or(200),
+            )
+        })
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "session": session,
+    })))
+}
+
+async fn store_watch_roots() -> Result<Json<Value>, ApiError> {
+    let home = std::env::var("HOME")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let roots = project_catalog::provider_watch_roots(&home);
+    Ok(Json(json!({
+        "ok": true,
+        "roots": roots,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UsageBotSessionsRequest {
+    #[serde(default)]
+    database_path: Option<String>,
+}
+
+async fn usage_bot_sessions(State(ctx): State<AppContext>) -> Result<Json<Value>, ApiError> {
+    let store = Arc::clone(&ctx.store);
+    let sessions = ctx
+        .agent_core
+        .run_blocking_bounded(move || store.list_bot_token_usage_sessions())
+        .await?
+        .map_err(|e| ApiError::internal(format!("failed to load bot token usage: {e}")))?;
+    Ok(Json(json!({
+        "ok": true,
+        "sessions": sessions,
+    })))
+}
+
+async fn usage_bot_sessions_post(
+    State(ctx): State<AppContext>,
+    body: Option<Json<UsageBotSessionsRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    let db_path = body.and_then(|Json(r)| r.database_path).filter(|s| !s.trim().is_empty());
+    let store = Arc::clone(&ctx.store);
+    let sessions = ctx
+        .agent_core
+        .run_blocking_bounded(move || {
+            if let Some(ref p) = db_path {
+                adeck_daemon_core::StateStore::list_bot_token_usage_sessions_at(Path::new(p))
+            } else {
+                store.list_bot_token_usage_sessions()
+            }
+        })
+        .await?
+        .map_err(|e| ApiError::internal(format!("failed to load bot token usage: {e}")))?;
+    Ok(Json(json!({
+        "ok": true,
+        "sessions": sessions,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct QuerySessionsCatalogRequest {
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    after_epoch_secs: Option<f64>,
+}
+
+async fn query_sessions_catalog(
+    State(ctx): State<AppContext>,
+    body: Option<Json<QuerySessionsCatalogRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let store = Arc::clone(&ctx.agent_core.session_store);
+    let sessions = ctx
+        .agent_core
+        .run_blocking_bounded(move || {
+            let home = std::env::var("HOME")
+                .ok()
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            project_catalog::scan_provider_sessions(
+                &home,
+                req.provider.as_deref(),
+                req.cwd.as_deref(),
+                req.limit,
+                req.after_epoch_secs,
+                &store,
+            )
+        })
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "sessions": sessions,
+    })))
+}
+
+async fn get_remote_scan_script() -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "ok": true,
+        "script": project_catalog::REMOTE_SSH_SESSION_SCAN_SCRIPT,
     })))
 }
 

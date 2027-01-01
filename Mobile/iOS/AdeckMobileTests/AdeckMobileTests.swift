@@ -8001,4 +8001,135 @@ struct AdeckMobileTests {
         #expect(observer.selectedBotID == "coder")
         #expect(observer.selectedConversationID == "conv-coder")
     }
+
+    @Test func agentDetailDecodesCanonicalPendingQuestionPayload() throws {
+        let data = Data("""
+        {
+          "session_id": "agy-session-1",
+          "total_turns": 1,
+          "turns": [],
+          "pending_question": {
+            "tool_id": "call-ask-1",
+            "tool_name": "ask_question",
+            "items": [
+              {
+                "header": "Style",
+                "question": "Which aesthetic direction?",
+                "is_multi_select": false,
+                "options": [
+                  {"label": "Light Clean (Recommended)", "description": "Warm stone background"},
+                  {"label": "Dark Studio", "description": "Deep slate theme"}
+                ]
+              },
+              {
+                "header": "Modules",
+                "question": "Select sections to include",
+                "is_multi_select": true,
+                "options": [
+                  {"label": "Hero"},
+                  {"label": "Pricing"}
+                ]
+              }
+            ]
+          }
+        }
+        """.utf8)
+        let detail = try JSONDecoder().decode(RemoteAgentExecutionDetail.self, from: data)
+        let pending = try #require(detail.pending_question)
+        #expect(pending.tool_id == "call-ask-1")
+        #expect(pending.tool_name == "ask_question")
+        #expect(pending.items.count == 2)
+        #expect(pending.items[0].header == "Style")
+        #expect(pending.items[0].is_multi_select == false)
+        #expect(pending.items[0].options.count == 2)
+        #expect(pending.items[1].is_multi_select == true)
+
+        let payload = RemoteTerminalQuestionAnswerPayload(
+            optionIndices: [0, 1],
+            customText: nil,
+            isMultiSelect: true,
+            optionCount: 2
+        )
+        #expect((payload.dictionary["option_indices"] as? [Int]) == [0, 1])
+        #expect((payload.dictionary["is_multi_select"] as? Bool) == true)
+        #expect((payload.dictionary["option_count"] as? Int) == 2)
+    }
+
+    @Test func botConversationSnapshotDecodesOpenAttentions() throws {
+        let data = Data("""
+        {
+          "conversation": {
+            "id": "conv-1",
+            "device_id": "mac-1",
+            "title": "Deploy",
+            "message_count": 2,
+            "has_active_run": true,
+            "created_at": "2027-01-01T00:00:00Z",
+            "updated_at": "2027-01-01T00:01:00Z"
+          },
+          "messages": [],
+          "open_attentions": [
+            {
+              "id": "att-1",
+              "kind": "permission_request",
+              "title": "Run shell command",
+              "detail": "git status",
+              "status": "open",
+              "created_at": "2027-01-01T00:01:00Z"
+            }
+          ]
+        }
+        """.utf8)
+        let snapshot = try JSONDecoder().decode(BotConversationSnapshot.self, from: data)
+        #expect(snapshot.openAttentions.count == 1)
+        #expect(snapshot.openAttentions[0].id == "att-1")
+        #expect(snapshot.openAttentions[0].kind == "permission_request")
+        #expect(snapshot.openAttentions[0].detail == "git status")
+    }
+
+    @Test func slashCommandsPreferCanonicalDaemonCatalogAndFallBackForLegacyHosts() throws {
+        let catalog = RemoteAgentCatalog(
+            agents: [
+                RemoteAgentCatalogAgent(
+                    id: "claude",
+                    display_name: "Claude Code",
+                    models: [],
+                    slash_commands: [
+                        RemoteAgentSlashCommand(
+                            name: "effort",
+                            description: "Set reasoning effort",
+                            inserts_space: true
+                        ),
+                        RemoteAgentSlashCommand(
+                            name: "cost",
+                            description: "Show token usage and cost",
+                            inserts_space: false
+                        ),
+                    ]
+                )
+            ],
+            workspaces: []
+        )
+
+        let fromCatalog = CodexMobileAgentCapabilities.slashCommands(for: "claude", catalog: catalog)
+        #expect(fromCatalog.map(\.name) == ["effort", "cost"])
+        #expect(fromCatalog[0].insertsSpace == true)
+        #expect(fromCatalog[1].insertsSpace == false)
+
+        // Legacy host without `slash_commands` falls back cleanly to built-in defaults.
+        let legacyCatalog = RemoteAgentCatalog(
+            agents: [
+                RemoteAgentCatalogAgent(
+                    id: "agy",
+                    display_name: "Antigravity",
+                    models: [],
+                    slash_commands: nil
+                )
+            ],
+            workspaces: []
+        )
+        let fallback = CodexMobileAgentCapabilities.slashCommands(for: "agy", catalog: legacyCatalog)
+        #expect(fallback.contains(where: { $0.name == "goal" }))
+        #expect(fallback.contains(where: { $0.name == "grill-me" }))
+    }
 }

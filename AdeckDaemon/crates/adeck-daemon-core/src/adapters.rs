@@ -303,6 +303,8 @@ mod tests {
 
         // 2. Parity with Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json
         //    when running inside the monorepo checkout.
+        let manifest = adeck_agent_core::manifest::AgentManifest::load_embedded()
+            .expect("embedded manifest must parse");
         let desktop_caps_path = daemon_root
             .join("..")
             .join("Desktop/Mac/Sources/Features/Terminal/AgentCapabilities.json");
@@ -334,6 +336,17 @@ mod tests {
                         "coordinatorOutputFormat drift for agent `{id}` between agent-manifest.json and AgentCapabilities.json"
                     );
                     checked += 1;
+                }
+                if let Some(manifest_desc) = manifest.get(id)
+                    && let Some(ref desktop) = manifest_desc.desktop
+                    && !desktop.built_in_slash_commands.is_empty()
+                {
+                    let expected = serde_json::json!(desktop.built_in_slash_commands);
+                    assert_eq!(
+                        agent.get("builtInSlashCommands"),
+                        Some(&expected),
+                        "builtInSlashCommands drift for agent `{id}` between agent-manifest.json and AgentCapabilities.json"
+                    );
                 }
             }
             assert!(

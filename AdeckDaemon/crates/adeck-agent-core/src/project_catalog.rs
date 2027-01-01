@@ -1098,6 +1098,831 @@ pub fn scan_rollout_sessions(
     records
 }
 
+/// Canonical watch root directory for a CLI Agent provider on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderWatchRoot {
+    pub source: String,
+    pub path: String,
+}
+
+/// Returns the canonical transcript / session watch roots for all supported CLI
+/// providers under `home_dir` (respecting `CODEX_HOME`, `TRAE_CLI_HOME`, and
+/// `CLINE_DIR`). Upper layers query this from `AdeckDaemon` instead of hardcoding
+/// provider directory paths.
+pub fn provider_watch_roots(home_dir: &Path) -> Vec<ProviderWatchRoot> {
+    let mut roots: Vec<ProviderWatchRoot> = Vec::new();
+    let push = |out: &mut Vec<ProviderWatchRoot>, source: &str, path: PathBuf| {
+        if let Some(s) = path.to_str()
+            && !s.is_empty()
+        {
+            out.push(ProviderWatchRoot {
+                source: source.to_string(),
+                path: s.to_string(),
+            });
+        }
+    };
+
+    push(&mut roots, "claude", home_dir.join(".claude/projects"));
+    if let Some(codex_sessions) = codex_roots(home_dir).into_iter().next() {
+        push(&mut roots, "codex", codex_sessions);
+    }
+    if let Some(trae_sessions) = traecli_roots(home_dir).into_iter().next() {
+        push(&mut roots, "traecli", trae_sessions);
+    }
+    push(&mut roots, "gemini", home_dir.join(".gemini/tmp"));
+    push(
+        &mut roots,
+        "agy",
+        home_dir.join(".gemini/antigravity-cli/brain"),
+    );
+    push(&mut roots, "qoder", home_dir.join(".qoder/projects"));
+    push(&mut roots, "codebuddy", home_dir.join(".codebuddy/projects"));
+    push(&mut roots, "droid", home_dir.join(".factory/sessions"));
+    push(&mut roots, "cursor", home_dir.join(".cursor/projects"));
+    push(&mut roots, "copilot", home_dir.join(".copilot/session-state"));
+    push(&mut roots, "opencode", home_dir.join(".local/share/opencode"));
+    push(&mut roots, "kimi", home_dir.join(".kimi/sessions"));
+
+    let cline_base = std::env::var("CLINE_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir.join(".cline/data"));
+    push(&mut roots, "cline", cline_base.join("state"));
+    push(&mut roots, "cline", cline_base.join("tasks"));
+
+    roots
+}
+
+/// Canonical session catalog row returned by `/v1/agent-core/sessions/catalog`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CatalogSessionRecord {
+    pub provider: String,
+    pub session_id: String,
+    pub title: String,
+    pub title_is_summary: bool,
+    pub transcript_path: String,
+    pub workspace_path: String,
+    pub last_modified_secs: f64,
+}
+
+fn claude_project_dir_encoded(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn app_project_dir_encoded(cwd: &str) -> String {
+    let trimmed = cwd.trim_start_matches('/');
+    trimmed
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn file_mtime_secs_f64(path: &Path) -> Option<f64> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let dur = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(dur.as_secs_f64())
+}
+
+/// Canonical bare-SSH Python session discovery script served by `AdeckDaemon`
+/// so desktop clients never hardcode remote CLI transcript directory layouts.
+pub const REMOTE_SSH_SESSION_SCAN_SCRIPT: &str = r#"import glob, json, os, re, sys
+raw_cwd = sys.argv[1]
+limit = int(sys.argv[2])
+cwd = os.path.realpath(os.path.expanduser(raw_cwd))
+home = os.path.expanduser("~")
+results = []
+
+def clean_title(text):
+    if not text:
+        return ""
+    text = re.sub(r"\s+", " ", str(text)).strip()
+    return text[:160]
+
+def claude_meta(path):
+    title = ""
+    is_summary = False
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            first_lines = []
+            for _ in range(40):
+                line = fh.readline()
+                if not line:
+                    break
+                first_lines.append(line)
+        for line in first_lines:
+            if not line.strip().startswith("{"):
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            t = obj.get("type")
+            if t == "summary" and obj.get("summary"):
+                return clean_title(obj["summary"]), True
+            if t == "ai-title" and obj.get("aiTitle"):
+                return clean_title(obj["aiTitle"]), True
+            if t == "user" and not title:
+                msg = obj.get("message")
+                if isinstance(msg, dict):
+                    content = msg.get("content")
+                    if isinstance(content, str) and not content.startswith("<"):
+                        title = clean_title(content)
+                    elif isinstance(content, list):
+                        for part in content:
+                            if isinstance(part, dict) and part.get("type") == "text":
+                                txt = part.get("text", "")
+                                if txt and not txt.startswith("<"):
+                                    title = clean_title(txt)
+                                    break
+        try:
+            size = os.path.getsize(path)
+            if size > 0:
+                with open(path, "rb") as fh:
+                    fh.seek(max(0, size - 16384))
+                    tail = fh.read().decode("utf-8", errors="replace")
+                for line in reversed(tail.splitlines()):
+                    if "ai-title" in line or '"summary"' in line:
+                        try:
+                            obj = json.loads(line)
+                        except Exception:
+                            continue
+                        if obj.get("type") == "ai-title" and obj.get("aiTitle"):
+                            return clean_title(obj["aiTitle"]), True
+                        if obj.get("type") == "summary" and obj.get("summary"):
+                            return clean_title(obj["summary"]), True
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return title, is_summary
+
+# 1. Claude Code sessions
+encoded = re.sub(r"[^A-Za-z0-9-]", "-", cwd)
+claude_dir = os.path.join(home, ".claude", "projects", encoded)
+if os.path.isdir(claude_dir):
+    cand = []
+    try:
+        with os.scandir(claude_dir) as it:
+            for e in it:
+                if not e.name.endswith(".jsonl") or e.name.startswith("agent-"):
+                    continue
+                try:
+                    st = e.stat()
+                    if st.st_size > 0:
+                        cand.append((st.st_mtime, e.name[:-6], e.path))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    cand.sort(key=lambda x: x[0], reverse=True)
+    for mtime, sid, path in cand[:limit]:
+        title, is_summary = claude_meta(path)
+        results.append((mtime, "claude", sid, "1" if is_summary else "0", title or sid[:8], path))
+
+# 2. Codex sessions
+codex_root = os.path.join(home, ".codex", "sessions")
+if os.path.isdir(codex_root):
+    codex_files = []
+    for p in glob.glob(os.path.join(codex_root, "*", "*", "*", "*.jsonl")):
+        try:
+            st = os.stat(p)
+            if st.st_size > 0:
+                codex_files.append((st.st_mtime, p))
+        except OSError:
+            continue
+    codex_files.sort(key=lambda x: x[0], reverse=True)
+    matched = 0
+    for mtime, path in codex_files[:400]:
+        if matched >= limit:
+            break
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                first = fh.readline()
+                if not first or '"subagent"' in first:
+                    continue
+                meta = json.loads(first)
+                payload = meta.get("payload") or {}
+                rec_cwd = payload.get("cwd") or ""
+                if not rec_cwd or os.path.realpath(os.path.expanduser(rec_cwd)) != cwd:
+                    continue
+                sid = payload.get("id") or os.path.basename(path)[:-6]
+                title = ""
+                for _ in range(30):
+                    line = fh.readline()
+                    if not line:
+                        break
+                    if '"user_message"' in line or '"role":"user"' in line or '"role": "user"' in line:
+                        try:
+                            obj = json.loads(line)
+                        except Exception:
+                            continue
+                        p2 = obj.get("payload") or {}
+                        if p2.get("type") == "user_message" and p2.get("message"):
+                            title = clean_title(p2["message"])
+                            break
+                results.append((mtime, "codex", sid, "0", title or sid[:8], path))
+                matched += 1
+        except Exception:
+            continue
+
+# 3. Antigravity (`agy`) sessions
+agy_root = os.path.join(home, ".gemini", "antigravity-cli")
+agy_db = os.path.join(agy_root, "conversation_summaries.db")
+if os.path.isfile(agy_db):
+    try:
+        import sqlite3
+        from urllib.parse import urlparse, unquote
+        try:
+            conn = sqlite3.connect(agy_db, timeout=1.0)
+            conn.execute("PRAGMA query_only = ON")
+        except Exception:
+            conn = sqlite3.connect(f"file:{agy_db}?mode=ro", uri=True)
+        try:
+            cur = conn.execute(
+                "SELECT conversation_id, title, preview, workspace_uris, parent_conversation_id, nesting_depth "
+                "FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 200"
+            )
+            matched_agy = 0
+            for sid, title, preview, raw_uris, parent_id, depth in cur.fetchall():
+                if matched_agy >= limit:
+                    break
+                if not sid or parent_id or (depth or 0) > 0:
+                    continue
+                try:
+                    uris = json.loads(raw_uris or "[]")
+                except Exception:
+                    uris = []
+                ws_match = False
+                for uri in uris:
+                    if not isinstance(uri, str):
+                        continue
+                    ws_path = unquote(urlparse(uri).path) if uri.startswith("file://") else uri
+                    if ws_path and os.path.realpath(os.path.expanduser(ws_path)) == cwd:
+                        ws_match = True
+                        break
+                if not ws_match:
+                    continue
+                logs_dir = os.path.join(agy_root, "brain", sid, ".system_generated", "logs")
+                full_tpath = os.path.join(logs_dir, "transcript_full.jsonl")
+                tpath = full_tpath if os.path.isfile(full_tpath) else os.path.join(logs_dir, "transcript.jsonl")
+                if not os.path.isfile(tpath):
+                    continue
+                try:
+                    mtime = os.path.getmtime(tpath)
+                except OSError:
+                    continue
+                cleaned = clean_title(title)
+                is_sum = bool(cleaned and cleaned.lower() != "(untitled)")
+                label = cleaned if is_sum else (clean_title(preview) or sid[:8])
+                results.append((mtime, "agy", sid, "1" if is_sum else "0", label, tpath))
+                matched_agy += 1
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+results.sort(key=lambda x: x[0], reverse=True)
+out = []
+for mtime, src, sid, is_sum, title, path in results[:limit]:
+    safe_title = title.replace("\t", " ").replace("\0", " ")
+    out.append(f"{src}\t{sid}\t{mtime:.3f}\t{is_sum}\t{safe_title}\t{path}")
+sys.stdout.write("\0".join(out))
+"#;
+
+/// Scans CLI Agent sessions for one canonical provider (or all 7 providers when
+/// `provider` is `None`), optionally filtered to `cwd`, `after_epoch_secs`, and
+/// bounded by `limit`. Uses fast per-project directory lookups when `cwd` is
+/// supplied so macOS sidebars and HUD process matchers remain instantaneous.
+pub fn scan_provider_sessions(
+    home_dir: &Path,
+    provider: Option<&str>,
+    cwd: Option<&str>,
+    limit: Option<usize>,
+    after_epoch_secs: Option<f64>,
+    store: &AgentSessionStore,
+) -> Vec<CatalogSessionRecord> {
+    let normalized_provider = provider
+        .map(crate::transcript_paths::canonical_transcript_provider)
+        .filter(|s| !s.is_empty());
+    let providers: Vec<&str> = match normalized_provider.as_deref() {
+        Some("claude") => vec!["claude"],
+        Some("codex") => vec!["codex"],
+        Some("traecli") => vec!["traecli"],
+        Some("agy") => vec!["agy"],
+        Some("cursor") => vec!["cursor"],
+        Some("gemini") => vec!["gemini"],
+        Some("opencode") => vec!["opencode"],
+        Some(_) => return Vec::new(),
+        None => vec![
+            "claude", "codex", "traecli", "agy", "cursor", "gemini", "opencode",
+        ],
+    };
+
+    let mut out: Vec<CatalogSessionRecord> = Vec::new();
+    for prov in providers {
+        match prov {
+            "claude" => scan_claude_catalog(home_dir, cwd, limit, after_epoch_secs, store, &mut out),
+            "codex" | "traecli" => {
+                let rows = scan_rollout_sessions(prov, None, cwd, limit, None, store);
+                for row in rows {
+                    if let Some(after) = after_epoch_secs
+                        && row.last_modified_secs < after
+                    {
+                        continue;
+                    }
+                    out.push(CatalogSessionRecord {
+                        provider: prov.to_string(),
+                        session_id: row.session_id,
+                        title: row.title,
+                        title_is_summary: row.title_is_summary,
+                        transcript_path: row.transcript_path,
+                        workspace_path: row.workspace_path,
+                        last_modified_secs: row.last_modified_secs,
+                    });
+                }
+            }
+            "agy" => scan_agy_catalog(home_dir, cwd, limit, after_epoch_secs, store, &mut out),
+            "cursor" => scan_cursor_catalog(home_dir, cwd, limit, after_epoch_secs, store, &mut out),
+            "gemini" => scan_gemini_catalog(home_dir, cwd, limit, after_epoch_secs, store, &mut out),
+            "opencode" => {
+                let rows = store
+                    .opencode_sessions(None, cwd, limit)
+                    .unwrap_or_default();
+                for row in rows {
+                    let mtime = row.time_updated_ms as f64 / 1000.0;
+                    if let Some(after) = after_epoch_secs
+                        && mtime < after
+                    {
+                        continue;
+                    }
+                    let is_summary = !row.title.trim().is_empty();
+                    let title = if is_summary {
+                        row.title.trim().to_string()
+                    } else {
+                        short_session_fallback(&row.id)
+                    };
+                    out.push(CatalogSessionRecord {
+                        provider: "opencode".to_string(),
+                        session_id: row.id,
+                        title,
+                        title_is_summary: is_summary,
+                        transcript_path: row.transcript_path,
+                        workspace_path: row.directory,
+                        last_modified_secs: mtime,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    out.sort_by(|a, b| {
+        b.last_modified_secs
+            .total_cmp(&a.last_modified_secs)
+            .then_with(|| a.provider.cmp(&b.provider))
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    if let Some(lim) = limit
+        && out.len() > lim
+    {
+        out.truncate(lim);
+    }
+    out
+}
+
+fn scan_claude_catalog(
+    home_dir: &Path,
+    cwd: Option<&str>,
+    limit: Option<usize>,
+    after_epoch_secs: Option<f64>,
+    store: &AgentSessionStore,
+    out: &mut Vec<CatalogSessionRecord>,
+) {
+    let projects_root = home_dir.join(".claude/projects");
+    if !projects_root.is_dir() {
+        return;
+    }
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<(f64, String, PathBuf, String)> = Vec::new();
+
+    if let Some(target_cwd) = cwd.filter(|s| !s.trim().is_empty()) {
+        for eq_path in equivalent_project_paths(target_cwd) {
+            let dir = projects_root.join(claude_project_dir_encoded(&eq_path));
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with('.') || name.starts_with("agent-") || !name.ends_with(".jsonl")
+                {
+                    continue;
+                }
+                let sid = name.trim_end_matches(".jsonl").to_string();
+                if sid.is_empty()
+                    || store.is_session_deleted("claude", &sid)
+                    || !seen_ids.insert(sid.clone())
+                {
+                    continue;
+                }
+                let Some(mtime) = file_mtime_secs_f64(&path) else {
+                    continue;
+                };
+                if let Some(after) = after_epoch_secs
+                    && mtime < after
+                {
+                    continue;
+                }
+                candidates.push((mtime, sid, path, eq_path.clone()));
+            }
+        }
+    } else if let Ok(project_dirs) = std::fs::read_dir(&projects_root) {
+        for dir_entry in project_dirs.flatten() {
+            let dir_path = dir_entry.path();
+            if !dir_path.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir_path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with('.') || name.starts_with("agent-") || !name.ends_with(".jsonl")
+                {
+                    continue;
+                }
+                let sid = name.trim_end_matches(".jsonl").to_string();
+                if sid.is_empty()
+                    || store.is_session_deleted("claude", &sid)
+                    || !seen_ids.insert(sid.clone())
+                {
+                    continue;
+                }
+                let Some(mtime) = file_mtime_secs_f64(&path) else {
+                    continue;
+                };
+                if let Some(after) = after_epoch_secs
+                    && mtime < after
+                {
+                    continue;
+                }
+                let Some(raw_cwd) = extract_claude_head_cwd(&path) else {
+                    continue;
+                };
+                candidates.push((mtime, sid, path, raw_cwd));
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if let Some(lim) = limit
+        && candidates.len() > lim
+    {
+        candidates.truncate(lim);
+    }
+
+    for (mtime, sid, path, workspace_path) in candidates {
+        let path_str = path.to_string_lossy().into_owned();
+        let resolved = store.resolve_title(
+            "claude",
+            &sid,
+            Some(&workspace_path),
+            Some(&path_str),
+            None,
+        );
+        let (title, title_is_summary) = match resolved {
+            Some(t) => (t.title, t.is_summary),
+            None => (
+                extract_transcript_title("claude", &path)
+                    .unwrap_or_else(|| short_session_fallback(&sid)),
+                false,
+            ),
+        };
+        out.push(CatalogSessionRecord {
+            provider: "claude".to_string(),
+            session_id: sid,
+            title,
+            title_is_summary,
+            transcript_path: path_str,
+            workspace_path,
+            last_modified_secs: mtime,
+        });
+    }
+}
+
+fn scan_agy_catalog(
+    home_dir: &Path,
+    cwd: Option<&str>,
+    limit: Option<usize>,
+    after_epoch_secs: Option<f64>,
+    store: &AgentSessionStore,
+    out: &mut Vec<CatalogSessionRecord>,
+) {
+    let base = home_dir.join(".gemini/antigravity-cli");
+    let db_path = base.join("conversation_summaries.db");
+    let Some(rows) = store.antigravity_all_summaries(&db_path) else {
+        return;
+    };
+    let target_keys: Option<HashSet<String>> = cwd
+        .filter(|s| !s.trim().is_empty())
+        .map(|c| equivalent_project_keys(c).into_iter().collect());
+
+    let mut matched = 0usize;
+    for row in rows {
+        if row.is_subagent || store.is_session_deleted("agy", &row.conversation_id) {
+            continue;
+        }
+        let matched_ws = if let Some(ref keys) = target_keys {
+            row.workspace_paths.iter().find(|ws| {
+                equivalent_project_keys(ws)
+                    .iter()
+                    .any(|k| keys.contains(k))
+            })
+        } else {
+            row.workspace_paths.first()
+        };
+        let Some(ws) = matched_ws else {
+            continue;
+        };
+        let logs_dir = base
+            .join("brain")
+            .join(&row.conversation_id)
+            .join(".system_generated/logs");
+        let transcript = crate::transcript_paths::preferred_agy_transcript_path(&logs_dir);
+        let mtime = file_mtime_secs_f64(&transcript)
+            .or(row.last_modified_secs)
+            .unwrap_or(0.0);
+        if let Some(after) = after_epoch_secs
+            && mtime < after
+        {
+            continue;
+        }
+        let title = row
+            .resolved_title
+            .as_deref()
+            .and_then(clean_summary_title)
+            .unwrap_or_else(|| short_session_fallback(&row.conversation_id));
+        out.push(CatalogSessionRecord {
+            provider: "agy".to_string(),
+            session_id: row.conversation_id,
+            title,
+            title_is_summary: row.title_is_summary,
+            transcript_path: transcript.to_string_lossy().into_owned(),
+            workspace_path: ws.clone(),
+            last_modified_secs: mtime,
+        });
+        matched += 1;
+        if let Some(lim) = limit
+            && matched >= lim
+        {
+            break;
+        }
+    }
+}
+
+fn scan_cursor_catalog(
+    home_dir: &Path,
+    cwd: Option<&str>,
+    limit: Option<usize>,
+    after_epoch_secs: Option<f64>,
+    store: &AgentSessionStore,
+    out: &mut Vec<CatalogSessionRecord>,
+) {
+    let projects_root = home_dir.join(".cursor/projects");
+    if !projects_root.is_dir() {
+        return;
+    }
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<(f64, String, PathBuf, String)> = Vec::new();
+
+    let mut collect_from_transcripts_dir = |transcripts_dir: &Path, ws: &str| {
+        let Ok(entries) = std::fs::read_dir(transcripts_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let (sid, transcript) = if p.is_dir() {
+                (name.to_string(), p.join(format!("{name}.jsonl")))
+            } else if name.ends_with(".jsonl") {
+                (name.trim_end_matches(".jsonl").to_string(), p)
+            } else {
+                continue;
+            };
+            if sid.is_empty()
+                || store.is_session_deleted("cursor", &sid)
+                || !seen_ids.insert(sid.clone())
+            {
+                continue;
+            }
+            let Some(mtime) = file_mtime_secs_f64(&transcript) else {
+                continue;
+            };
+            if let Some(after) = after_epoch_secs
+                && mtime < after
+            {
+                continue;
+            }
+            candidates.push((mtime, sid, transcript, ws.to_string()));
+        }
+    };
+
+    if let Some(target_cwd) = cwd.filter(|s| !s.trim().is_empty()) {
+        for eq_path in equivalent_project_paths(target_cwd) {
+            let transcripts_dir = projects_root
+                .join(app_project_dir_encoded(&eq_path))
+                .join("agent-transcripts");
+            collect_from_transcripts_dir(&transcripts_dir, &eq_path);
+        }
+    } else if let Ok(project_dirs) = std::fs::read_dir(&projects_root) {
+        for proj_entry in project_dirs.flatten() {
+            let proj_dir = proj_entry.path();
+            if !proj_dir.is_dir() {
+                continue;
+            }
+            let Some(ws) = read_cursor_workspace_path(&proj_dir) else {
+                continue;
+            };
+            collect_from_transcripts_dir(&proj_dir.join("agent-transcripts"), &ws);
+        }
+    }
+
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if let Some(lim) = limit
+        && candidates.len() > lim
+    {
+        candidates.truncate(lim);
+    }
+
+    for (mtime, sid, path, workspace_path) in candidates {
+        let title = extract_transcript_title("cursor", &path)
+            .unwrap_or_else(|| short_session_fallback(&sid));
+        out.push(CatalogSessionRecord {
+            provider: "cursor".to_string(),
+            session_id: sid,
+            title,
+            title_is_summary: false,
+            transcript_path: path.to_string_lossy().into_owned(),
+            workspace_path,
+            last_modified_secs: mtime,
+        });
+    }
+}
+
+fn scan_gemini_catalog(
+    home_dir: &Path,
+    cwd: Option<&str>,
+    limit: Option<usize>,
+    after_epoch_secs: Option<f64>,
+    store: &AgentSessionStore,
+    out: &mut Vec<CatalogSessionRecord>,
+) {
+    let tmp_root = home_dir.join(".gemini/tmp");
+    if !tmp_root.is_dir() {
+        return;
+    }
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<(f64, String, PathBuf, String)> = Vec::new();
+    let target_keys: Option<HashSet<String>> = cwd
+        .filter(|s| !s.trim().is_empty())
+        .map(|c| equivalent_project_keys(c).into_iter().collect());
+
+    let mut matched_dirs: Vec<(PathBuf, String)> = Vec::new();
+
+    if let Some(target_cwd) = cwd.filter(|s| !s.trim().is_empty()) {
+        // Check ~/.gemini/projects.json first for direct O(1) mapping.
+        let projects_json = home_dir.join(".gemini/projects.json");
+        if let Ok(raw) = std::fs::read_to_string(&projects_json)
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            && let Some(map) = val.get("projects").and_then(Value::as_object)
+        {
+            for (proj_path, slug_val) in map {
+                let Some(slug) = slug_val.as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                if let Some(ref keys) = target_keys
+                    && equivalent_project_keys(proj_path)
+                        .iter()
+                        .any(|k| keys.contains(k))
+                {
+                    let dir = tmp_root.join(slug);
+                    if dir.is_dir() {
+                        matched_dirs.push((dir, target_cwd.to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    if matched_dirs.is_empty()
+        && let Ok(project_dirs) = std::fs::read_dir(&tmp_root)
+    {
+        for proj_entry in project_dirs.flatten() {
+            let proj_dir = proj_entry.path();
+            if !proj_dir.is_dir() {
+                continue;
+            }
+            let Ok(raw_cwd) = std::fs::read_to_string(proj_dir.join(".project_root")) else {
+                continue;
+            };
+            let raw_cwd = raw_cwd.trim();
+            if raw_cwd.is_empty() {
+                continue;
+            }
+            if let Some(ref keys) = target_keys {
+                if !equivalent_project_keys(raw_cwd)
+                    .iter()
+                    .any(|k| keys.contains(k))
+                {
+                    continue;
+                }
+            }
+            matched_dirs.push((proj_dir, raw_cwd.to_string()));
+        }
+    }
+
+    for (proj_dir, ws) in matched_dirs {
+        let chats_dir = proj_dir.join("chats");
+        let Ok(files) = std::fs::read_dir(&chats_dir) else {
+            continue;
+        };
+        for file_entry in files.flatten() {
+            let path = file_entry.path();
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !file_name.starts_with("session-") || !file_name.ends_with(".json") {
+                continue;
+            }
+            let sid = file_name
+                .trim_start_matches("session-")
+                .trim_end_matches(".json")
+                .to_string();
+            if sid.is_empty()
+                || store.is_session_deleted("gemini", &sid)
+                || !seen_ids.insert(sid.clone())
+            {
+                continue;
+            }
+            let Some(mtime) = file_mtime_secs_f64(&path) else {
+                continue;
+            };
+            if let Some(after) = after_epoch_secs
+                && mtime < after
+            {
+                continue;
+            }
+            candidates.push((mtime, sid, path, ws.clone()));
+        }
+    }
+
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if let Some(lim) = limit
+        && candidates.len() > lim
+    {
+        candidates.truncate(lim);
+    }
+
+    for (mtime, sid, path, workspace_path) in candidates {
+        let title = extract_transcript_title("gemini", &path)
+            .unwrap_or_else(|| short_session_fallback(&sid));
+        out.push(CatalogSessionRecord {
+            provider: "gemini".to_string(),
+            session_id: sid,
+            title,
+            title_is_summary: false,
+            transcript_path: path.to_string_lossy().into_owned(),
+            workspace_path,
+            last_modified_secs: mtime,
+        });
+    }
+}
+
 fn short_session_fallback(session_id: &str) -> String {
     session_id.chars().take(8).collect()
 }
@@ -1300,6 +2125,59 @@ mod tests {
         let real_ids: HashSet<String> = via_real.into_iter().map(|s| s.session_id).collect();
         assert!(real_ids.contains("11111111-1111-1111-1111-111111111111"));
         assert!(real_ids.contains("22222222-2222-2222-2222-222222222222"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn provider_watch_roots_and_remote_scan_script_cover_core_providers() {
+        let roots = provider_watch_roots(Path::new("/tmp/fake-home"));
+        let sources: HashSet<&str> = roots.iter().map(|r| r.source.as_str()).collect();
+        for required in ["claude", "codex", "traecli", "gemini", "agy", "cursor", "opencode"] {
+            assert!(
+                sources.contains(required),
+                "missing watch root for {required}"
+            );
+        }
+        assert!(REMOTE_SSH_SESSION_SCAN_SCRIPT.contains("transcript_full.jsonl"));
+        assert!(REMOTE_SSH_SESSION_SCAN_SCRIPT.contains("conversation_summaries.db"));
+    }
+
+    #[test]
+    fn codex_parser_emits_turn_timings_and_canonical_image_attachments() {
+        let tmp = std::env::temp_dir().join(format!(
+            "adeck-codex-timings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let file_path = tmp.join("rollout.jsonl");
+        let lines = [
+            r#"{"type":"session_meta","payload":{"id":"codex-1","cwd":"/tmp/demo","model":"gpt-5.4"}}"#,
+            r#"{"type":"turn_context","payload":{"turn_id":"turn-1","cwd":"/tmp/demo"}}"#,
+            r#"{"type":"event_msg","timestamp":"2027-01-01T00:00:00Z","payload":{"type":"task_started","turn_id":"turn-1"}}"#,
+            r#"{"type":"response_item","timestamp":"2027-01-01T00:00:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<image name=[Image #1] path=\"shots/ui.png\">"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_text","text":"</image>"},{"type":"input_text","text":"Review this screen"}]}}"#,
+            r#"{"type":"event_msg","timestamp":"2027-01-01T00:00:06Z","payload":{"type":"task_complete","turn_id":"turn-1","duration_ms":5400}}"#,
+        ];
+        std::fs::write(&file_path, lines.join("\n") + "\n").unwrap();
+
+        let doc = crate::drivers::codex::CodexTranscriptParser::parse_codex_transcript(
+            "codex",
+            &file_path,
+        )
+        .expect("parsed codex doc");
+        assert_eq!(doc.messages.len(), 1);
+        assert_eq!(doc.messages[0].attachments.len(), 1);
+        assert_eq!(
+            doc.messages[0].attachments[0].path.as_deref(),
+            Some("/tmp/demo/shots/ui.png")
+        );
+        assert_eq!(doc.turn_timings.len(), 1);
+        assert_eq!(doc.turn_timings[0].turn_id, "turn-1");
+        assert!((doc.turn_timings[0].duration_secs.unwrap() - 5.4).abs() < 0.01);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

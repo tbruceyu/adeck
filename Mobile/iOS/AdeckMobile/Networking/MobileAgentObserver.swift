@@ -1194,6 +1194,17 @@ final class MobileAgentObserver: ObservableObject {
         try ensureAccepted(result)
     }
 
+    func answerTerminalQuestion(
+        _ answers: [RemoteTerminalQuestionAnswerPayload],
+        for agent: RemoteAgent
+    ) async throws {
+        _ = try await perform(
+            action: "answer_terminal_question",
+            agent: agent,
+            payload: ["answers": answers.map(\.dictionary)]
+        )
+    }
+
     @discardableResult
     func launch(
         deviceID: String,

@@ -752,10 +752,37 @@ struct RemoteAgentCatalogModel: Codable, Identifiable, Sendable, Hashable {
     }
 }
 
+struct RemoteAgentSlashCommand: Codable, Identifiable, Sendable, Hashable {
+    let name: String
+    let description: String
+    let inserts_space: Bool?
+
+    var id: String { name }
+
+    init(name: String, description: String, inserts_space: Bool? = true) {
+        self.name = name
+        self.description = description
+        self.inserts_space = inserts_space
+    }
+}
+
 struct RemoteAgentCatalogAgent: Codable, Identifiable, Sendable, Hashable {
     let id: String
     let display_name: String
     let models: [RemoteAgentCatalogModel]
+    let slash_commands: [RemoteAgentSlashCommand]?
+
+    init(
+        id: String,
+        display_name: String,
+        models: [RemoteAgentCatalogModel],
+        slash_commands: [RemoteAgentSlashCommand]? = nil
+    ) {
+        self.id = id
+        self.display_name = display_name
+        self.models = models
+        self.slash_commands = slash_commands
+    }
 }
 
 struct RemoteAgentCommonProjectDirectory: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -1426,6 +1453,66 @@ struct RemoteAgentSessionChecklist: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+struct RemoteAgentPendingQuestionOption: Codable, Equatable, Sendable, Hashable {
+    let label: String
+    let description: String?
+}
+
+struct RemoteAgentPendingQuestionItem: Codable, Equatable, Sendable, Hashable {
+    let header: String?
+    let question: String
+    let options: [RemoteAgentPendingQuestionOption]
+    let is_multi_select: Bool
+
+    init(
+        header: String? = nil,
+        question: String,
+        options: [RemoteAgentPendingQuestionOption],
+        is_multi_select: Bool = false
+    ) {
+        self.header = header
+        self.question = question
+        self.options = options
+        self.is_multi_select = is_multi_select
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        header = try c.decodeIfPresent(String.self, forKey: .header)
+        question = try c.decode(String.self, forKey: .question)
+        options = try c.decodeIfPresent([RemoteAgentPendingQuestionOption].self, forKey: .options) ?? []
+        is_multi_select = try c.decodeIfPresent(Bool.self, forKey: .is_multi_select) ?? false
+    }
+}
+
+struct RemoteAgentPendingQuestion: Codable, Equatable, Sendable, Identifiable {
+    let tool_id: String
+    let tool_name: String
+    let turn_id: String?
+    let items: [RemoteAgentPendingQuestionItem]
+
+    var id: String { tool_id }
+}
+
+struct RemoteTerminalQuestionAnswerPayload: Equatable, Sendable {
+    let optionIndices: [Int]
+    let customText: String?
+    let isMultiSelect: Bool
+    let optionCount: Int
+
+    var dictionary: [String: Any] {
+        var dict: [String: Any] = [
+            "option_indices": optionIndices,
+            "is_multi_select": isMultiSelect,
+            "option_count": optionCount,
+        ]
+        if let customText, !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            dict["custom_text"] = customText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return dict
+    }
+}
+
 struct RemoteAgentExecutionDetail: Codable, Equatable, Sendable {
     let session_id: String
     let working_directory: String?
@@ -1435,6 +1522,7 @@ struct RemoteAgentExecutionDetail: Codable, Equatable, Sendable {
     let turns: [RemoteAgentTurn]
     let token_usage: RemoteAgentTokenUsage?
     let checklist: RemoteAgentSessionChecklist?
+    let pending_question: RemoteAgentPendingQuestion?
     let snapshot_revision: Int?
     let content_signature: Int?
 
@@ -1445,6 +1533,7 @@ struct RemoteAgentExecutionDetail: Codable, Equatable, Sendable {
         turns: [RemoteAgentTurn],
         token_usage: RemoteAgentTokenUsage?,
         checklist: RemoteAgentSessionChecklist? = nil,
+        pending_question: RemoteAgentPendingQuestion? = nil,
         snapshot_revision: Int? = nil,
         content_signature: Int? = nil,
         start_turn_index: Int? = nil,
@@ -1458,6 +1547,7 @@ struct RemoteAgentExecutionDetail: Codable, Equatable, Sendable {
         self.turns = turns
         self.token_usage = token_usage
         self.checklist = checklist
+        self.pending_question = pending_question
         self.snapshot_revision = snapshot_revision
         self.content_signature = content_signature
     }

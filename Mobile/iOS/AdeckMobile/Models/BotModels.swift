@@ -404,11 +404,47 @@ struct BotConversationDeleteResult: Decodable, Sendable, Equatable {
     let id: String
 }
 
+struct RemoteBotAttention: Codable, Identifiable, Sendable, Equatable {
+    let id: String
+    let kind: String
+    let title: String
+    let detail: String?
+    let session_id: String?
+    let options: [String]
+
+    init(
+        id: String,
+        kind: String,
+        title: String,
+        detail: String? = nil,
+        session_id: String? = nil,
+        options: [String] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.session_id = session_id
+        self.options = options
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "permission_request"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        session_id = try c.decodeIfPresent(String.self, forKey: .session_id)
+        options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
+    }
+}
+
 struct BotConversationSnapshot: Codable, Sendable, Equatable {
     let conversation: BotConversation
     let messages: [BotMessage]
     let activeRun: BotRun?
     let actions: [BotAction]
+    let openAttentions: [RemoteBotAttention]
     let hostOnline: Bool
     let supportsBots: Bool
 
@@ -420,6 +456,7 @@ struct BotConversationSnapshot: Codable, Sendable, Equatable {
         messages: [BotMessage],
         activeRun: BotRun?,
         actions: [BotAction],
+        openAttentions: [RemoteBotAttention] = [],
         hostOnline: Bool,
         supportsBots: Bool
     ) {
@@ -427,6 +464,7 @@ struct BotConversationSnapshot: Codable, Sendable, Equatable {
         self.messages = messages.sorted { $0.ordinal < $1.ordinal }
         self.activeRun = activeRun
         self.actions = actions.sorted { $0.ordinal < $1.ordinal }
+        self.openAttentions = openAttentions
         self.hostOnline = hostOnline
         self.supportsBots = supportsBots
     }
@@ -437,6 +475,8 @@ struct BotConversationSnapshot: Codable, Sendable, Equatable {
         case activeRun = "active_run"
         case run
         case actions
+        case openAttentions = "open_attentions"
+        case attentions
         case host
         case hostOnline = "host_online"
         case deviceOnline = "device_online"
@@ -494,6 +534,9 @@ struct BotConversationSnapshot: Codable, Sendable, Equatable {
         activeRun = try container.decodeIfPresent(BotRun.self, forKey: .activeRun)
             ?? container.decodeIfPresent(BotRun.self, forKey: .run)
         actions = try container.decodeIfPresent([BotAction].self, forKey: .actions)?.sorted { $0.ordinal < $1.ordinal } ?? []
+        openAttentions = try container.decodeIfPresent([RemoteBotAttention].self, forKey: .openAttentions)
+            ?? container.decodeIfPresent([RemoteBotAttention].self, forKey: .attentions)
+            ?? []
         hostOnline = try host?.online
             ?? container.decodeIfPresent(Bool.self, forKey: .hostOnline)
             ?? container.decodeIfPresent(Bool.self, forKey: .deviceOnline)
@@ -513,6 +556,9 @@ struct BotConversationSnapshot: Codable, Sendable, Equatable {
         try container.encode(messages, forKey: .messages)
         try container.encodeIfPresent(activeRun, forKey: .activeRun)
         try container.encode(actions, forKey: .actions)
+        if !openAttentions.isEmpty {
+            try container.encode(openAttentions, forKey: .openAttentions)
+        }
         try container.encode(hostOnline, forKey: .hostOnline)
         try container.encode(supportsBots, forKey: .supportsBots)
     }

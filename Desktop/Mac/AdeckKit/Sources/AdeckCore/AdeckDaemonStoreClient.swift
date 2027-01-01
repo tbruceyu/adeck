@@ -170,15 +170,10 @@ public final class AdeckDaemonTestDaemonHost: @unchecked Sendable {
            !envPath.isEmpty {
             candidates.append(envPath)
         }
-        if let macOSDir = bundle.executableURL?.deletingLastPathComponent() {
-            candidates.append(macOSDir.appendingPathComponent("adeck-daemon").path)
-        }
-        if let resourceURL = bundle.resourceURL {
-            candidates.append(resourceURL.appendingPathComponent("adeck-daemon").path)
-            candidates.append(resourceURL.appendingPathComponent("bin/adeck-daemon").path)
-        }
 
         #if DEBUG
+        // Prefer freshly compiled local checkout binaries during debug/test runs
+        // over potentially stale bundled copies inside an existing .app container.
         let sourceURL = URL(fileURLWithPath: #filePath)
         var ancestor = sourceURL.deletingLastPathComponent()
         for _ in 0..<10 {
@@ -198,6 +193,14 @@ public final class AdeckDaemonTestDaemonHost: @unchecked Sendable {
             ancestor = parent
         }
         #endif
+
+        if let macOSDir = bundle.executableURL?.deletingLastPathComponent() {
+            candidates.append(macOSDir.appendingPathComponent("adeck-daemon").path)
+        }
+        if let resourceURL = bundle.resourceURL {
+            candidates.append(resourceURL.appendingPathComponent("adeck-daemon").path)
+            candidates.append(resourceURL.appendingPathComponent("bin/adeck-daemon").path)
+        }
 
         let home = fileManager.homeDirectoryForCurrentUser.path
         candidates.append("\(home)/.adeck/bin/adeck-daemon")
@@ -450,12 +453,101 @@ public struct AdeckDaemonOpenCodeSessionRow: Decodable, Equatable, Sendable {
     public let title: String
     public let directory: String
     public let timeUpdatedMs: Int64
+    public let transcriptPath: String
 
     enum CodingKeys: String, CodingKey {
         case id
         case title
         case directory
         case timeUpdatedMs = "time_updated_ms"
+        case transcriptPath = "transcript_path"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.directory = try c.decodeIfPresent(String.self, forKey: .directory) ?? ""
+        self.timeUpdatedMs = try c.decodeIfPresent(Int64.self, forKey: .timeUpdatedMs) ?? 0
+        self.transcriptPath = try c.decodeIfPresent(String.self, forKey: .transcriptPath) ?? ""
+    }
+}
+
+public struct AdeckDaemonOpenCodeRecentMessage: Decodable, Equatable, Sendable {
+    public let isUser: Bool
+    public let text: String
+
+    enum CodingKeys: String, CodingKey {
+        case isUser = "is_user"
+        case text
+    }
+}
+
+public struct AdeckDaemonOpenCodeActiveSession: Decodable, Equatable, Sendable {
+    public let sessionId: String
+    public let transcriptPath: String
+    public let modifiedAtSecs: Double
+    public let model: String?
+    public let recentMessages: [AdeckDaemonOpenCodeRecentMessage]
+
+    enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case transcriptPath = "transcript_path"
+        case modifiedAtSecs = "modified_at_secs"
+        case model
+        case recentMessages = "recent_messages"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decode(String.self, forKey: .sessionId)
+        self.transcriptPath = try c.decodeIfPresent(String.self, forKey: .transcriptPath) ?? ""
+        self.modifiedAtSecs = try c.decodeIfPresent(Double.self, forKey: .modifiedAtSecs) ?? 0
+        self.model = try c.decodeIfPresent(String.self, forKey: .model)
+        self.recentMessages = try c.decodeIfPresent([AdeckDaemonOpenCodeRecentMessage].self, forKey: .recentMessages) ?? []
+    }
+}
+
+public struct AdeckDaemonWatchRoot: Decodable, Equatable, Sendable {
+    public let source: String
+    public let path: String
+}
+
+public struct AdeckDaemonCanonicalStorePaths: Decodable, Equatable, Sendable {
+    public let codexIndexPath: String
+    public let codexStatePath: String
+    public let traecliIndexPath: String
+    public let traecliStatePath: String
+    public let opencodeDbPath: String
+    public let antigravityDbPath: String
+
+    enum CodingKeys: String, CodingKey {
+        case codexIndexPath = "codex_index_path"
+        case codexStatePath = "codex_state_path"
+        case traecliIndexPath = "traecli_index_path"
+        case traecliStatePath = "traecli_state_path"
+        case opencodeDbPath = "opencode_db_path"
+        case antigravityDbPath = "antigravity_db_path"
+    }
+}
+
+public struct AdeckDaemonCatalogSession: Decodable, Equatable, Sendable {
+    public let provider: String
+    public let sessionId: String
+    public let title: String
+    public let titleIsSummary: Bool
+    public let transcriptPath: String
+    public let workspacePath: String
+    public let lastModifiedSecs: Double
+
+    enum CodingKeys: String, CodingKey {
+        case provider
+        case sessionId = "session_id"
+        case title
+        case titleIsSummary = "title_is_summary"
+        case transcriptPath = "transcript_path"
+        case workspacePath = "workspace_path"
+        case lastModifiedSecs = "last_modified_secs"
     }
 }
 
@@ -1122,9 +1214,6 @@ public enum AdeckDaemonStoreClient {
         case "claude":
             if let transcriptPath, !transcriptPath.isEmpty {
                 backingPath = transcriptPath
-            } else if let cwd, !cwd.isEmpty {
-                let encoded = AgentProjectPathEncoding.claudeProjectDirectory(cwd)
-                backingPath = "\(NSHomeDirectory())/.claude/projects/\(encoded)/\(trimmedId).jsonl"
             } else {
                 backingPath = nil
             }
@@ -1177,33 +1266,18 @@ public enum AdeckDaemonStoreClient {
     ) -> (ok: Bool, titles: [String: AdeckDaemonResolvedSessionTitle]) {
         let normalized = SessionSnapshot.normalizedSupportedSource(provider) ?? provider.lowercased()
         let isTraeCli = normalized == "traecli"
-        let resolvedIndex: String
-        let resolvedDB: String
+        let canonical = canonicalStorePaths()
+        let resolvedIndex: String?
+        let resolvedDB: String?
         if isTraeCli {
-            resolvedIndex = indexPath?.isEmpty == false
-                ? indexPath!
-                : resolvedTraeCliIndexPath()
-            resolvedDB = stateDBPath?.isEmpty == false
-                ? stateDBPath!
-                : resolvedTraeCliDatabasePath(databasePath: nil)
+            resolvedIndex = indexPath?.isEmpty == false ? indexPath : canonical?.traecliIndexPath
+            resolvedDB = stateDBPath?.isEmpty == false ? stateDBPath : canonical?.traecliStatePath
         } else {
-            resolvedIndex = indexPath?.isEmpty == false
-                ? indexPath!
-                : (NSHomeDirectory() + "/.codex/session_index.jsonl")
-            resolvedDB = stateDBPath?.isEmpty == false
-                ? stateDBPath!
-                : (NSHomeDirectory() + "/.codex/state_5.sqlite")
+            resolvedIndex = indexPath?.isEmpty == false ? indexPath : canonical?.codexIndexPath
+            resolvedDB = stateDBPath?.isEmpty == false ? stateDBPath : canonical?.codexStatePath
         }
 
-        let indexStamp = StoreFileStamp.forPath(resolvedIndex, checkWal: false)
-        let dbStamp = StoreFileStamp.forPath(resolvedDB, checkWal: true)
-        if indexStamp == nil && dbStamp == nil {
-            return (true, [:])
-        }
-
-        let stamp = ThreadTitlesStamp(indexStamp: indexStamp, stateDBStamp: dbStamp)
-        let cacheKey = "\(isTraeCli ? "traecli" : "codex")|\(resolvedIndex)|\(resolvedDB)"
-        return StoreHotCache.shared.threadTitles(cacheKey: cacheKey, stamp: stamp) {
+        let loader: () -> [String: AdeckDaemonResolvedSessionTitle]? = {
             struct Envelope: Decodable {
                 let titles: [String: AdeckDaemonResolvedSessionTitle]?
             }
@@ -1222,16 +1296,27 @@ public enum AdeckDaemonStoreClient {
                 bodyObject: body
             )?.titles
         }
+
+        guard let resolvedIndex, let resolvedDB else {
+            if let fetched = loader() {
+                return (true, fetched)
+            }
+            return (false, [:])
+        }
+
+        let indexStamp = StoreFileStamp.forPath(resolvedIndex, checkWal: false)
+        let dbStamp = StoreFileStamp.forPath(resolvedDB, checkWal: true)
+        if indexStamp == nil && dbStamp == nil {
+            return (true, [:])
+        }
+
+        let stamp = ThreadTitlesStamp(indexStamp: indexStamp, stateDBStamp: dbStamp)
+        let cacheKey = "\(isTraeCli ? "traecli" : "codex")|\(resolvedIndex)|\(resolvedDB)"
+        return StoreHotCache.shared.threadTitles(cacheKey: cacheKey, stamp: stamp, loader: loader)
     }
 
     public static func codexThreadNames(indexPath: String? = nil) -> [String: String] {
-        let resolvedPath = indexPath?.isEmpty == false
-            ? indexPath!
-            : (NSHomeDirectory() + "/.codex/session_index.jsonl")
-        guard let stamp = StoreFileStamp.forPath(resolvedPath, checkWal: false) else {
-            return [:]
-        }
-        return StoreHotCache.shared.codexThreadNames(indexPath: resolvedPath, stamp: stamp) {
+        let loader: () -> [String: String]? = {
             struct Envelope: Decodable {
                 let names: [String: String]?
             }
@@ -1245,6 +1330,16 @@ public enum AdeckDaemonStoreClient {
                 bodyObject: body
             )?.names
         }
+        let resolvedPath = indexPath?.isEmpty == false
+            ? indexPath
+            : canonicalStorePaths()?.codexIndexPath
+        guard let resolvedPath else {
+            return loader() ?? [:]
+        }
+        guard let stamp = StoreFileStamp.forPath(resolvedPath, checkWal: false) else {
+            return [:]
+        }
+        return StoreHotCache.shared.codexThreadNames(indexPath: resolvedPath, stamp: stamp, loader: loader)
     }
 
     public static func antigravitySummaries(
@@ -1523,18 +1618,7 @@ public enum AdeckDaemonStoreClient {
         sessionId: String,
         statePath: String? = nil
     ) -> String? {
-        let resolvedStatePath = statePath?.isEmpty == false
-            ? statePath!
-            : "\(NSHomeDirectory())/.codex/state_5.sqlite"
-        guard let stamp = StoreFileStamp.forPath(resolvedStatePath, checkWal: true) else {
-            return nil
-        }
-        let key = CodexStateCacheKey(
-            action: "rollout_path",
-            sessionId: sessionId,
-            statePath: resolvedStatePath
-        )
-        return StoreHotCache.shared.codexState(key: key, stamp: stamp) {
+        let loader: () -> (ok: Bool, stringValue: String?, subagentMeta: AdeckDaemonCodexSubagentMeta?) = {
             struct Envelope: Decodable {
                 let rolloutPath: String?
                 enum CodingKeys: String, CodingKey { case rolloutPath = "rollout_path" }
@@ -1552,25 +1636,27 @@ public enum AdeckDaemonStoreClient {
                 return (false, nil, nil)
             }
             return (true, env.rolloutPath, nil)
-        }.stringValue
+        }
+        let resolvedStatePath = statePath?.isEmpty == false
+            ? statePath
+            : canonicalStorePaths()?.codexStatePath
+        guard let resolvedStatePath else { return loader().stringValue }
+        guard let stamp = StoreFileStamp.forPath(resolvedStatePath, checkWal: true) else {
+            return nil
+        }
+        let key = CodexStateCacheKey(
+            action: "rollout_path",
+            sessionId: sessionId,
+            statePath: resolvedStatePath
+        )
+        return StoreHotCache.shared.codexState(key: key, stamp: stamp, loader: loader).stringValue
     }
 
     public static func codexSubagentMetadata(
         threadId: String,
         statePath: String? = nil
     ) -> AdeckDaemonCodexSubagentMeta? {
-        let resolvedStatePath = statePath?.isEmpty == false
-            ? statePath!
-            : "\(NSHomeDirectory())/.codex/state_5.sqlite"
-        guard let stamp = StoreFileStamp.forPath(resolvedStatePath, checkWal: true) else {
-            return nil
-        }
-        let key = CodexStateCacheKey(
-            action: "subagent_metadata",
-            sessionId: threadId,
-            statePath: resolvedStatePath
-        )
-        return StoreHotCache.shared.codexState(key: key, stamp: stamp) {
+        let loader: () -> (ok: Bool, stringValue: String?, subagentMeta: AdeckDaemonCodexSubagentMeta?) = {
             struct Envelope: Decodable {
                 let metadata: AdeckDaemonCodexSubagentMeta?
             }
@@ -1587,25 +1673,27 @@ public enum AdeckDaemonStoreClient {
                 return (false, nil, nil)
             }
             return (true, nil, env.metadata)
-        }.subagentMeta
+        }
+        let resolvedStatePath = statePath?.isEmpty == false
+            ? statePath
+            : canonicalStorePaths()?.codexStatePath
+        guard let resolvedStatePath else { return loader().subagentMeta }
+        guard let stamp = StoreFileStamp.forPath(resolvedStatePath, checkWal: true) else {
+            return nil
+        }
+        let key = CodexStateCacheKey(
+            action: "subagent_metadata",
+            sessionId: threadId,
+            statePath: resolvedStatePath
+        )
+        return StoreHotCache.shared.codexState(key: key, stamp: stamp, loader: loader).subagentMeta
     }
 
     public static func codexThreadSpawnStatus(
         childThreadId: String,
         statePath: String? = nil
     ) -> String? {
-        let resolvedStatePath = statePath?.isEmpty == false
-            ? statePath!
-            : "\(NSHomeDirectory())/.codex/state_5.sqlite"
-        guard let stamp = StoreFileStamp.forPath(resolvedStatePath, checkWal: true) else {
-            return nil
-        }
-        let key = CodexStateCacheKey(
-            action: "spawn_status",
-            sessionId: childThreadId,
-            statePath: resolvedStatePath
-        )
-        return StoreHotCache.shared.codexState(key: key, stamp: stamp) {
+        let loader: () -> (ok: Bool, stringValue: String?, subagentMeta: AdeckDaemonCodexSubagentMeta?) = {
             struct Envelope: Decodable {
                 let status: String?
             }
@@ -1622,7 +1710,20 @@ public enum AdeckDaemonStoreClient {
                 return (false, nil, nil)
             }
             return (true, env.status, nil)
-        }.stringValue
+        }
+        let resolvedStatePath = statePath?.isEmpty == false
+            ? statePath
+            : canonicalStorePaths()?.codexStatePath
+        guard let resolvedStatePath else { return loader().stringValue }
+        guard let stamp = StoreFileStamp.forPath(resolvedStatePath, checkWal: true) else {
+            return nil
+        }
+        let key = CodexStateCacheKey(
+            action: "spawn_status",
+            sessionId: childThreadId,
+            statePath: resolvedStatePath
+        )
+        return StoreHotCache.shared.codexState(key: key, stamp: stamp, loader: loader).stringValue
     }
 
     public static func openCodeSessions(
@@ -1630,23 +1731,13 @@ public enum AdeckDaemonStoreClient {
         cwdNormalized: String? = nil,
         limit: Int? = nil
     ) -> [AdeckDaemonOpenCodeSessionRow]? {
-        let resolvedPath = databasePath?.isEmpty == false
-            ? databasePath!
-            : "\(NSHomeDirectory())/.local/share/opencode/opencode.db"
-        guard let stamp = StoreFileStamp.forPath(resolvedPath, checkWal: true) else {
-            return []
-        }
-        let key = OpenCodeSessionsCacheKey(
-            dbPath: resolvedPath,
-            cwdNormalized: cwdNormalized,
-            limit: limit
-        )
-        return StoreHotCache.shared.openCodeSessions(key: key, stamp: stamp) {
+        let loader: (String?) -> [AdeckDaemonOpenCodeSessionRow]? = { dbPath in
             struct Envelope: Decodable {
                 let loaded: Bool
                 let rows: [AdeckDaemonOpenCodeSessionRow]
             }
-            var body: [String: Any] = ["database_path": resolvedPath]
+            var body: [String: Any] = [:]
+            if let dbPath, !dbPath.isEmpty { body["database_path"] = dbPath }
             if let cwdNormalized { body["cwd_normalized"] = cwdNormalized }
             if let limit { body["limit"] = limit }
             guard let envelope = decodeSync(
@@ -1658,30 +1749,134 @@ public enum AdeckDaemonStoreClient {
             }
             return envelope.loaded ? envelope.rows : nil
         }
+        let resolvedPath = databasePath?.isEmpty == false
+            ? databasePath
+            : canonicalStorePaths()?.opencodeDbPath
+        guard let resolvedPath else { return loader(databasePath) }
+        guard let stamp = StoreFileStamp.forPath(resolvedPath, checkWal: true) else {
+            return []
+        }
+        let key = OpenCodeSessionsCacheKey(
+            dbPath: resolvedPath,
+            cwdNormalized: cwdNormalized,
+            limit: limit
+        )
+        return StoreHotCache.shared.openCodeSessions(key: key, stamp: stamp) {
+            loader(resolvedPath)
+        }
     }
 
     public static func openCodeHasAnyPart(
-        databasePath: String,
+        databasePath: String? = nil,
         sessionId: String
     ) -> Bool? {
-        guard let stamp = StoreFileStamp.forPath(databasePath, checkWal: true) else {
-            return false
-        }
-        let key = OpenCodeHasPartCacheKey(dbPath: databasePath, sessionId: sessionId)
-        return StoreHotCache.shared.openCodeHasAnyPart(key: key, stamp: stamp) {
-            struct Envelope: Decodable {
-                let hasParts: Bool?
-                enum CodingKeys: String, CodingKey { case hasParts = "has_parts" }
+        if let databasePath, !databasePath.isEmpty {
+            guard let stamp = StoreFileStamp.forPath(databasePath, checkWal: true) else {
+                return false
             }
-            return decodeSync(
-                Envelope.self,
-                path: "/v1/agent-core/store/opencode/has-parts",
-                bodyObject: [
-                    "database_path": databasePath,
-                    "session_id": sessionId,
-                ]
-            )?.hasParts
+            let key = OpenCodeHasPartCacheKey(dbPath: databasePath, sessionId: sessionId)
+            return StoreHotCache.shared.openCodeHasAnyPart(key: key, stamp: stamp) {
+                struct Envelope: Decodable {
+                    let hasParts: Bool?
+                    enum CodingKeys: String, CodingKey { case hasParts = "has_parts" }
+                }
+                return decodeSync(
+                    Envelope.self,
+                    path: "/v1/agent-core/store/opencode/has-parts",
+                    bodyObject: [
+                        "database_path": databasePath,
+                        "session_id": sessionId,
+                    ]
+                )?.hasParts
+            }
         }
+        struct Envelope: Decodable {
+            let hasParts: Bool?
+            enum CodingKeys: String, CodingKey { case hasParts = "has_parts" }
+        }
+        return decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/store/opencode/has-parts",
+            bodyObject: ["session_id": sessionId]
+        )?.hasParts
+    }
+
+    public static func openCodeActiveLookup(
+        cwd: String,
+        afterEpochMs: Int64? = nil,
+        databasePath: String? = nil,
+        messageLimit: Int = 200
+    ) -> AdeckDaemonOpenCodeActiveSession? {
+        struct Envelope: Decodable {
+            let session: AdeckDaemonOpenCodeActiveSession?
+        }
+        var body: [String: Any] = [
+            "cwd": cwd,
+            "message_limit": messageLimit,
+        ]
+        if let afterEpochMs { body["after_epoch_ms"] = afterEpochMs }
+        if let databasePath, !databasePath.isEmpty { body["database_path"] = databasePath }
+        return decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/store/opencode/active-lookup",
+            bodyObject: body
+        )?.session
+    }
+
+    public static func watchRoots() -> [AdeckDaemonWatchRoot]? {
+        struct Envelope: Decodable {
+            let roots: [AdeckDaemonWatchRoot]
+        }
+        return decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/store/watch-roots",
+            bodyObject: [String: Any]()
+        )?.roots
+    }
+
+    public static func sessionsCatalog(
+        provider: String? = nil,
+        cwd: String? = nil,
+        limit: Int? = nil,
+        afterEpochSecs: Double? = nil
+    ) -> [AdeckDaemonCatalogSession]? {
+        struct Envelope: Decodable {
+            let sessions: [AdeckDaemonCatalogSession]
+        }
+        var body: [String: Any] = [:]
+        if let provider, !provider.isEmpty { body["provider"] = provider }
+        if let cwd, !cwd.isEmpty { body["cwd"] = cwd }
+        if let limit { body["limit"] = limit }
+        if let afterEpochSecs { body["after_epoch_secs"] = afterEpochSecs }
+        return decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/sessions/catalog",
+            bodyObject: body
+        )?.sessions
+    }
+
+    public static func locateTranscript(
+        executorId: String,
+        sessionId: String,
+        workspacePath: String? = nil
+    ) -> String? {
+        struct Envelope: Decodable {
+            let path: String?
+        }
+        var body: [String: Any] = [
+            "executor_id": executorId,
+            "cli_session_id": sessionId,
+            "adeck_daemon_data_dir": SocketPath.adeckDaemonDataDirectoryPath(),
+            "home_dir": NSHomeDirectory(),
+        ]
+        if let workspacePath, !workspacePath.isEmpty {
+            body["workspace_path"] = workspacePath
+        }
+        return decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/transcript/locate",
+            bodyObject: body
+        )?.path
     }
 
     // MARK: - Private Transport & Path Helpers
@@ -1733,6 +1928,62 @@ public enum AdeckDaemonStoreClient {
         return envelope.loaded ? envelope.rows : nil
     }
 
+    private static let canonicalPathsLock = NSLock()
+    private static var cachedCanonicalPaths: AdeckDaemonCanonicalStorePaths?
+
+    public static func canonicalStorePaths() -> AdeckDaemonCanonicalStorePaths? {
+        canonicalPathsLock.lock()
+        if let cached = cachedCanonicalPaths {
+            canonicalPathsLock.unlock()
+            return cached
+        }
+        canonicalPathsLock.unlock()
+
+        struct Envelope: Decodable {
+            let paths: AdeckDaemonCanonicalStorePaths
+        }
+        guard let env = decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/store/paths",
+            bodyObject: [String: Any]()
+        ) else {
+            return nil
+        }
+        canonicalPathsLock.lock()
+        cachedCanonicalPaths = env.paths
+        canonicalPathsLock.unlock()
+        return env.paths
+    }
+
+    public static func antigravityDatabasePath(
+        transcriptPath: String? = nil,
+        homeDirectory: String? = nil,
+        dataDirectory: String? = nil
+    ) -> String {
+        if (transcriptPath == nil || transcriptPath?.isEmpty == true),
+           (homeDirectory == nil || homeDirectory == NSHomeDirectory()),
+           (dataDirectory == nil || dataDirectory?.isEmpty == true),
+           let cached = canonicalStorePaths()?.antigravityDbPath,
+           !cached.isEmpty {
+            return cached
+        }
+        struct Envelope: Decodable {
+            let path: String
+        }
+        var body: [String: Any] = [:]
+        if let transcriptPath, !transcriptPath.isEmpty { body["transcript_path"] = transcriptPath }
+        if let homeDirectory, !homeDirectory.isEmpty { body["home_directory"] = homeDirectory }
+        if let dataDirectory, !dataDirectory.isEmpty { body["data_directory"] = dataDirectory }
+        if let env = decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/store/antigravity/db-path",
+            bodyObject: body
+        ), !env.path.isEmpty {
+            return env.path
+        }
+        return ""
+    }
+
     private static func resolvedAntigravityDatabasePath(
         databasePath: String?,
         transcriptPath: String?
@@ -1740,33 +1991,14 @@ public enum AdeckDaemonStoreClient {
         if let databasePath, !databasePath.isEmpty {
             return databasePath
         }
-        if let transcriptPath, !transcriptPath.isEmpty {
-            let components = (transcriptPath as NSString).pathComponents
-            if let brain = components.lastIndex(of: "brain"), brain > 0 {
-                let dataDirectory = NSString.path(withComponents: Array(components[..<brain]))
-                return (dataDirectory as NSString).appendingPathComponent("conversation_summaries.db")
-            }
-        }
-        return (NSHomeDirectory() as NSString)
-            .appendingPathComponent(".gemini/antigravity-cli/conversation_summaries.db")
+        return antigravityDatabasePath(transcriptPath: transcriptPath)
     }
 
-    private static func resolvedTraeCliHomeDirectory() -> String {
-        let configuredHome = ProcessInfo.processInfo.environment["TRAE_CLI_HOME"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawRoot = configuredHome.flatMap { $0.isEmpty ? nil : $0 } ?? "~/.trae/cli"
-        return (rawRoot as NSString).expandingTildeInPath
-    }
-
-    private static func resolvedTraeCliDatabasePath(databasePath: String?) -> String {
+    private static func resolvedTraeCliDatabasePath(databasePath: String?) -> String? {
         if let databasePath, !databasePath.isEmpty {
             return databasePath
         }
-        return "\(resolvedTraeCliHomeDirectory())/state_5.sqlite"
-    }
-
-    private static func resolvedTraeCliIndexPath() -> String {
-        "\(resolvedTraeCliHomeDirectory())/session_index.jsonl"
+        return canonicalStorePaths()?.traecliStatePath
     }
 
     private final class ResponseBox: @unchecked Sendable {

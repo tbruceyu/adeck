@@ -778,15 +778,20 @@ impl TranscriptParser for CursorTranscriptParser {
                     continue;
                 }
                 let raw_text = extract_cursor_store_text(&msg.content);
-                let text = if role == "user" {
-                    if crate::prompt_helpers::is_internal_user_text(&raw_text) {
+                let (text, attachments) = if role == "user" {
+                    let attachments =
+                        crate::prompt_helpers::extract_cursor_prompt_attachments(&raw_text);
+                    if crate::prompt_helpers::is_internal_user_text(&raw_text)
+                        && attachments.is_empty()
+                    {
                         continue;
                     }
-                    crate::prompt_helpers::strip_prompt_wrappers(&raw_text)
+                    let cleaned = crate::prompt_helpers::strip_prompt_wrappers(&raw_text);
+                    (cleaned, attachments)
                 } else {
-                    raw_text.trim().to_string()
+                    (raw_text.trim().to_string(), Vec::new())
                 };
-                if text.trim().is_empty() {
+                if text.trim().is_empty() && attachments.is_empty() {
                     continue;
                 }
                 if role == "user" {
@@ -800,6 +805,7 @@ impl TranscriptParser for CursorTranscriptParser {
                     text,
                     turn_id: active_turn_id.clone(),
                     timestamp_secs: None,
+                    attachments,
                 });
             }
             doc.usage = self.parse_token_usage(path);

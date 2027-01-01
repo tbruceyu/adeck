@@ -668,6 +668,18 @@ class AppDelegate: NSObject,
                     return true
                 }
             }
+            integration.answerTerminalQuestion = { surfaceID, expectedPID, agentPID, agentSource, sessionID, answers in
+                guard Self.channelAgentIsCurrent(
+                    processGroupID: expectedPID,
+                    agentPID: agentPID
+                ) else { return false }
+                return AgentSessionActions.submitTerminalQuestionAnswers(
+                    answers,
+                    agentID: AgentLiveModelCatalogLoader.normalizedID(agentSource),
+                    sessionID: sessionID,
+                    liveSurfaceID: surfaceID
+                )
+            }
             integration.closeAgent = { [weak self] surfaceID, expectedPID, agentPID in
                 guard let self,
                       Self.channelAgentIsCurrent(
@@ -686,9 +698,19 @@ class AppDelegate: NSObject,
             }
             integration.availableAgents = {
                 ALAgentCatalog.installed().map { agent in
-                    ChannelAgentOption(
-                        id: agent.id, displayName: agent.displayName,
-                        models: agent.models.map { ChannelAgentModelOption(id: $0.id, displayName: $0.displayName) })
+                    let slashCommands = AgentComposerSlashCommand.defaults(for: agent.id).map {
+                        ChannelAgentSlashCommandOption(
+                            name: $0.name,
+                            description: $0.description,
+                            insertsSpace: $0.insertsSpace
+                        )
+                    }
+                    return ChannelAgentOption(
+                        id: agent.id,
+                        displayName: agent.displayName,
+                        models: agent.models.map { ChannelAgentModelOption(id: $0.id, displayName: $0.displayName) },
+                        slashCommands: slashCommands
+                    )
                 }
             }
             integration.availableDirectories = {

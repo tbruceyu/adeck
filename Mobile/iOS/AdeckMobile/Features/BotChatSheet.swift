@@ -311,7 +311,8 @@ struct BotChatSheet: View {
                         profile: activeBot,
                         size: 26,
                         isRunning: bots.snapshot?.isRunning == true,
-                        hasAttention: bots.snapshot?.activeRun?.state.requiresConfiguration == true,
+                        hasAttention: bots.snapshot?.activeRun?.state.requiresConfiguration == true
+                            || !(bots.snapshot?.openAttentions.isEmpty ?? true),
                         ringColor: Theme.bg
                     )
                     VStack(alignment: .leading, spacing: 1) {
@@ -851,7 +852,19 @@ struct BotChatSheet: View {
                     },
                     footer: {
                         HStack(spacing: 9) {
-                            if bots.snapshot?.activeRun?.state.requiresConfiguration == true {
+                            if let attentions = bots.snapshot?.openAttentions, !attentions.isEmpty {
+                ForEach(attentions.prefix(3)) { attention in
+                    BotInlineAttentionCard(
+                        attention: attention,
+                        busy: false
+                    ) { allow, answer in
+                        Task {
+                            await bots.resolveAttention(attention, allow: allow, answer: answer)
+                        }
+                    }
+                }
+            }
+            if bots.snapshot?.activeRun?.state.requiresConfiguration == true {
                                 Image(systemName: "lock.fill")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(Theme.warning)
@@ -1191,6 +1204,18 @@ struct BotChatSheet: View {
                         .background(Theme.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.warning.opacity(0.35)))
+                    }
+                }
+            }
+            if let attentions = bots.snapshot?.openAttentions, !attentions.isEmpty {
+                ForEach(attentions.prefix(3)) { attention in
+                    BotInlineAttentionCard(
+                        attention: attention,
+                        busy: false
+                    ) { allow, answer in
+                        Task {
+                            await bots.resolveAttention(attention, allow: allow, answer: answer)
+                        }
                     }
                 }
             }

@@ -101,6 +101,27 @@ pub struct OpenCodeSessionRow {
     pub title: String,
     pub directory: String,
     pub time_updated_ms: i64,
+    #[serde(default)]
+    pub transcript_path: String,
+}
+
+/// Recent text message preview from an OpenCode session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenCodeRecentMessage {
+    pub is_user: bool,
+    pub text: String,
+}
+
+/// Result of resolving an active OpenCode CLI process against `opencode.db`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenCodeActiveSessionLookup {
+    pub session_id: String,
+    pub transcript_path: String,
+    pub modified_at_secs: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub recent_messages: Vec<OpenCodeRecentMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -519,6 +540,7 @@ impl AgentSessionStore {
         }
         let conn = open_sqlite_readonly(&path)?;
         let mut results = Vec::new();
+        let db_path_str = path.to_string_lossy().into_owned();
         if let Some(cwd) = cwd_normalized.filter(|s| !s.is_empty()) {
             let lim = limit.unwrap_or(100) as i64;
             let equivalent_keys = crate::project_catalog::equivalent_project_keys(cwd);
@@ -565,11 +587,13 @@ impl AgentSessionStore {
                     .map(|s| s.trim().to_string())
                     .unwrap_or_default();
                 let time_updated_ms = row.get::<_, i64>(2).unwrap_or(0);
+                let transcript_path = format!("{db_path_str}#{id}");
                 results.push(OpenCodeSessionRow {
                     id,
                     title,
                     directory,
                     time_updated_ms,
+                    transcript_path,
                 });
             }
         } else {
@@ -596,11 +620,13 @@ impl AgentSessionStore {
                 let Some(directory) = col_non_empty_string(row, 3) else {
                     continue;
                 };
+                let transcript_path = format!("{db_path_str}#{id}");
                 results.push(OpenCodeSessionRow {
                     id,
                     title,
                     directory,
                     time_updated_ms,
+                    transcript_path,
                 });
             }
         }
@@ -610,13 +636,16 @@ impl AgentSessionStore {
     /// O(1) existence check for whether an OpenCode session has any recorded parts.
     pub fn opencode_has_any_part(
         &self,
-        database_path: &Path,
+        database_path: Option<&Path>,
         session_id: &str,
     ) -> Option<bool> {
-        if !database_path.exists() {
+        let path = database_path
+            .map(PathBuf::from)
+            .unwrap_or_else(default_opencode_db_path);
+        if !path.exists() {
             return Some(false);
         }
-        let conn = open_sqlite_readonly(database_path)?;
+        let conn = open_sqlite_readonly(&path)?;
         let mut stmt = conn
             .prepare("SELECT 1 FROM part WHERE session_id = ?1 LIMIT 1;")
             .ok()?;
@@ -626,6 +655,158 @@ impl AgentSessionStore {
             Ok(None) => Some(false),
             Err(_) => None,
         }
+    }
+
+    /// Resolves the most recently updated active OpenCode session for `cwd`
+    /// updated on or after `after_epoch_ms - 10_000`, together with its latest
+    /// model name and recent text conversation turns.
+    pub fn opencode_find_active_session(
+        &self,
+        database_path: Option<&Path>,
+        cwd: &str,
+        after_epoch_ms: Option<i64>,
+        message_limit: usize,
+    ) -> Option<OpenCodeActiveSessionLookup> {
+        let path = database_path
+            .map(PathBuf::from)
+            .unwrap_or_else(default_opencode_db_path);
+        if !path.exists() {
+            return None;
+        }
+        let conn = open_sqlite_readonly(&path)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, time_updated \
+                 FROM session \
+                 WHERE time_archived IS NULL \
+                   AND ( \
+                     directory = ?1 \
+                     OR EXISTS ( \
+                         SELECT 1 \
+                         FROM message m \
+                         WHERE m.session_id = session.id \
+                           AND json_extract(m.data, '$.path.cwd') = ?2 \
+                     ) \
+                   ) \
+                 ORDER BY time_updated DESC \
+                 LIMIT 20;",
+            )
+            .ok()?;
+
+        let min_updated_ms = after_epoch_ms.map(|ms| ms.saturating_sub(10_000));
+        let mut chosen: Option<(String, i64)> = None;
+        let mut rows = stmt.query([cwd, cwd]).ok()?;
+        while let Ok(Some(row)) = rows.next() {
+            let Some(session_id) = col_non_empty_string(row, 0) else {
+                continue;
+            };
+            if self.is_session_deleted("opencode", &session_id) {
+                continue;
+            }
+            let updated_ms = row.get::<_, i64>(1).unwrap_or(0);
+            if let Some(min_ms) = min_updated_ms
+                && updated_ms < min_ms
+            {
+                continue;
+            }
+            chosen = Some((session_id, updated_ms));
+            break;
+        }
+        drop(rows);
+        drop(stmt);
+
+        let (session_id, updated_ms) = chosen?;
+
+        let mut model: Option<String> = None;
+        if let Ok(mut msg_stmt) = conn.prepare(
+            "SELECT data FROM message WHERE session_id = ?1 ORDER BY time_updated DESC LIMIT 12;",
+        ) && let Ok(mut msg_rows) = msg_stmt.query([session_id.as_str()])
+        {
+            while let Ok(Some(row)) = msg_rows.next() {
+                if model.is_some() {
+                    break;
+                }
+                if let Some(raw) = col_non_empty_string(row, 0)
+                    && let Ok(val) = serde_json::from_str::<Value>(&raw)
+                {
+                    model = val
+                        .get("modelID")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| {
+                            val.get("model")
+                                .and_then(|m| m.get("modelID"))
+                                .and_then(|v| v.as_str())
+                        })
+                        .filter(|s| !s.trim().is_empty())
+                        .map(ToString::to_string);
+                }
+            }
+        }
+
+        let mut seen_msg_ids: HashSet<String> = HashSet::new();
+        let mut combined: Vec<(i64, OpenCodeRecentMessage)> = Vec::new();
+        if let Ok(mut part_stmt) = conn.prepare(
+            "SELECT p.message_id, json_extract(m.data, '$.role'), p.time_created, p.data \
+             FROM part p \
+             JOIN message m ON m.id = p.message_id \
+             WHERE p.session_id = ?1 \
+             ORDER BY p.time_created DESC \
+             LIMIT 80;",
+        ) && let Ok(mut part_rows) = part_stmt.query([session_id.as_str()])
+        {
+            while let Ok(Some(row)) = part_rows.next() {
+                let Some(message_id) = col_non_empty_string(row, 0) else {
+                    continue;
+                };
+                if seen_msg_ids.contains(&message_id) {
+                    continue;
+                }
+                let Some(role) = col_non_empty_string(row, 1) else {
+                    continue;
+                };
+                if role != "user" && role != "assistant" {
+                    continue;
+                }
+                let Some(raw) = col_non_empty_string(row, 3) else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                if val.get("type").and_then(|v| v.as_str()) != Some("text") {
+                    continue;
+                }
+                let Some(text) = val
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                seen_msg_ids.insert(message_id);
+                let created_ms = row.get::<_, i64>(2).unwrap_or(0);
+                combined.push((
+                    created_ms,
+                    OpenCodeRecentMessage {
+                        is_user: role == "user",
+                        text: text.to_string(),
+                    },
+                ));
+            }
+        }
+        combined.sort_by_key(|(ts, _)| *ts);
+        let limit = message_limit.clamp(1, 200);
+        let start = combined.len().saturating_sub(limit);
+        let recent_messages = combined.into_iter().skip(start).map(|(_, m)| m).collect();
+
+        let transcript_path = format!("{}#{}", path.display(), session_id);
+        Some(OpenCodeActiveSessionLookup {
+            session_id,
+            transcript_path,
+            modified_at_secs: updated_ms as f64 / 1000.0,
+            model,
+            recent_messages,
+        })
     }
 
     /// Read all Codex thread names from `~/.codex/session_index.jsonl` (or an
@@ -820,6 +1001,32 @@ pub fn open_sqlite_readonly(path: &Path) -> Option<Connection> {
 /// Resolves Antigravity's `conversation_summaries.db` path from a transcript
 /// path shaped like `<dataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`,
 /// falling back to `~/.gemini/antigravity-cli/conversation_summaries.db`.
+/// Canonical default on-disk store paths owned by `adeck-agent-core`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalStorePaths {
+    pub codex_index_path: String,
+    pub codex_state_path: String,
+    pub traecli_index_path: String,
+    pub traecli_state_path: String,
+    pub opencode_db_path: String,
+    pub antigravity_db_path: String,
+}
+
+/// Returns the canonical default store paths for the current user environment
+/// (`CODEX_HOME`, `TRAE_CLI_HOME`, `HOME`).
+pub fn canonical_store_paths() -> CanonicalStorePaths {
+    CanonicalStorePaths {
+        codex_index_path: default_codex_index_path().to_string_lossy().into_owned(),
+        codex_state_path: default_codex_state_path().to_string_lossy().into_owned(),
+        traecli_index_path: default_traecli_index_path().to_string_lossy().into_owned(),
+        traecli_state_path: default_traecli_state_path().to_string_lossy().into_owned(),
+        opencode_db_path: default_opencode_db_path().to_string_lossy().into_owned(),
+        antigravity_db_path: antigravity_summaries_db_path(None, None)
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
 pub fn antigravity_summaries_db_path(
     transcript_path: Option<&str>,
     home_dir: Option<&str>,

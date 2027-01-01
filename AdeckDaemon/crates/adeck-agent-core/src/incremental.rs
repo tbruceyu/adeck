@@ -18,7 +18,8 @@ use crate::checklist::{self, SessionChecklist};
 use crate::cursor_store;
 use crate::diffs::{self, CodeDiffRecord};
 use crate::drivers::AgentRegistry;
-use crate::ir::{TokenUsage, TranscriptMessage, UsageTurn};
+use crate::ir::{TokenUsage, TranscriptMessage, TurnTiming, UsageTurn};
+use crate::question::{self, PendingQuestion};
 use crate::tools::{
     self, AgyToolAccumulator, ClaudeLikeToolAccumulator, CodexToolAccumulator, ToolUseRecord,
 };
@@ -201,6 +202,7 @@ pub struct IncrementalSessionState {
     usage_turns: Option<(i64, Arc<Vec<UsageTurn>>)>,
     usage_turns_dirty: bool,
     messages: Option<Arc<Vec<TranscriptMessage>>>,
+    turn_timings: Option<Arc<Vec<TurnTiming>>>,
     messages_dirty: bool,
     title: Option<Option<String>>,
     title_dirty: bool,
@@ -210,6 +212,8 @@ pub struct IncrementalSessionState {
     signals_dirty: bool,
     checklists: Option<Vec<SessionChecklist>>,
     checklist_dirty: bool,
+    pending_question: Option<Option<PendingQuestion>>,
+    pending_question_dirty: bool,
 }
 
 impl IncrementalSessionState {
@@ -233,6 +237,7 @@ impl IncrementalSessionState {
             usage_turns: None,
             usage_turns_dirty: true,
             messages: None,
+            turn_timings: None,
             messages_dirty: true,
             title: None,
             title_dirty: true,
@@ -242,6 +247,8 @@ impl IncrementalSessionState {
             signals_dirty: true,
             checklists: None,
             checklist_dirty: true,
+            pending_question: None,
+            pending_question_dirty: true,
         }
     }
 
@@ -353,6 +360,7 @@ impl IncrementalSessionState {
                 self.signals_dirty = true;
                 if updated_tools > 0 {
                     self.checklist_dirty = true;
+                    self.pending_question_dirty = true;
                 }
                 if self.title.as_ref().is_none_or(Option::is_none) {
                     self.title_dirty = true;
@@ -389,6 +397,7 @@ impl IncrementalSessionState {
         self.cwd_dirty = true;
         self.signals_dirty = true;
         self.checklist_dirty = true;
+        self.pending_question_dirty = true;
 
         AdvanceOutcome::Reset { revision: next_rev }
     }
@@ -563,15 +572,28 @@ impl IncrementalSessionState {
         {
             return Arc::clone(existing);
         }
-        let parsed = Arc::new(
-            registry
-                .parse_transcript(&self.canonical_agent, &self.path)
-                .map(|d| d.messages)
-                .unwrap_or_default(),
-        );
-        self.messages = Some(Arc::clone(&parsed));
+        let doc = registry.parse_transcript(&self.canonical_agent, &self.path);
+        let (msgs, timings) = match doc {
+            Some(d) => (Arc::new(d.messages), Arc::new(d.turn_timings)),
+            None => (Arc::new(Vec::new()), Arc::new(Vec::new())),
+        };
+        self.messages = Some(Arc::clone(&msgs));
+        self.turn_timings = Some(timings);
         self.messages_dirty = false;
-        parsed
+        msgs
+    }
+
+    pub fn ensure_turn_timings(&mut self, registry: &AgentRegistry) -> Arc<Vec<TurnTiming>> {
+        if !self.messages_dirty
+            && let Some(existing) = &self.turn_timings
+        {
+            return Arc::clone(existing);
+        }
+        let _ = self.ensure_messages(registry);
+        self.turn_timings
+            .as_ref()
+            .map(Arc::clone)
+            .unwrap_or_else(|| Arc::new(Vec::new()))
     }
 
     pub fn ensure_title(&mut self) -> Option<String> {
@@ -632,6 +654,19 @@ impl IncrementalSessionState {
 
     pub fn ensure_checklist(&mut self) -> Option<SessionChecklist> {
         self.ensure_checklists().pop()
+    }
+
+    pub fn ensure_pending_question(&mut self) -> Option<PendingQuestion> {
+        if !self.pending_question_dirty
+            && let Some(existing) = &self.pending_question
+        {
+            return existing.clone();
+        }
+        self.ensure_tools();
+        let parsed = question::extract_pending_question(self.tools_slice());
+        self.pending_question = Some(parsed.clone());
+        self.pending_question_dirty = false;
+        parsed
     }
 }
 

@@ -754,6 +754,7 @@ mod tests {
                     text: "You are AdeckDaemon Coordinator...\n\nFix WeChat channel capability".into(),
                     turn_id: Some("agy-step-0".into()),
                     timestamp_secs: Some(1_700_001_003.0),
+                    attachments: Vec::new(),
                 },
                 TranscriptMessage {
                     id: "t-a1".into(),
@@ -761,6 +762,7 @@ mod tests {
                     text: "Done updating channel capabilities.".into(),
                     turn_id: Some("agy-step-0".into()),
                     timestamp_secs: Some(1_700_001_044.0),
+                    attachments: Vec::new(),
                 },
                 TranscriptMessage {
                     id: "t-u2".into(),
@@ -768,6 +770,7 @@ mod tests {
                     text: "Now run tests".into(),
                     turn_id: Some("agy-step-10".into()),
                     timestamp_secs: Some(1_700_002_002.0),
+                    attachments: Vec::new(),
                 },
             ],
             tools: vec![

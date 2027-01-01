@@ -933,6 +933,47 @@ final class MobileBotObserver: ObservableObject {
         }
     }
 
+    func resolveAttention(
+        _ attention: RemoteBotAttention,
+        allow: Bool,
+        answer: String? = nil
+    ) async {
+        guard let api = currentAPI,
+              let deviceID = selectedDeviceID
+        else { return }
+        let decision = answer?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? "reply"
+            : (allow ? "allow" : "deny")
+        var params: [String: Any] = [
+            "attention_id": attention.id,
+            "allow": allow,
+            "decision": decision,
+        ]
+        if let answer, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            params["answer"] = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        do {
+            let _: BotMutationAcknowledgement? = try await deviceChannel?.callDecodable(
+                deviceID: deviceID,
+                method: "bots.attentions.resolve",
+                params: params
+            )
+            guard currentAPI === api else { return }
+            _ = await reload(
+                deviceID: deviceID,
+                api: api,
+                generation: generation,
+                conversationID: snapshot?.conversation.id
+            )
+        } catch {
+            guard currentAPI === api else { return }
+            if selectedDeviceID == deviceID {
+                self.error = error.localizedDescription
+            }
+            handleUnauthorized(error)
+        }
+    }
+
     static func conversationsPath(deviceID: String, limit: Int = 50) -> String {
         "devices/\(deviceID)/bots/conversations?limit=\(max(1, min(limit, 100)))"
     }

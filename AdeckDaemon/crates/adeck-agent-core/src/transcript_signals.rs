@@ -1941,10 +1941,6 @@ const MAX_AGY_MEDIA_ATTACHMENTS_PER_TURN: usize = 16;
 
 /// Returns true when an Antigravity `USER_INPUT` row references at least one
 /// uploaded media file (via structured `media` array or `<ADDITIONAL_METADATA>`).
-pub(crate) fn has_agy_turn_media(json: &Value, raw_content: &str) -> bool {
-    !extract_agy_turn_media_items(json, raw_content).is_empty()
-}
-
 /// Extracts Antigravity `USER_INPUT` turns containing uploaded media
 /// (images, videos, audio, PDFs, or arbitrary files) from `transcript.jsonl`
 /// or `transcript_full.jsonl`.
@@ -2090,7 +2086,10 @@ fn push_agy_media_item(
     });
 }
 
-fn extract_agy_turn_media_items(json: &Value, raw_content: &str) -> Vec<AgyTranscriptMediaItem> {
+pub(crate) fn extract_agy_turn_media_items(
+    json: &Value,
+    raw_content: &str,
+) -> Vec<AgyTranscriptMediaItem> {
     let mut items: Vec<AgyTranscriptMediaItem> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 

@@ -562,13 +562,57 @@ impl TranscriptParser for AntigravityTranscriptParser {
                 let effective_json = recovered.as_ref().unwrap_or(&json);
                 let raw_text = json_non_empty_str(effective_json, &["text", "content", "prompt"])
                     .unwrap_or(compact_raw);
-                let has_media =
-                    crate::transcript_signals::has_agy_turn_media(effective_json, raw_text);
+                let media_items = crate::transcript_signals::extract_agy_turn_media_items(
+                    effective_json,
+                    raw_text,
+                );
+                let has_media = !media_items.is_empty();
                 let cleaned = crate::prompt_helpers::strip_prompt_wrappers(raw_text);
                 if (cleaned.is_empty() && !has_media)
                     || (!cleaned.is_empty() && crate::prompt_helpers::is_internal_user_text(&cleaned))
                 {
                     continue;
+                }
+                let mut attachments: Vec<crate::ir::TranscriptAttachment> = Vec::new();
+                for item in media_items {
+                    if attachments.len() >= crate::prompt_helpers::MAX_TRANSCRIPT_ATTACHMENTS {
+                        break;
+                    }
+                    let Some(norm_path) =
+                        crate::prompt_helpers::normalize_local_file_path(&item.path, None)
+                    else {
+                        continue;
+                    };
+                    let mime = item
+                        .mime_type
+                        .as_deref()
+                        .map(|m| m.trim().to_ascii_lowercase());
+                    let is_video = mime.as_deref().is_some_and(|m| m.starts_with("video/"))
+                        || crate::prompt_helpers::is_video_extension(
+                            Path::new(&norm_path)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or(""),
+                        );
+                    if let Some(ref m) = mime
+                        && !m.is_empty()
+                        && !m.starts_with("image/")
+                        && !m.starts_with("video/")
+                    {
+                        continue;
+                    }
+                    attachments.push(crate::ir::TranscriptAttachment {
+                        ordinal: (attachments.len() + 1) as u32,
+                        kind: "file".to_string(),
+                        media_kind: if is_video {
+                            "video".to_string()
+                        } else {
+                            "image".to_string()
+                        },
+                        path: Some(norm_path),
+                        mime_type: mime,
+                        data_base64: None,
+                    });
                 }
                 turn_index += 1;
                 active_turn_id = step_index
@@ -582,6 +626,7 @@ impl TranscriptParser for AntigravityTranscriptParser {
                     turn_id: active_turn_id.clone(),
                     timestamp_secs: parse_timestamp_secs(json.get("created_at"))
                         .or_else(|| parse_timestamp_secs(json.get("timestamp"))),
+                    attachments,
                 });
             } else if typ == "PLANNER_RESPONSE" {
                 if doc.model.is_none() {
@@ -618,6 +663,7 @@ impl TranscriptParser for AntigravityTranscriptParser {
                         turn_id: active_turn_id.clone(),
                         timestamp_secs: parse_timestamp_secs(json.get("created_at"))
                             .or_else(|| parse_timestamp_secs(json.get("timestamp"))),
+                        attachments: Vec::new(),
                     });
                 }
             }

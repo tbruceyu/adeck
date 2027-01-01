@@ -17,21 +17,13 @@ enum AntigravityConversationLineage: Equatable, Sendable {
 /// Thin facade resolving Antigravity conversation lineage through the unified
 /// AdeckDaemon `AgentSessionStore` (`/v1/agent-core/store/antigravity/summaries`).
 enum AntigravityLineageReader {
-    static let summariesDatabaseName = "conversation_summaries.db"
-
-    /// Resolve the summaries database from a transcript path shaped like
-    /// `<dataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`,
-    /// falling back to the default `~/.gemini/antigravity-cli` data directory.
+    /// Resolve the summaries database path via AdeckDaemon from a transcript path
+    /// or default Antigravity data directory, with zero hardcoded CLI paths in Swift.
     static func summariesDatabasePath(transcriptPath: String?, homeDirectory: String = NSHomeDirectory()) -> String {
-        if let transcriptPath, !transcriptPath.isEmpty {
-            let components = (transcriptPath as NSString).pathComponents
-            if let brain = components.lastIndex(of: "brain"), brain > 0 {
-                let dataDirectory = NSString.path(withComponents: Array(components[..<brain]))
-                return (dataDirectory as NSString).appendingPathComponent(summariesDatabaseName)
-            }
-        }
-        return (homeDirectory as NSString)
-            .appendingPathComponent(".gemini/antigravity-cli/\(summariesDatabaseName)")
+        AdeckDaemonStoreClient.antigravityDatabasePath(
+            transcriptPath: transcriptPath,
+            homeDirectory: homeDirectory
+        )
     }
 
     /// Returns `nil` while the conversation has no summary row yet (Antigravity

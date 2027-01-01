@@ -427,6 +427,33 @@ struct CodexMobileAgentCapabilities: Equatable, Sendable {
         return "/permissions"
     }
 
+    /// Resolves built-in slash commands for `agentSource`, preferring the canonical
+    /// list pushed by `AdeckDaemon` via `catalog.agents[].slash_commands` and
+    /// falling back to `defaultSlashCommands(for:)` only for older hosts.
+    static func slashCommands(
+        for agentSource: String?,
+        catalog: RemoteAgentCatalog?
+    ) -> [AgentSlashCommandOption] {
+        if let catalog,
+           let source = agentSource?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !source.isEmpty {
+            let canonical = RemoteAgent.canonicalCatalogAgentID(for: source, in: catalog) ?? source
+            if let matched = catalog.agents.first(where: {
+                $0.id.caseInsensitiveCompare(canonical) == .orderedSame
+                    || $0.id.caseInsensitiveCompare(source) == .orderedSame
+            }), let remote = matched.slash_commands, !remote.isEmpty {
+                return remote.map {
+                    AgentSlashCommandOption(
+                        name: $0.name,
+                        description: $0.description,
+                        insertsSpace: $0.inserts_space ?? true
+                    )
+                }
+            }
+        }
+        return defaultSlashCommands(for: agentSource)
+    }
+
     static func defaultSlashCommands(for agentSource: String?) -> [AgentSlashCommandOption] {
         let normalized = (agentSource ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch normalized {

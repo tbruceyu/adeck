@@ -451,13 +451,18 @@ impl TranscriptParser for GeminiTranscriptParser {
                         .join("\n"),
                     _ => String::new(),
                 };
-                if text.trim().is_empty() {
+                let is_user = role.eq_ignore_ascii_case("user");
+                let attachments = if is_user {
+                    extract_gemini_attachments(msg)
+                } else {
+                    Vec::new()
+                };
+                if text.trim().is_empty() && attachments.is_empty() {
                     continue;
                 }
                 let msg_id = json_non_empty_str(msg, &["id"])
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("gemini-{idx}"));
-                let is_user = role.eq_ignore_ascii_case("user");
                 if is_user {
                     active_turn_id = Some(msg_id.clone());
                 }
@@ -471,10 +476,115 @@ impl TranscriptParser for GeminiTranscriptParser {
                     text,
                     turn_id: active_turn_id.clone(),
                     timestamp_secs: parse_timestamp_secs(msg.get("timestamp")),
+                    attachments,
                 });
             }
         }
         doc.usage = self.parse_token_usage(path);
         Some(doc)
     }
+}
+
+fn push_gemini_file_attachment(
+    out: &mut Vec<crate::ir::TranscriptAttachment>,
+    seen: &mut std::collections::HashSet<String>,
+    raw_path: &str,
+    mime: Option<&str>,
+) {
+    if out.len() >= crate::prompt_helpers::MAX_TRANSCRIPT_ATTACHMENTS {
+        return;
+    }
+    let Some(norm_path) = crate::prompt_helpers::normalize_local_file_path(raw_path, None) else {
+        return;
+    };
+    let lower_mime = mime.map(|m| m.trim().to_ascii_lowercase());
+    let ext = Path::new(&norm_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let is_video = lower_mime
+        .as_deref()
+        .is_some_and(|m| m.starts_with("video/"))
+        || crate::prompt_helpers::is_video_extension(ext);
+    let is_image = lower_mime
+        .as_deref()
+        .is_some_and(|m| m.starts_with("image/"))
+        || (!is_video && crate::prompt_helpers::is_image_extension(ext));
+    if !is_video && !is_image {
+        return;
+    }
+    if !seen.insert(format!("file:{norm_path}")) {
+        return;
+    }
+    out.push(crate::ir::TranscriptAttachment {
+        ordinal: (out.len() + 1) as u32,
+        kind: "file".to_string(),
+        media_kind: if is_video {
+            "video".to_string()
+        } else {
+            "image".to_string()
+        },
+        path: Some(norm_path),
+        mime_type: lower_mime,
+        data_base64: None,
+    });
+}
+
+fn extract_gemini_attachments(msg: &serde_json::Value) -> Vec<crate::ir::TranscriptAttachment> {
+    let mut out: Vec<crate::ir::TranscriptAttachment> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut retained_b64_chars = 0usize;
+
+    for key in ["media", "attachments"] {
+        if let Some(list) = msg.get(key).and_then(|v| v.as_array()) {
+            for item in list {
+                let mime = json_non_empty_str(item, &["mime_type", "mimeType"]);
+                if let Some(uri) = json_non_empty_str(item, &["uri", "path", "fileUri"]) {
+                    push_gemini_file_attachment(&mut out, &mut seen, uri, mime);
+                }
+            }
+        }
+    }
+
+    if let Some(parts) = msg.get("content").and_then(|v| v.as_array()) {
+        for part in parts {
+            if out.len() >= crate::prompt_helpers::MAX_TRANSCRIPT_ATTACHMENTS {
+                break;
+            }
+            if let Some(file_data) = part.get("fileData")
+                && let Some(uri) = json_non_empty_str(file_data, &["fileUri", "uri"])
+            {
+                let mime = json_non_empty_str(file_data, &["mimeType", "mime_type"]);
+                push_gemini_file_attachment(&mut out, &mut seen, uri, mime);
+            } else if let Some(inline_data) = part.get("inlineData")
+                && let Some(mime) = json_non_empty_str(inline_data, &["mimeType", "mime_type"])
+                && mime.to_ascii_lowercase().starts_with("image/")
+                && let Some(encoded) = json_non_empty_str(inline_data, &["data"])
+            {
+                let cleaned: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+                if !cleaned.is_empty()
+                    && retained_b64_chars.saturating_add(cleaned.len())
+                        <= crate::prompt_helpers::MAX_EMBEDDED_BASE64_CHARS_PER_MESSAGE
+                {
+                    let dedup_key = format!("inline:{}:{}", mime.to_ascii_lowercase(), cleaned.len());
+                    if seen.insert(dedup_key) {
+                        retained_b64_chars = retained_b64_chars.saturating_add(cleaned.len());
+                        out.push(crate::ir::TranscriptAttachment {
+                            ordinal: (out.len() + 1) as u32,
+                            kind: "embedded".to_string(),
+                            media_kind: "image".to_string(),
+                            path: None,
+                            mime_type: Some(mime.to_ascii_lowercase()),
+                            data_base64: Some(cleaned),
+                        });
+                    }
+                }
+            } else if let Some(uri) = json_non_empty_str(part, &["uri", "path"]) {
+                let mime = json_non_empty_str(part, &["mime_type", "mimeType"]);
+                push_gemini_file_attachment(&mut out, &mut seen, uri, mime);
+            }
+        }
+    }
+
+    out
 }

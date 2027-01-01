@@ -1,6 +1,5 @@
 import AdeckCore
 import Foundation
-import SQLite3
 
 enum TokenUsageTimeRange: String, CaseIterable, Identifiable, Sendable {
     case today
@@ -736,224 +735,62 @@ final class TokenUsageSessionTurnCache: @unchecked Sendable {
     }
 }
 
-/// Read-only loader for AdeckDaemon Bot coordinator token usage stored in
-/// `~/.adeck/daemon/state.db` (`messages.metadata_json`).
+/// Client facade for AdeckDaemon Bot coordinator token usage served exclusively
+/// by AdeckDaemon (`GET/POST /v1/agent-core/usage/bot-sessions`) so upper layers
+/// never open `~/.adeck/daemon/state.db` directly.
 enum AdeckDaemonTokenUsageReader {
     /// Posted whenever a AdeckDaemon turn completes so token dashboards and
     /// global status summaries can refresh without polling timers.
     static let didUpdateNotification = Notification.Name("dev.adeck.mac.adeckDaemon.tokenUsageDidUpdate")
 
-    static func defaultDatabaseURL() -> URL {
-        URL(fileURLWithPath: SocketPath.adeckDaemonDataDirectoryPath(), isDirectory: true)
-            .appendingPathComponent("state.db", isDirectory: false)
+    /// Fetches per-turn Bot token usage from AdeckDaemon over loopback HTTP.
+    static func loadSessions(databaseURL: URL? = nil) -> [TokenUsageSessionInput] {
+        if let databaseURL, !FileManager.default.fileExists(atPath: databaseURL.path) {
+            return []
+        }
+        guard let rawSessions = AdeckDaemonAgentClient.fetchBotTokenUsageSessionsSync(
+            databasePath: databaseURL?.path
+        ) else {
+            return []
+        }
+        return mapSessions(rawSessions)
     }
 
-    /// Reads per-turn token usage from the AdeckDaemon SQLite database in
-    /// read-only mode so concurrent writes from the Rust daemon are never blocked.
-    static func loadSessions(databaseURL: URL = defaultDatabaseURL()) -> [TokenUsageSessionInput] {
-        guard FileManager.default.fileExists(atPath: databaseURL.path) else {
-            return []
-        }
+    /// Projects canonical daemon Bot usage wire records into aggregator inputs.
+    static func mapSessions(
+        _ rawSessions: [AdeckDaemonAgentClient.RawBotTokenUsageSession]
+    ) -> [TokenUsageSessionInput] {
+        var results: [TokenUsageSessionInput] = []
+        results.reserveCapacity(rawSessions.count)
 
-        var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(databaseURL.path, &db, flags, nil) == SQLITE_OK, let db else {
-            if let db { sqlite3_close(db) }
-            return []
-        }
-        defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 1000)
-
-        let sql = """
-        SELECT
-            s.id,
-            s.title,
-            s.default_workspace,
-            s.default_executor,
-            s.coordinator_cli_session_id,
-            s.agent_id,
-            COALESCE(NULLIF(TRIM(a.title), ''), NULLIF(TRIM(a.name), ''), s.agent_id, '') AS bot_name,
-            s.updated_at,
-            m.created_at,
-            m.metadata_json
-        FROM messages m
-        JOIN sessions s ON s.id = m.session_id
-        LEFT JOIN agents a ON a.id = s.agent_id
-        WHERE m.role = 'assistant'
-        ORDER BY m.created_at ASC;
-        """
-
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return []
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        struct SessionAccum {
-            let sessionID: String
-            let rawTitle: String
-            let workspace: String
-            let defaultExecutor: String?
-            let cliSessionID: String?
-            let botID: String?
-            let botName: String?
-            let updatedAt: Date
-            var latestExecutor: String?
-            var turns: [TokenUsageTurn] = []
-            var turnSpans: [SessionTurnSpan] = []
-        }
-
-        let fractionalDateFormatter = ISO8601DateFormatter()
-        fractionalDateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let standardDateFormatter = ISO8601DateFormatter()
-        standardDateFormatter.formatOptions = [.withInternetDateTime]
-
-        func parseDate(_ raw: String?) -> Date? {
-            guard let raw = nonEmptyTrimmed(raw) else { return nil }
-            return fractionalDateFormatter.date(from: raw) ?? standardDateFormatter.date(from: raw)
-        }
-
-        var sessionsByID: [String: SessionAccum] = [:]
-        var sessionOrder: [String] = []
-
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let sessionID = columnString(stmt, 0), !sessionID.isEmpty else { continue }
-            let rawTitle = columnString(stmt, 1)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let workspace = columnString(stmt, 2)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let defaultExecutor = nonEmptyTrimmed(columnString(stmt, 3))
-            let cliSessionID = nonEmptyTrimmed(columnString(stmt, 4))
-            let botID = nonEmptyTrimmed(columnString(stmt, 5))
-            let botName = nonEmptyTrimmed(columnString(stmt, 6))
-            let updatedAt = parseDate(columnString(stmt, 7)) ?? .distantPast
-            let createdAt = parseDate(columnString(stmt, 8)) ?? updatedAt
-            let metadataJSON = columnString(stmt, 9) ?? ""
-
-            var acc: SessionAccum
-            if let existing = sessionsByID[sessionID] {
-                acc = existing
-            } else {
-                sessionOrder.append(sessionID)
-                acc = SessionAccum(
-                    sessionID: sessionID,
-                    rawTitle: rawTitle,
-                    workspace: workspace,
-                    defaultExecutor: defaultExecutor,
-                    cliSessionID: cliSessionID,
-                    botID: botID,
-                    botName: botName,
-                    updatedAt: updatedAt
+        for raw in rawSessions {
+            let turns = raw.turns.map { $0.toTokenUsageTurn() }
+            guard !turns.isEmpty else { continue }
+            let spans = raw.turnSpans.map {
+                SessionTurnSpan(
+                    startedAt: $0.startedAtSecs.map { Date(timeIntervalSince1970: $0) },
+                    endedAt: $0.endedAtSecs.map { Date(timeIntervalSince1970: $0) }
                 )
             }
-
-            let spanDate = createdAt == .distantPast ? nil : createdAt
-            acc.turnSpans.append(SessionTurnSpan(startedAt: spanDate, endedAt: spanDate))
-
-            if metadataJSON.contains("\"usage\""),
-               let data = metadataJSON.data(using: .utf8),
-               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let cli = nonEmptyTrimmed(root["coordinator_cli"] as? String) {
-                    acc.latestExecutor = cli
-                }
-                if let usageDict = root["usage"] as? [String: Any],
-                   let turn = parseTurn(from: usageDict, timestamp: createdAt == .distantPast ? Date() : createdAt) {
-                    acc.turns.append(turn)
-                }
-            }
-
-            sessionsByID[sessionID] = acc
-        }
-
-        var results: [TokenUsageSessionInput] = []
-        results.reserveCapacity(sessionOrder.count)
-
-        for sessionID in sessionOrder {
-            guard let acc = sessionsByID[sessionID], !acc.turns.isEmpty else { continue }
-            let latestTurnDate = acc.turns.map(\.timestamp).max() ?? .distantPast
-            let effectiveLastModified = max(acc.updatedAt, latestTurnDate)
-            let shortID = String(sessionID.prefix(8))
-            let title: String
-            if !acc.rawTitle.isEmpty {
-                title = acc.rawTitle
-            } else if let botName = acc.botName {
-                title = "#\(botName) · \(shortID)"
-            } else {
-                title = shortID
-            }
-
             results.append(TokenUsageSessionInput(
-                sessionID: sessionID,
+                sessionID: raw.sessionId,
                 source: .adeckDaemon,
-                title: title,
-                directoryPath: acc.workspace,
-                lastModified: effectiveLastModified == .distantPast ? Date() : effectiveLastModified,
+                title: raw.title,
+                directoryPath: raw.workspace,
+                lastModified: Date(timeIntervalSince1970: raw.lastModifiedSecs),
                 record: nil,
-                turns: acc.turns,
-                conversationTurnSpans: acc.turnSpans,
+                turns: turns,
+                conversationTurnSpans: spans,
                 adeckDaemon: AdeckDaemonSessionMetadata(
-                    botID: acc.botID,
-                    botName: acc.botName,
-                    executorID: acc.latestExecutor ?? acc.defaultExecutor,
-                    underlyingCLISessionID: acc.cliSessionID
+                    botID: raw.botId,
+                    botName: raw.botName,
+                    executorID: raw.executorId,
+                    underlyingCLISessionID: raw.underlyingCliSessionId
                 )
             ))
         }
 
         return results
-    }
-
-    private static func parseTurn(from dict: [String: Any], timestamp: Date) -> TokenUsageTurn? {
-        let inputTokens = uint64Value(dict["input_tokens"])
-        let outputTokens = uint64Value(dict["output_tokens"])
-        guard inputTokens > 0 || outputTokens > 0 else { return nil }
-
-        let cacheReadRaw = dict["cached_input_tokens"] ?? dict["cache_read_tokens"]
-        let cacheReadTokens = uint64Value(cacheReadRaw)
-        let cacheWriteTokens = uint64Value(dict["cache_write_tokens"])
-        let reportsCache = (dict["reports_cache"] as? Bool)
-            ?? (cacheReadTokens > 0 || cacheWriteTokens > 0)
-        let model = nonEmptyTrimmed(dict["model"] as? String)
-
-        return TokenUsageTurn(
-            timestamp: timestamp,
-            model: model,
-            inputTokens: inputTokens,
-            outputTokens: outputTokens,
-            cacheReadTokens: cacheReadTokens,
-            cacheWriteTokens: cacheWriteTokens,
-            callCount: 1,
-            reportsCache: reportsCache
-        )
-    }
-
-    private static func uint64Value(_ raw: Any?) -> UInt64 {
-        switch raw {
-        case let value as UInt64:
-            return value
-        case let value as Int64:
-            return value > 0 ? UInt64(value) : 0
-        case let value as Int:
-            return value > 0 ? UInt64(value) : 0
-        case let value as NSNumber:
-            let intVal = value.int64Value
-            return intVal > 0 ? UInt64(intVal) : 0
-        case let value as Double:
-            return value > 0 ? UInt64(value) : 0
-        default:
-            return 0
-        }
-    }
-
-    private static func columnString(_ stmt: OpaquePointer, _ index: Int32) -> String? {
-        guard let cString = sqlite3_column_text(stmt, index) else { return nil }
-        return String(cString: cString)
-    }
-
-    private static func nonEmptyTrimmed(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
     }
 }
 

@@ -38,7 +38,7 @@ private enum QuotaHTTP {
 
     static func dateFromTimestamp(_ value: Any?) -> Date? {
         if let s = value as? String {
-            if let iso = AgentSQLite.rfc3339(s) { return iso }
+            if let iso = AgentRFC3339Parser.parse(s) { return iso }
             if let numeric = Double(s) {
                 return dateFromNumericTimestamp(numeric)
             }

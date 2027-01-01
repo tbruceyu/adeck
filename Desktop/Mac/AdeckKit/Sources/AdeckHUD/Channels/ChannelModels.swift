@@ -47,15 +47,34 @@ public struct ChannelAgentModelOption: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct ChannelAgentSlashCommandOption: Hashable, Sendable {
+    public let name: String
+    public let description: String
+    public let insertsSpace: Bool
+
+    public init(name: String, description: String, insertsSpace: Bool = true) {
+        self.name = name
+        self.description = description
+        self.insertsSpace = insertsSpace
+    }
+}
+
 public struct ChannelAgentOption: Identifiable, Hashable, Sendable {
     public let id: String
     public let displayName: String
     public let models: [ChannelAgentModelOption]
+    public let slashCommands: [ChannelAgentSlashCommandOption]
 
-    public init(id: String, displayName: String, models: [ChannelAgentModelOption]) {
+    public init(
+        id: String,
+        displayName: String,
+        models: [ChannelAgentModelOption],
+        slashCommands: [ChannelAgentSlashCommandOption] = []
+    ) {
         self.id = id
         self.displayName = displayName
         self.models = models
+        self.slashCommands = slashCommands
     }
 }
 
@@ -175,6 +194,25 @@ public struct ChannelAgentLaunchRequest: Sendable {
     }
 }
 
+public struct ChannelTerminalQuestionAnswer: Equatable, Sendable {
+    public let optionIndices: [Int]
+    public let customText: String?
+    public let isMultiSelect: Bool
+    public let optionCount: Int
+
+    public init(
+        optionIndices: [Int],
+        customText: String? = nil,
+        isMultiSelect: Bool = false,
+        optionCount: Int = 0
+    ) {
+        self.optionIndices = optionIndices
+        self.customText = customText
+        self.isMultiSelect = isMultiSelect
+        self.optionCount = optionCount
+    }
+}
+
 public enum ChannelRemoteActionOutcome: Sendable {
     case accepted(delivery: String)
     case rejected(code: String)
@@ -199,6 +237,10 @@ public final class ChannelIntegration {
     /// `agentPID`, `agentSource`, `sessionID`, `mode`). Supported `mode` values are
     /// `"defaultMode"`, `"acceptEdits"`, `"plan"`, `"fullAccess"`, `"readOnly"`, or `"cycle"`.
     public var switchPermissionMode: ((String, Int, Int, String, String, String) -> Bool)?
+    /// Submits structured answers to a live terminal-owned interactive question
+    /// picker (such as Antigravity `ask_question` or non-blocking Claude Code
+    /// `AskUserQuestion`) by driving the bound PTY cleanly.
+    public var answerTerminalQuestion: ((String, Int, Int, String, String, [ChannelTerminalQuestionAnswer]) -> Bool)?
     public var closeAgent: ((String, Int, Int) -> Bool)?
     public var launchAgent: ((ChannelAgentLaunchRequest) -> String?)?
     public var launchAgentDetailed: ((ChannelAgentLaunchRequest) -> Result<String, ChannelAgentLaunchError>)?

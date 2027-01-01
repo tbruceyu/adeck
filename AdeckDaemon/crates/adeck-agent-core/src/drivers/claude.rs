@@ -960,6 +960,7 @@ impl ClaudeTranscriptParser {
         let mut seq = 0usize;
         let mut cursor_turn_index = 0usize;
         let mut active_turn_id: Option<String> = None;
+        let mut pending_local_command_caveat = false;
 
         for line in reader.lines().map_while(Result::ok) {
             let trimmed = line.trim();
@@ -973,12 +974,70 @@ impl ClaudeTranscriptParser {
                 doc.session_id = json_non_empty_str(&json, &["sessionId", "session_id"])
                     .map(ToString::to_string);
             }
-            if !is_cursor
-                && let Some(prompt_id) =
-                    crate::prompt_helpers::claude_prompt_turn_id(&json, include_sidechain)
-            {
-                active_turn_id = Some(prompt_id);
+            let msg = json.get("message").unwrap_or(&json);
+            if doc.model.is_none() {
+                doc.model = json_non_empty_str(msg, &["model"]).map(ToString::to_string);
             }
+
+            if !is_cursor {
+                if json.get("type").and_then(|v| v.as_str()) == Some("user") {
+                    let raw_user = extract_anthropic_text(msg.get("content"));
+                    let trimmed_raw = raw_user.trim();
+                    if trimmed_raw.starts_with("<local-command-caveat>") {
+                        pending_local_command_caveat = true;
+                        continue;
+                    }
+                    if trimmed_raw.starts_with("<local-command-stdout>")
+                        || trimmed_raw.starts_with("<local-command-stderr>")
+                    {
+                        pending_local_command_caveat = false;
+                        continue;
+                    }
+                    if pending_local_command_caveat
+                        && (trimmed_raw.starts_with("<command-name>")
+                            || trimmed_raw.starts_with("<command-message>"))
+                        && !crate::prompt_helpers::is_claude_prompt_capable_command_with_args(
+                            trimmed_raw,
+                        )
+                    {
+                        pending_local_command_caveat = false;
+                        continue;
+                    }
+                }
+
+                if let Some(prompt) =
+                    crate::prompt_helpers::extract_claude_prompt_record(&json, include_sidechain)
+                {
+                    pending_local_command_caveat = false;
+                    let turn_id = if prompt.turn_id.is_empty() {
+                        None
+                    } else {
+                        Some(prompt.turn_id)
+                    };
+                    active_turn_id = turn_id.clone();
+                    let id = json_non_empty_str(&json, &["uuid", "id"])
+                        .or_else(|| json_non_empty_str(msg, &["id"]))
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("{agent_id}-{seq}"));
+                    seq += 1;
+                    let ts = parse_timestamp_secs(json.get("timestamp")).or_else(|| {
+                        prompt
+                            .attachment_timestamp
+                            .as_ref()
+                            .and_then(|v| parse_timestamp_secs(Some(v)))
+                    });
+                    doc.messages.push(TranscriptMessage {
+                        id,
+                        role: "user".to_string(),
+                        text: prompt.text,
+                        turn_id,
+                        timestamp_secs: ts,
+                        attachments: prompt.attachments,
+                    });
+                    continue;
+                }
+            }
+
             let typ = json
                 .get("type")
                 .or_else(|| json.get("role"))
@@ -988,6 +1047,10 @@ impl ClaudeTranscriptParser {
                 continue;
             }
             if !is_cursor {
+                if typ == "user" {
+                    // Handled above by `extract_claude_prompt_record`; ignore non-visible user rows.
+                    continue;
+                }
                 if !include_sidechain
                     && json.get("isSidechain").and_then(|v| v.as_bool()) == Some(true)
                 {
@@ -997,38 +1060,28 @@ impl ClaudeTranscriptParser {
                     continue;
                 }
             }
-            let msg = json.get("message").unwrap_or(&json);
-            if doc.model.is_none() {
-                doc.model = json_non_empty_str(msg, &["model"]).map(ToString::to_string);
-            }
             let raw_text = extract_anthropic_text(msg.get("content"));
-            let text = if typ == "user" {
-                if crate::prompt_helpers::is_internal_user_text(&raw_text) {
+            let (text, attachments) = if typ == "user" {
+                let attachments =
+                    crate::prompt_helpers::extract_cursor_prompt_attachments(&raw_text);
+                if crate::prompt_helpers::is_internal_user_text(&raw_text) && attachments.is_empty()
+                {
                     continue;
                 }
-                if !is_cursor {
-                    if crate::prompt_helpers::is_claude_local_command_text(&raw_text) {
-                        continue;
-                    }
-                    if let Some(slash) =
-                        crate::prompt_helpers::formatted_claude_slash_command_prompt(&raw_text)
-                    {
-                        slash
-                    } else {
-                        crate::prompt_helpers::strip_prompt_wrappers(&raw_text)
-                    }
-                } else {
-                    crate::prompt_helpers::strip_prompt_wrappers(&raw_text)
-                }
+                let cleaned = crate::prompt_helpers::strip_prompt_wrappers(&raw_text);
+                (cleaned, attachments)
             } else {
-                raw_text.trim().to_string()
+                pending_local_command_caveat = false;
+                (raw_text.trim().to_string(), Vec::new())
             };
-            if text.trim().is_empty() {
+            if text.trim().is_empty() && attachments.is_empty() {
                 continue;
             }
             if is_cursor && typ == "user" {
                 cursor_turn_index += 1;
-                active_turn_id = Some(format!("cursor-turn-{cursor_turn_index}"));
+                active_turn_id = json_non_empty_str(&json, &["promptId", "uuid"])
+                    .map(ToString::to_string)
+                    .or_else(|| Some(format!("cursor-turn-{cursor_turn_index}")));
             }
             let id = json_non_empty_str(&json, &["uuid", "id"])
                 .or_else(|| json_non_empty_str(msg, &["id"]))
@@ -1041,6 +1094,7 @@ impl ClaudeTranscriptParser {
                 text,
                 turn_id: active_turn_id.clone(),
                 timestamp_secs: parse_timestamp_secs(json.get("timestamp")),
+                attachments,
             });
         }
         doc.usage = Self::parse_claude_like_usage(path);

@@ -164,6 +164,22 @@
         }
       }
     },
+    "%lld running": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld running"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个运行中"
+          }
+        }
+      }
+    },
     "%lld saved": {
       "localizations": {
         "en": {
@@ -193,6 +209,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 次搜索"
+          }
+        }
+      }
+    },
+    "%lld sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个会话"
           }
         }
       }
@@ -247,6 +279,22 @@
       }
     },
     "+%@": {},
+    "+%lld earlier sessions…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%lld earlier sessions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还有 %lld 条更早会话…"
+          }
+        }
+      }
+    },
     "/": {},
     "/%@": {},
     "1 command": {
@@ -483,6 +531,22 @@
         }
       }
     },
+    "Account Settings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号设置"
+          }
+        }
+      }
+    },
     "Account created. Please log in.": {
       "extractionState": "stale",
       "localizations": {
@@ -609,6 +673,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加"
+          }
+        }
+      }
+    },
+    "Add Account…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Account…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加账号…"
           }
         }
       }
@@ -925,6 +1005,22 @@
         }
       }
     },
+    "Agent starting up · will send automatically": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent starting up · will send automatically"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 启动中 · 就绪后自动发送"
+          }
+        }
+      }
+    },
     "Agent unavailable": {
       "extractionState": "stale",
       "localizations": {
@@ -991,6 +1087,38 @@
         }
       }
     },
+    "All Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部 Bot"
+          }
+        }
+      }
+    },
+    "All Sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部会话"
+          }
+        }
+      }
+    },
     "All finished turns have been read. Switch to Needs You to view recent items.": {
       "extractionState": "stale",
       "localizations": {
@@ -1036,6 +1164,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部对话"
+          }
+        }
+      }
+    },
+    "Allow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许"
           }
         }
       }
@@ -1403,6 +1547,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "向上箭头"
+          }
+        }
+      }
+    },
+    "Ask %@ to coordinate work…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask %@ to coordinate work…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让 %@ 协调工作…"
           }
         }
       }
@@ -1809,6 +1969,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bot"
+          }
+        }
+      }
+    },
+    "Bot Sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot Sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 会话"
           }
         }
       }
@@ -2766,6 +2942,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭 Agent？"
+          }
+        }
+      }
+    },
+    "Close Overlay & Send": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Overlay & Send"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭面板并发送"
           }
         }
       }
@@ -4784,6 +4976,22 @@
         }
       }
     },
+    "Dismissing terminal overlay and sending…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismissing terminal overlay and sending…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在关闭终端面板并发送…"
+          }
+        }
+      }
+    },
     "Display": {
       "localizations": {
         "en": {
@@ -5586,6 +5794,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "筛选当前目录文件"
+          }
+        }
+      }
+    },
+    "Filter sessions…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter sessions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "筛选会话…"
           }
         }
       }
@@ -7727,6 +7951,22 @@
         }
       }
     },
+    "Needs attention": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs attention"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要处理"
+          }
+        }
+      }
+    },
     "Needs your attention": {
       "localizations": {
         "en": {
@@ -8100,6 +8340,22 @@
         }
       }
     },
+    "No matching bots or threads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching bots or threads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的 Bot 或线程"
+          }
+        }
+      }
+    },
     "No matching threads": {
       "localizations": {
         "en": {
@@ -8192,6 +8448,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "该历史会话暂无本地缓存消息。"
+          }
+        }
+      }
+    },
+    "No sessions for this Bot": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No sessions for this Bot"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Bot 暂无会话"
           }
         }
       }
@@ -8545,6 +8817,22 @@
         }
       }
     },
+    "Open Account Menu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Account Menu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开账号菜单"
+          }
+        }
+      }
+    },
     "Open Adeck Cloud": {
       "localizations": {
         "en": {
@@ -8687,6 +8975,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "其他 Agent"
+          }
+        }
+      }
+    },
+    "Other…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他…"
           }
         }
       }
@@ -8902,6 +9206,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已暂停"
+          }
+        }
+      }
+    },
+    "Pending approval": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pending approval"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待确认"
           }
         }
       }
@@ -9332,6 +9652,38 @@
         }
       }
     },
+    "Question answers sent to terminal.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Question answers sent to terminal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将选项回答发送到终端。"
+          }
+        }
+      }
+    },
+    "Questions (%lld/%lld)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questions (%lld/%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "问题 (%lld/%lld)"
+          }
+        }
+      }
+    },
     "Queue": {
       "extractionState": "stale",
       "localizations": {
@@ -9524,6 +9876,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "已离线排队 — 重连后将自动发送。"
+          }
+        }
+      }
+    },
+    "Queued on Mac (%lld) · sends automatically when idle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued on Mac (%lld) · sends automatically when idle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Mac 端暂存 (%lld) · 空闲时自动发送"
+          }
+        }
+      }
+    },
+    "Queued on Mac — will send automatically when ready.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued on Mac — will send automatically when ready."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Mac 端暂存 — 就绪后自动发送。"
           }
         }
       }
@@ -9953,6 +10337,74 @@
         }
       }
     },
+    "Remove": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除"
+          }
+        }
+      }
+    },
+    "Remove %@ from your account? You can re-register it anytime by signing in again on that host.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove %@ from your account? You can re-register it anytime by signing in again on that host."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要从账号中移除“%@”吗？之后仍可在该主机重新登录并注册。"
+          }
+        }
+      }
+    },
+    "Remove Remote Host": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Remote Host"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除远端主机"
+          }
+        }
+      }
+    },
+    "Remove Remote Host…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Remote Host…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除远端主机…"
+          }
+        }
+      }
+    },
     "Remove attached image": {
       "localizations": {
         "en": {
@@ -10113,6 +10565,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "重命名会话"
+          }
+        }
+      }
+    },
+    "Reply": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reply"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复"
           }
         }
       }
@@ -10900,6 +11368,22 @@
         }
       }
     },
+    "Search bots & threads…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search bots & threads…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索 Bot 与线程…"
+          }
+        }
+      }
+    },
     "Search commands": {
       "extractionState": "stale",
       "localizations": {
@@ -11011,6 +11495,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "安全验证邮箱"
+          }
+        }
+      }
+    },
+    "Select Bot": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Bot"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 Bot"
           }
         }
       }
@@ -11257,6 +11757,38 @@
         }
       }
     },
+    "Select one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select one"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择一项"
+          }
+        }
+      }
+    },
+    "Select one or more": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select one or more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可多选"
+          }
+        }
+      }
+    },
     "Selected Directory": {
       "localizations": {
         "en": {
@@ -11480,6 +12012,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在发送…"
+          }
+        }
+      }
+    },
+    "Sent to terminal queue.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent to terminal queue."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已发送到终端队列。"
           }
         }
       }
@@ -12450,6 +12998,38 @@
         }
       }
     },
+    "Start a new conversation with %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a new conversation with %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始与 %@ 的新会话。"
+          }
+        }
+      }
+    },
+    "Start a new conversation with a Bot.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a new conversation with a Bot."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与 Bot 开始新对话。"
+          }
+        }
+      }
+    },
     "Start a new thread": {
       "localizations": {
         "en": {
@@ -12462,6 +13042,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始新对话"
+          }
+        }
+      }
+    },
+    "Start a session…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a session…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始会话…"
           }
         }
       }
@@ -12792,6 +13388,38 @@
         }
       }
     },
+    "Submit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Submit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交"
+          }
+        }
+      }
+    },
+    "Submit (%lld/%lld)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Submit (%lld/%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交 (%lld/%lld)"
+          }
+        }
+      }
+    },
     "Summarize Progress": {
       "extractionState": "stale",
       "localizations": {
@@ -12854,6 +13482,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换"
+          }
+        }
+      }
+    },
+    "Switch Account": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch Account"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换账号"
           }
         }
       }
@@ -12934,6 +13578,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换当前模型。"
+          }
+        }
+      }
+    },
+    "Switch to %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到 %@"
           }
         }
       }
@@ -13297,6 +13957,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "终端已断开连接"
+          }
+        }
+      }
+    },
+    "Terminal panel is open · staged to avoid misdirected keys": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal panel is open · staged to avoid misdirected keys"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端当前处于面板视图 · 已暂存以防误发按键"
+          }
+        }
+      }
+    },
+    "Terminal panel is open — staged on Mac until dismissed.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal panel is open — staged on Mac until dismissed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端面板已打开 — 已在 Mac 端暂存，关闭后发送。"
           }
         }
       }
@@ -14342,6 +15034,23 @@
         }
       }
     },
+    "This remote host is currently online. Disconnect or sign out on the host before removing it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This remote host is currently online. Disconnect or sign out on the host before removing it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该远端主机当前在线，请先在主机端断开连接或退出登录后再移除。"
+          }
+        }
+      }
+    },
     "This remote host is offline.": {
       "localizations": {
         "en": {
@@ -14636,6 +15345,22 @@
         }
       }
     },
+    "Try a different Bot, project, or thread name.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try a different Bot, project, or thread name."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请尝试其他 Bot、项目或线程名称。"
+          }
+        }
+      }
+    },
     "Try a different filter term.": {
       "extractionState": "stale",
       "localizations": {
@@ -14649,6 +15374,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "请尝试其他筛选关键词。"
+          }
+        }
+      }
+    },
+    "Try a different keyword or Bot filter.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try a different keyword or Bot filter."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请尝试其他关键词或 Bot 筛选条件。"
           }
         }
       }
@@ -14699,6 +15440,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入命令或提示词…"
+          }
+        }
+      }
+    },
+    "Type custom answer…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type custom answer…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入自定义回答…"
           }
         }
       }
@@ -14895,6 +15652,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "未读"
+          }
+        }
+      }
+    },
+    "Unsent draft in terminal · waiting to send": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsent draft in terminal · waiting to send"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端输入框有未发草稿 · 等待发送"
+          }
+        }
+      }
+    },
+    "Unsent draft in terminal — staged safely on Mac.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsent draft in terminal — staged safely on Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端有未发草稿 — 已在 Mac 端安全暂存。"
           }
         }
       }
@@ -15370,6 +16159,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待回答"
+          }
+        }
+      }
+    },
+    "Waiting for terminal prompt · staged safely": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for terminal prompt · staged safely"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待终端交互提示完成 · 已安全暂存"
           }
         }
       }
@@ -15887,6 +16692,23 @@
         }
       }
     },
+    "this remote host": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "this remote host"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该远端主机"
+          }
+        }
+      }
+    },
     "·": {},
     "•": {},
     "⇧Tab": {
@@ -15906,653 +16728,7 @@
         }
       }
     },
-    "−%@": {},
-    "Remove Remote Host": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove Remote Host"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "移除远端主机"
-          }
-        }
-      }
-    },
-    "Remove Remote Host…": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove Remote Host…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "移除远端主机…"
-          }
-        }
-      }
-    },
-    "Remove": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "移除"
-          }
-        }
-      }
-    },
-    "this remote host": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "this remote host"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "该远端主机"
-          }
-        }
-      }
-    },
-    "Remove %@ from your account? You can re-register it anytime by signing in again on that host.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove %@ from your account? You can re-register it anytime by signing in again on that host."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确定要从账号中移除“%@”吗？之后仍可在该主机重新登录并注册。"
-          }
-        }
-      }
-    },
-    "This remote host is currently online. Disconnect or sign out on the host before removing it.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This remote host is currently online. Disconnect or sign out on the host before removing it."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "该远端主机当前在线，请先在主机端断开连接或退出登录后再移除。"
-          }
-        }
-      }
-    },
-    "Close Overlay & Send": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close Overlay & Send"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭面板并发送"
-          }
-        }
-      }
-    },
-    "Dismissing terminal overlay and sending…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dismissing terminal overlay and sending…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在关闭终端面板并发送…"
-          }
-        }
-      }
-    },
-    "Terminal panel is open · staged to avoid misdirected keys": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Terminal panel is open · staged to avoid misdirected keys"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端当前处于面板视图 · 已暂存以防误发按键"
-          }
-        }
-      }
-    },
-    "Unsent draft in terminal · waiting to send": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unsent draft in terminal · waiting to send"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端输入框有未发草稿 · 等待发送"
-          }
-        }
-      }
-    },
-    "Waiting for terminal prompt · staged safely": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for terminal prompt · staged safely"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "等待终端交互提示完成 · 已安全暂存"
-          }
-        }
-      }
-    },
-    "Agent starting up · will send automatically": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent starting up · will send automatically"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent 启动中 · 就绪后自动发送"
-          }
-        }
-      }
-    },
-    "Queued on Mac (%lld) · sends automatically when idle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Queued on Mac (%lld) · sends automatically when idle"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已在 Mac 端暂存 (%lld) · 空闲时自动发送"
-          }
-        }
-      }
-    },
-    "Terminal panel is open — staged on Mac until dismissed.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Terminal panel is open — staged on Mac until dismissed."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端面板已打开 — 已在 Mac 端暂存，关闭后发送。"
-          }
-        }
-      }
-    },
-    "Unsent draft in terminal — staged safely on Mac.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unsent draft in terminal — staged safely on Mac."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端有未发草稿 — 已在 Mac 端安全暂存。"
-          }
-        }
-      }
-    },
-    "Queued on Mac — will send automatically when ready.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Queued on Mac — will send automatically when ready."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已在 Mac 端暂存 — 就绪后自动发送。"
-          }
-        }
-      }
-    },
-    "Sent to terminal queue.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sent to terminal queue."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已发送到终端队列。"
-          }
-        }
-      }
-    },
-    "Select Bot": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select Bot"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择 Bot"
-          }
-        }
-      }
-    },
-    "Switch to %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch to %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换到 %@"
-          }
-        }
-      }
-    },
-    "No sessions for this Bot": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No sessions for this Bot"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此 Bot 暂无会话"
-          }
-        }
-      }
-    },
-    "Start a new conversation with %@.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start a new conversation with %@."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始与 %@ 的新会话。"
-          }
-        }
-      }
-    },
-    "Ask %@ to coordinate work…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask %@ to coordinate work…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "让 %@ 协调工作…"
-          }
-        }
-      }
-    },
-    "Search bots & threads…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search bots & threads…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索 Bot 与线程…"
-          }
-        }
-      }
-    },
-    "No matching bots or threads": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No matching bots or threads"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有匹配的 Bot 或线程"
-          }
-        }
-      }
-    },
-    "Try a different Bot, project, or thread name.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Try a different Bot, project, or thread name."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请尝试其他 Bot、项目或线程名称。"
-          }
-        }
-      }
-    },
-    "All Sessions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "All Sessions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全部会话"
-          }
-        }
-      }
-    },
-    "Start a session…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start a session…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始会话…"
-          }
-        }
-      }
-    },
-    "+%lld earlier sessions…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "+%lld earlier sessions…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "还有 %lld 条更早会话…"
-          }
-        }
-      }
-    },
-    "Needs attention": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Needs attention"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要处理"
-          }
-        }
-      }
-    },
-    "%lld running": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld running"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 个运行中"
-          }
-        }
-      }
-    },
-    "%lld sessions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld sessions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 个会话"
-          }
-        }
-      }
-    },
-    "Account Settings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Account Settings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "账号设置"
-          }
-        }
-      }
-    },
-    "Switch Account": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch Account"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换账号"
-          }
-        }
-      }
-    },
-    "Add Account…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add Account…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加账号…"
-          }
-        }
-      }
-    },
-    "Open Account Menu": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Account Menu"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开账号菜单"
-          }
-        }
-      }
-    },
-    "Bot Sessions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bot Sessions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bot 会话"
-          }
-        }
-      }
-    },
-    "Filter sessions…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Filter sessions…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "筛选会话…"
-          }
-        }
-      }
-    },
-    "All Bots": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "All Bots"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全部 Bot"
-          }
-        }
-      }
-    },
-    "Start a new conversation with a Bot.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start a new conversation with a Bot."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "与 Bot 开始新对话。"
-          }
-        }
-      }
-    },
-    "Try a different keyword or Bot filter.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Try a different keyword or Bot filter."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请尝试其他关键词或 Bot 筛选条件。"
-          }
-        }
-      }
-    }
+    "−%@": {}
   },
   "version": "1.0"
 }

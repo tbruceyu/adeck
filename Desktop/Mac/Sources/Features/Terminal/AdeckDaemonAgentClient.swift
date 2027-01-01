@@ -106,15 +106,71 @@ actor AdeckDaemonAgentClient {
         }
     }
 
+    struct RawTranscriptAttachment: Decodable, Equatable, Sendable {
+        let ordinal: Int
+        let kind: String
+        let mediaKind: String
+        let path: String?
+        let mimeType: String?
+        let dataBase64: String?
+
+        enum CodingKeys: String, CodingKey {
+            case ordinal, kind, path
+            case mediaKind = "media_kind"
+            case mimeType = "mime_type"
+            case dataBase64 = "data_base64"
+        }
+
+        init(
+            ordinal: Int,
+            kind: String,
+            mediaKind: String = "image",
+            path: String? = nil,
+            mimeType: String? = nil,
+            dataBase64: String? = nil
+        ) {
+            self.ordinal = ordinal
+            self.kind = kind
+            self.mediaKind = mediaKind
+            self.path = path
+            self.mimeType = mimeType
+            self.dataBase64 = dataBase64
+        }
+    }
+
+    struct RawTurnTiming: Decodable, Equatable, Sendable {
+        let turnId: String
+        let startedAtSecs: Double?
+        let endedAtSecs: Double?
+        let durationSecs: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case turnId = "turn_id"
+            case startedAtSecs = "started_at_secs"
+            case endedAtSecs = "ended_at_secs"
+            case durationSecs = "duration_secs"
+        }
+
+        func toAgentTurnTiming() -> AgentTurnTiming {
+            AgentTurnTiming(
+                turnID: turnId,
+                startedAt: startedAtSecs.map { Date(timeIntervalSince1970: $0) },
+                endedAt: endedAtSecs.map { Date(timeIntervalSince1970: $0) },
+                duration: durationSecs
+            )
+        }
+    }
+
     struct CanonicalTranscriptMessage: Decodable, Equatable, Sendable {
         let id: String
         let role: String
         let text: String
         let turnId: String?
         let timestampSecs: Double?
+        let attachments: [RawTranscriptAttachment]
 
         enum CodingKeys: String, CodingKey {
-            case id, role, text
+            case id, role, text, attachments
             case turnId = "turn_id"
             case timestampSecs = "timestamp_secs"
         }
@@ -124,13 +180,80 @@ actor AdeckDaemonAgentClient {
             role: String,
             text: String,
             turnId: String? = nil,
-            timestampSecs: Double? = nil
+            timestampSecs: Double? = nil,
+            attachments: [RawTranscriptAttachment] = []
         ) {
             self.id = id
             self.role = role
             self.text = text
             self.turnId = turnId
             self.timestampSecs = timestampSecs
+            self.attachments = attachments
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            role = try c.decode(String.self, forKey: .role)
+            text = try c.decode(String.self, forKey: .text)
+            turnId = try c.decodeIfPresent(String.self, forKey: .turnId)
+            timestampSecs = try c.decodeIfPresent(Double.self, forKey: .timestampSecs)
+            attachments = try c.decodeIfPresent([RawTranscriptAttachment].self, forKey: .attachments) ?? []
+        }
+    }
+
+    struct RawBotTokenUsageSpan: Decodable, Equatable, Sendable {
+        let startedAtSecs: Double?
+        let endedAtSecs: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case startedAtSecs = "started_at_secs"
+            case endedAtSecs = "ended_at_secs"
+        }
+    }
+
+    struct RawBotTokenUsageSession: Decodable, Sendable {
+        let sessionId: String
+        let title: String
+        let workspace: String
+        let botId: String?
+        let botName: String?
+        let executorId: String?
+        let underlyingCliSessionId: String?
+        let lastModifiedSecs: Double
+        let turns: [RawUsageTurn]
+        let turnSpans: [RawBotTokenUsageSpan]
+
+        enum CodingKeys: String, CodingKey {
+            case sessionId = "session_id"
+            case title, workspace
+            case botId = "bot_id"
+            case botName = "bot_name"
+            case executorId = "executor_id"
+            case underlyingCliSessionId = "underlying_cli_session_id"
+            case lastModifiedSecs = "last_modified_secs"
+            case turns
+            case turnSpans = "turn_spans"
+        }
+    }
+
+    struct RawCatalogSessionRecord: Decodable, Equatable, Sendable {
+        let provider: String
+        let sessionId: String
+        let title: String
+        let titleIsSummary: Bool
+        let transcriptPath: String
+        let workspacePath: String
+        let lastModifiedSecs: Double
+
+        enum CodingKeys: String, CodingKey {
+            case provider
+            case sessionId = "session_id"
+            case title
+            case titleIsSummary = "title_is_summary"
+            case transcriptPath = "transcript_path"
+            case workspacePath = "workspace_path"
+            case lastModifiedSecs = "last_modified_secs"
         }
     }
 
@@ -610,8 +733,58 @@ actor AdeckDaemonAgentClient {
         case tools
         case diffs
         case messages
+        case turnTimings = "turn_timings"
         case checklist
+        case pendingQuestion = "pending_question"
         case mediaTurns = "media_turns"
+    }
+
+    struct RawPendingQuestionOption: Decodable, Equatable, Sendable {
+        let label: String
+        let description: String?
+    }
+
+    struct RawPendingQuestionItem: Decodable, Equatable, Sendable {
+        let header: String?
+        let question: String
+        let options: [RawPendingQuestionOption]
+        let isMultiSelect: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case header, question, options
+            case isMultiSelect = "is_multi_select"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            header = try c.decodeIfPresent(String.self, forKey: .header)
+            question = try c.decode(String.self, forKey: .question)
+            options = try c.decodeIfPresent([RawPendingQuestionOption].self, forKey: .options) ?? []
+            isMultiSelect = try c.decodeIfPresent(Bool.self, forKey: .isMultiSelect) ?? false
+        }
+
+        func toParsedItem() -> AgentParsedQuestionItem {
+            AgentParsedQuestionItem(
+                header: header,
+                question: question,
+                options: options.map { .init(label: $0.label, description: $0.description) },
+                isMultiSelect: isMultiSelect
+            )
+        }
+    }
+
+    struct RawPendingQuestion: Decodable, Equatable, Sendable {
+        let toolId: String
+        let toolName: String
+        let turnId: String?
+        let items: [RawPendingQuestionItem]
+
+        enum CodingKeys: String, CodingKey {
+            case toolId = "tool_id"
+            case toolName = "tool_name"
+            case turnId = "turn_id"
+            case items
+        }
     }
 
     struct SessionQueryResponse: Decodable, Sendable {
@@ -632,8 +805,10 @@ actor AdeckDaemonAgentClient {
         let diffsTotal: Int?
         let messages: [CanonicalTranscriptMessage]?
         let messagesTotal: Int?
+        let turnTimings: [RawTurnTiming]?
         let checklist: RawSessionChecklist?
         let checklists: [RawSessionChecklist]?
+        let pendingQuestion: RawPendingQuestion?
         let mediaTurns: [RawAgyTranscriptMediaTurn]?
 
         enum CodingKeys: String, CodingKey {
@@ -651,8 +826,10 @@ actor AdeckDaemonAgentClient {
             case diffsTotal = "diffs_total"
             case messages
             case messagesTotal = "messages_total"
+            case turnTimings = "turn_timings"
             case checklist
             case checklists
+            case pendingQuestion = "pending_question"
             case mediaTurns = "media_turns"
         }
 
@@ -675,8 +852,10 @@ actor AdeckDaemonAgentClient {
             diffsTotal = try c.decodeIfPresent(Int.self, forKey: .diffsTotal)
             messages = try c.decodeIfPresent([CanonicalTranscriptMessage].self, forKey: .messages)
             messagesTotal = try c.decodeIfPresent(Int.self, forKey: .messagesTotal)
+            turnTimings = try c.decodeIfPresent([RawTurnTiming].self, forKey: .turnTimings)
             checklist = try c.decodeIfPresent(RawSessionChecklist.self, forKey: .checklist)
             checklists = try c.decodeIfPresent([RawSessionChecklist].self, forKey: .checklists)
+            pendingQuestion = try c.decodeIfPresent(RawPendingQuestion.self, forKey: .pendingQuestion)
             mediaTurns = try c.decodeIfPresent([RawAgyTranscriptMediaTurn].self, forKey: .mediaTurns)
         }
     }
@@ -812,6 +991,7 @@ actor AdeckDaemonAgentClient {
         let usage: RawTokenUsage?
         let checklist: RawSessionChecklist?
         let checklists: [RawSessionChecklist]?
+        let pendingQuestion: RawPendingQuestion?
         let subagentsChanged: Bool
 
         enum CodingKeys: String, CodingKey {
@@ -825,6 +1005,7 @@ actor AdeckDaemonAgentClient {
             case usage
             case checklist
             case checklists
+            case pendingQuestion = "pending_question"
             case subagentsChanged = "subagents_changed"
         }
 
@@ -841,6 +1022,7 @@ actor AdeckDaemonAgentClient {
             usage = try c.decodeIfPresent(RawTokenUsage.self, forKey: .usage)
             checklist = try c.decodeIfPresent(RawSessionChecklist.self, forKey: .checklist)
             checklists = try c.decodeIfPresent([RawSessionChecklist].self, forKey: .checklists)
+            pendingQuestion = try c.decodeIfPresent(RawPendingQuestion.self, forKey: .pendingQuestion)
             subagentsChanged = try c.decodeIfPresent(Bool.self, forKey: .subagentsChanged) ?? false
         }
     }
@@ -1688,8 +1870,10 @@ final class AdeckDaemonManifestCache: @unchecked Sendable {
     }
 
     private init() {
+        guard !AdeckDaemonLoopbackTransport.isRunningTests else { return }
         if let data = try? Data(contentsOf: Self.diskCacheURL),
-           let cached = try? JSONDecoder().decode(AdeckDaemonAgentClient.ManifestSnapshot.self, from: data) {
+           let cached = try? JSONDecoder().decode(AdeckDaemonAgentClient.ManifestSnapshot.self, from: data),
+           cached.desktopManifestJSON.contains("\"builtInSlashCommands\"") {
             self.snapshot = cached
         }
     }
@@ -2004,9 +2188,7 @@ enum AdeckDaemonLoopbackTransport {
 
     static func resolveLiveEndpoint() -> AdeckDaemonHTTPEndpoint? {
         if isRunningTests {
-            if let isolated = AdeckDaemonTestDaemonHost.shared.ensureRunning(
-                binaryPathOverride: AdeckDaemonSupervisor.locateBinary()
-            ) {
+            if let isolated = AdeckDaemonTestDaemonHost.shared.ensureRunning() {
                 return isolated
             }
         }
@@ -3180,6 +3362,78 @@ extension AdeckDaemonAgentClient {
             path: "/v1/agent-core/transcript/locate",
             bodyObject: body
         )?.path
+    }
+
+    static func fetchTranscriptConversationSync(
+        agentID: String,
+        path: String
+    ) -> (messages: [CanonicalTranscriptMessage], turnTimings: [RawTurnTiming])? {
+        guard !path.isEmpty,
+              let response = AdeckDaemonLoopbackTransport.decodeSync(
+                  SessionQueryResponse.self,
+                  path: "/v1/agent-core/session/query",
+                  bodyObject: [
+                      "agent_id": agentID,
+                      "path": path,
+                      "fields": ["messages", "turn_timings"],
+                  ]
+              ),
+              let messages = response.messages else {
+            return nil
+        }
+        return (messages, response.turnTimings ?? [])
+    }
+
+    static func fetchBotTokenUsageSessionsSync(
+        databasePath: String? = nil
+    ) -> [RawBotTokenUsageSession]? {
+        struct Envelope: Decodable {
+            let sessions: [RawBotTokenUsageSession]
+        }
+        if let databasePath, !databasePath.isEmpty {
+            return AdeckDaemonLoopbackTransport.decodeSync(
+                Envelope.self,
+                path: "/v1/agent-core/usage/bot-sessions",
+                bodyObject: ["database_path": databasePath]
+            )?.sessions
+        }
+        return AdeckDaemonLoopbackTransport.decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/usage/bot-sessions",
+            method: "GET"
+        )?.sessions
+    }
+
+    static func querySessionsCatalogSync(
+        provider: String? = nil,
+        cwd: String? = nil,
+        limit: Int? = nil,
+        afterEpochSecs: Double? = nil
+    ) -> [RawCatalogSessionRecord]? {
+        struct Envelope: Decodable {
+            let sessions: [RawCatalogSessionRecord]
+        }
+        var body: [String: Any] = [:]
+        if let provider, !provider.isEmpty { body["provider"] = provider }
+        if let cwd, !cwd.isEmpty { body["cwd"] = cwd }
+        if let limit { body["limit"] = limit }
+        if let afterEpochSecs { body["after_epoch_secs"] = afterEpochSecs }
+        return AdeckDaemonLoopbackTransport.decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/sessions/catalog",
+            bodyObject: body
+        )?.sessions
+    }
+
+    static func fetchRemoteScanScriptSync() -> String? {
+        struct Envelope: Decodable {
+            let script: String?
+        }
+        return AdeckDaemonLoopbackTransport.decodeSync(
+            Envelope.self,
+            path: "/v1/agent-core/remote/scan-script",
+            method: "GET"
+        )?.script
     }
 
     /// Propagates transcript deletions asynchronously to AdeckDaemon

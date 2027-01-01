@@ -1059,6 +1059,149 @@ enum AgentSessionActions {
         return true
     }
 
+    /// Submits structured single- or multi-question answers from a remote client
+    /// (iOS/Web) to a live terminal-owned interactive picker (such as Antigravity
+    /// `ask_question` or non-blocking Claude Code `AskUserQuestion`) using the
+    /// same serialized PTY keystroke choreography as macOS Visual Agent mode.
+    @discardableResult
+    static func submitTerminalQuestionAnswers(
+        _ answers: [ChannelTerminalQuestionAnswer],
+        agentID: String,
+        sessionID: String,
+        liveSurfaceID: String? = nil
+    ) -> Bool {
+        guard !answers.isEmpty,
+              let surface = liveSurface(
+                  agentID: agentID,
+                  sessionID: sessionID,
+                  liveSurfaceID: liveSurfaceID
+              ),
+              !surface.processExited,
+              surface.surfaceModel != nil else {
+            return false
+        }
+
+        enqueuePromptAction(for: surface) { targetSurface in
+            guard let model = targetSurface.surfaceModel else { return }
+
+            for (qIdx, answer) in answers.enumerated() {
+                guard !targetSurface.processExited else { return }
+
+                let screen = targetSurface.visibleContentsSnapshot() ?? ""
+                let parsedPrompt = AgentTerminalPromptParser.parse(viewportText: screen)
+                if let progress = parsedPrompt?.questionProgress, progress.current > qIdx + 1 {
+                    continue
+                }
+
+                let currentIndex: Int
+                let freeTextIndex: Int
+                let freeTextLabel: String
+                if case let .numberedChoice(options, selectedIndex) = parsedPrompt?.kind {
+                    currentIndex = selectedIndex
+                    if let idx = options.firstIndex(where: \.opensFreeTextInput) {
+                        freeTextIndex = idx
+                        freeTextLabel = options[idx].label
+                    } else {
+                        freeTextIndex = max(0, answer.optionCount)
+                        freeTextLabel = "Other"
+                    }
+                } else {
+                    currentIndex = 0
+                    freeTextIndex = max(0, answer.optionCount)
+                    freeTextLabel = "Other"
+                }
+
+                let moveCursor: (Int, Int) async -> Bool = { from, to in
+                    let delta = to - from
+                    let steps = abs(delta)
+                    let arrowKey: Ghostty.Input.Key = delta >= 0 ? .arrowDown : .arrowUp
+                    for step in 0..<steps {
+                        if step > 0 {
+                            try? await Task.sleep(for: .milliseconds(28))
+                            guard !targetSurface.processExited else { return false }
+                        }
+                        model.sendKeyEvent(.init(key: arrowKey))
+                    }
+                    if steps > 0 {
+                        try? await Task.sleep(for: .milliseconds(48))
+                        guard !targetSurface.processExited else { return false }
+                    }
+                    return true
+                }
+
+                let normalizedCustom = answer.customText?
+                    .replacingOccurrences(of: "\r\n", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if answer.isMultiSelect {
+                    var cursor = currentIndex
+                    let uniqueIndices = Array(Set(answer.optionIndices)).sorted()
+                    for idx in uniqueIndices {
+                        guard await moveCursor(cursor, idx) else { return }
+                        model.sendKeyEvent(.init(key: .space))
+                        cursor = idx
+                        try? await Task.sleep(for: .milliseconds(45))
+                        guard !targetSurface.processExited else { return }
+                    }
+                    if let normalizedCustom, !normalizedCustom.isEmpty {
+                        guard await moveCursor(cursor, freeTextIndex) else { return }
+                        let lowerLabel = freeTextLabel.lowercased()
+                        let needsEnterToOpen = !lowerLabel.hasPrefix("type here")
+                            && !lowerLabel.hasPrefix("type something")
+                        if needsEnterToOpen {
+                            model.sendKeyEvent(.init(key: .enter))
+                            try? await Task.sleep(for: .milliseconds(90))
+                            guard !targetSurface.processExited else { return }
+                        }
+                        model.sendText(normalizedCustom)
+                        try? await Task.sleep(for: .milliseconds(65))
+                        guard !targetSurface.processExited else { return }
+                        model.sendKeyEvent(.init(key: .enter))
+                    } else {
+                        model.sendKeyEvent(.init(key: .enter))
+                    }
+                } else if let normalizedCustom, !normalizedCustom.isEmpty {
+                    guard await moveCursor(currentIndex, freeTextIndex) else { return }
+                    let lowerLabel = freeTextLabel.lowercased()
+                    let needsEnterToOpen = !lowerLabel.hasPrefix("type here")
+                        && !lowerLabel.hasPrefix("type something")
+                    if needsEnterToOpen {
+                        let snap = (targetSurface.visibleContentsSnapshot() ?? "").lowercased()
+                        if !snap.contains("write-in reply") && !snap.contains("esc to discard") {
+                            model.sendKeyEvent(.init(key: .enter))
+                            try? await Task.sleep(for: .milliseconds(90))
+                            guard !targetSurface.processExited else { return }
+                        }
+                    }
+                    model.sendText(normalizedCustom)
+                    try? await Task.sleep(for: .milliseconds(65))
+                    guard !targetSurface.processExited else { return }
+                    model.sendKeyEvent(.init(key: .enter))
+                } else if let targetIdx = answer.optionIndices.first {
+                    guard await moveCursor(currentIndex, targetIdx) else { return }
+                    model.sendKeyEvent(.init(key: .enter))
+                }
+
+                if qIdx + 1 < answers.count {
+                    try? await Task.sleep(for: .milliseconds(190))
+                }
+            }
+
+            // If the TUI transitioned to a final multi-question Review/Submit
+            // confirmation view, confirm once with Enter to submit all answers.
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !targetSurface.processExited else { return }
+            let finalScreen = targetSurface.visibleContentsSnapshot() ?? ""
+            if case .review(_, let canSubmitAll, _) = AgentTerminalPromptParser.parse(viewportText: finalScreen)?.kind,
+               canSubmitAll {
+                model.sendKeyEvent(.init(key: .enter))
+            }
+        }
+        return true
+    }
+
     /// Responds to a simple `[Y/n]` / `(y/n)` interactive terminal prompt.
     @discardableResult
     static func sendTerminalYesNo(

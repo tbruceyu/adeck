@@ -146,6 +146,38 @@ pub struct StreamFinishResult {
     pub unknown_event_types: Vec<String>,
 }
 
+/// Canonical user media attachment (image or video) extracted from an on-disk transcript.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TranscriptAttachment {
+    /// 1-based display ordinal within the user message.
+    pub ordinal: u32,
+    /// `"file"` (local filesystem path) or `"embedded"` (inline base64 image).
+    pub kind: String,
+    /// `"image"` or `"video"`.
+    pub media_kind: String,
+    /// Standardized local filesystem path when `kind == "file"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// MIME type when known (e.g. `"image/png"`, `"video/mp4"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    /// Base64 data payload when `kind == "embedded"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+}
+
+/// Canonical per-turn timing telemetry extracted from transcripts (Codex / TraeCLI).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TurnTiming {
+    pub turn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+}
+
 /// Canonical message extracted from an on-disk transcript file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TranscriptMessage {
@@ -156,6 +188,8 @@ pub struct TranscriptMessage {
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<TranscriptAttachment>,
 }
 
 /// Canonical parsed on-disk transcript document shared across Rust and Swift.
@@ -170,4 +204,6 @@ pub struct TranscriptDocument {
     pub messages: Vec<TranscriptMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_timings: Vec<TurnTiming>,
 }

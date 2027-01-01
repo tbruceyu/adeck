@@ -261,7 +261,7 @@ final class QuotaCredentialReader: @unchecked Sendable {
                 expiresAt = nil
             }
         } else if let str = oauth["expiresAt"] as? String ?? oauth["expires_at"] as? String {
-            expiresAt = AgentSQLite.rfc3339(str)
+            expiresAt = AgentRFC3339Parser.parse(str)
         } else {
             expiresAt = nil
         }

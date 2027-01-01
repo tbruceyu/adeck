@@ -19,17 +19,7 @@
       "Desktop/Mac/Sources/Helpers/Extensions/Transferable+Extension.swift": 1,
       "Desktop/Mac/Sources/Helpers/SSHControlSession.swift": 1
     },
-    "upper-layer-sqlite": {
-      "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState.swift": 1,
-      "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift": 3,
-      "Desktop/Mac/Sources/Features/Terminal/TokenUsageAggregator.swift": 1
-    },
-    "upper-layer-transcript-path": {
-      "Desktop/Mac/AdeckKit/Sources/AdeckCore/AdeckDaemonStoreClient.swift": 4,
-      "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AntigravityLineageReader.swift": 1,
-      "Desktop/Mac/AdeckKit/Sources/AdeckHUD/AppState.swift": 5,
-      "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift": 3,
-      "Desktop/Mac/Sources/Helpers/WorkspaceTarget.swift": 4
-    }
+    "upper-layer-sqlite": {},
+    "upper-layer-transcript-path": {}
   }
 }

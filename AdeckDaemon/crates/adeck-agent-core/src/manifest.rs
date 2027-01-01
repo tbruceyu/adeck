@@ -136,6 +136,16 @@ pub struct CliContract {
     pub coordinator_output_format: CoordinatorOutputFormat,
 }
 
+/// Built-in slash command advertised by a CLI agent in `agent-manifest.json`
+/// and propagated canonically to macOS and iOS composers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommandSpec {
+    pub name: String,
+    pub description: String,
+    #[serde(default, rename = "insertsSpace")]
+    pub inserts_space: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +162,12 @@ pub struct DesktopConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub interactive_input: Option<serde_json::Value>,
+    #[serde(
+        default,
+        rename = "builtInSlashCommands",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub built_in_slash_commands: Vec<SlashCommandSpec>,
 }
 
 fn default_true() -> bool {
@@ -314,6 +330,12 @@ impl AgentDescriptor {
         }
         if let Some(ref interactive_input) = desktop.interactive_input {
             obj.insert("interactiveInput".to_string(), interactive_input.clone());
+        }
+        if !desktop.built_in_slash_commands.is_empty() {
+            obj.insert(
+                "builtInSlashCommands".to_string(),
+                serde_json::json!(desktop.built_in_slash_commands),
+            );
         }
         Some(serde_json::Value::Object(obj))
     }

@@ -27,7 +27,7 @@ Whenever the same metric, resource measurement, or live domain state is displaye
 | --- | --- | --- |
 | App / Agent / Tab CPU, Memory & Process Count | `GlobalStatusStore.shared.resourceMonitor` (`GlobalResourceMonitor` + `GlobalResourceTreeBuilder` + `GlobalResourceSnapshot`) | Titlebar capsule, Global Status Resources panel, left-rail tab hover detail card, Tab Overview overlays, native tab tooltips |
 | Agent Quota & Keep Awake | `GlobalStatusStore.shared` & `KeepAwakeController` | Titlebar capsule, Global Status Quota tab, Keep Awake menu |
-| Local Token Usage & Cost | `TokenUsageAggregator` & `AgentTokenLedger` | Token Usage views, Global Status local quota fallbacks |
+| Local Token Usage & Cost | `TokenUsageAggregator` & `AgentTokenLedger` (with Bot session usage sourced from `adeck-daemon` `GET/POST /v1/agent-core/usage/bot-sessions`, never direct SQLite reads) | Token Usage views, Global Status local quota fallbacks |
 | Live Agent Session State | `AdeckHUDManager.shared` (`AdeckHUD` / `AdeckCore`) | AdeckHUD notch, sidebar badges, Agent Status cards, Global Status attribution |
 | Adeck Cloud Project Whitelist & Sync Status | `adeck-daemon` `CloudSyncManager` (`/v1/cloud/status`, `/v1/cloud/projects`, `/v1/cloud/whitelist`, SSE `cloud.sync_state`) mirrored via `PersonalAIVaultService.shared` (gated behind `ExperimentalFeaturesSettings.personalAIVaultEnabled`, suspending daemon auto-sync and hiding titlebar UI when off) | Main terminal top-right `VaultSyncTitlebarButton` & `VaultSyncPanel`, `PersonalAIVaultView`, `AdeckDaemonSettingsView`, and `adeck-daemon cloud` CLI |
 

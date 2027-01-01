@@ -110,6 +110,25 @@ struct AgentCapability: Codable {
         var transcriptParsing: Bool
     }
 
+    struct SlashCommandSpec: Codable, Hashable, Sendable {
+        var name: String
+        var description: String
+        var insertsSpace: Bool
+
+        init(name: String, description: String, insertsSpace: Bool = true) {
+            self.name = name
+            self.description = description
+            self.insertsSpace = insertsSpace
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = try c.decode(String.self, forKey: .name)
+            description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+            insertsSpace = try c.decodeIfPresent(Bool.self, forKey: .insertsSpace) ?? true
+        }
+    }
+
     var id: String
     var displayName: String
     var color: String?
@@ -120,6 +139,7 @@ struct AgentCapability: Codable {
     var hooks: Hooks?
     var resources: Resources?
     var interactiveInput: AgentInteractiveInputPolicy?
+    var builtInSlashCommands: [SlashCommandSpec]?
 }
 
 private struct AgentCapabilityDocument: Codable {

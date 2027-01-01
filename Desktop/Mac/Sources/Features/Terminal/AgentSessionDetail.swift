@@ -322,6 +322,7 @@ struct AgentSessionDetail: Equatable, Sendable {
     var turnTimings: [AgentTurnTiming] = []
     var checklist: AgentSessionChecklist? = nil
     var checklists: [AgentSessionChecklist] = []
+    var pendingQuestions: [AgentParsedQuestionItem] = []
 }
 
 /// Cheap poll fingerprint so the session window does not `==` megabytes of
@@ -337,6 +338,11 @@ enum AgentSessionContentSignature {
         hasher.combine(detail.turnTimings)
         hasher.combine(detail.checklist)
         hasher.combine(detail.checklists)
+        hasher.combine(detail.pendingQuestions.count)
+        for q in detail.pendingQuestions {
+            hasher.combine(q.question)
+            hasher.combine(q.options.count)
+        }
         for message in detail.messages {
             hasher.combine(message.id)
             hasher.combine(message.characterCount)
@@ -1727,6 +1733,7 @@ enum AgentSessionDetailLoader {
         var usage: AgentTokenUsage?
         var checklist: AgentSessionChecklist?
         var checklists: [AgentSessionChecklist] = []
+        var pendingQuestions: [AgentParsedQuestionItem] = []
 
         mutating func apply(event: AdeckDaemonAgentClient.SessionStreamEvent) {
             revision = event.revision
@@ -1748,6 +1755,7 @@ enum AgentSessionDetailLoader {
             } else {
                 checklist = nil
             }
+            pendingQuestions = event.pendingQuestion?.items.map { $0.toParsedItem() } ?? []
             if !event.isDelta {
                 tools = event.tools.map { $0.toAgentToolUse() }
                 diffs = event.diffs.map { $0.toAgentCodeDiff() }
@@ -1844,7 +1852,9 @@ enum AgentSessionDetailLoader {
     }
 
     /// Converts canonical `AdeckDaemon` transcript messages and optional Antigravity
-    /// uploaded-media turns into stable-ID `ConversationMessage` values.
+    /// Maps AdeckDaemon's canonical `messages` (including structured `attachments`
+    /// across all 7 primary CLIs, with fallback to legacy `mediaTurns` for older
+    /// daemons) into stable-ID `ConversationMessage` values.
     static func conversationMessages(
         from rawMessages: [AdeckDaemonAgentClient.CanonicalTranscriptMessage],
         mediaTurns: [AdeckDaemonAgentClient.RawAgyTranscriptMediaTurn] = []
@@ -1866,7 +1876,10 @@ enum AgentSessionDetailLoader {
             let isUser = raw.role == "user"
             let attachments: [ConversationImageAttachment]
             if isUser {
-                if let turnID = raw.turnId, let matched = attachmentsByTurnID[turnID] {
+                let canonical = canonicalImageAttachments(from: raw.attachments)
+                if !canonical.isEmpty {
+                    attachments = canonical
+                } else if let turnID = raw.turnId, let matched = attachmentsByTurnID[turnID] {
                     attachments = matched
                 } else if var queue = fallbackByText[raw.text], !queue.isEmpty {
                     attachments = queue.removeFirst()
@@ -1886,6 +1899,47 @@ enum AgentSessionDetailLoader {
             )
         }
         return ConversationMessage.withStableIDs(mapped)
+    }
+
+    private static func canonicalImageAttachments(
+        from rawItems: [AdeckDaemonAgentClient.RawTranscriptAttachment]
+    ) -> [ConversationImageAttachment] {
+        guard !rawItems.isEmpty else { return [] }
+        var attachments: [ConversationImageAttachment] = []
+        var retainedBytes = 0
+        for item in rawItems {
+            guard attachments.count < CursorPromptAttachmentParser.maxAttachments else { break }
+            let ordinal = max(1, item.ordinal)
+            let mediaKind: ConversationAttachmentMediaKind =
+                item.mediaKind.lowercased() == "video" ? .video : .image
+            if item.kind == "embedded",
+               let encoded = item.dataBase64,
+               let mime = item.mimeType,
+               let source = AgentPromptEmbeddedImageValidator.decodeSource(
+                   encoded: encoded,
+                   mediaType: mime
+               ),
+               case .embedded(let data, _, _) = source,
+               retainedBytes + data.count <= AgentPromptEmbeddedImageValidator.maximumDecodedBytesPerMessage {
+                retainedBytes += data.count
+                attachments.append(ConversationImageAttachment(
+                    ordinal: ordinal,
+                    source: source,
+                    mediaKind: mediaKind
+                ))
+            } else if item.kind == "file",
+                      let rawPath = item.path?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawPath.isEmpty,
+                      !rawPath.contains("\0") {
+                let url = URL(fileURLWithPath: rawPath).standardizedFileURL
+                attachments.append(ConversationImageAttachment(
+                    ordinal: ordinal,
+                    source: .file(url),
+                    mediaKind: mediaKind
+                ))
+            }
+        }
+        return attachments
     }
 
     private static func agyImageAttachments(
@@ -1933,16 +1987,18 @@ enum AgentSessionDetailLoader {
         preloadedStream: PreloadedStreamState?,
         lazyLoadedOutputs: [String: String]
     ) async -> AgentSessionDetail {
-        let isAgyWithPath = record.source.id == "agy" && !record.transcriptPath.isEmpty
+        let hasPath = !record.transcriptPath.isEmpty
+        let isAgy = record.source.id == "agy"
         var daemonConversation: AgentConversationData?
         var tools: [AgentToolUse]
         let transcriptDiffs: [AgentCodeDiff]
         let tokenUsage: AgentTokenUsage?
         let checklist: AgentSessionChecklist?
         let checklists: [AgentSessionChecklist]
+        let pendingQuestions: [AgentParsedQuestionItem]
 
         if let stream = preloadedStream,
-           !record.transcriptPath.isEmpty,
+           hasPath,
            stream.transcriptPath == record.transcriptPath {
             tools = stream.tools
             transcriptDiffs = stream.diffs
@@ -1951,25 +2007,29 @@ enum AgentSessionDetailLoader {
             checklists = !stream.checklists.isEmpty
                 ? stream.checklists
                 : (stream.checklist.map { [$0] } ?? [])
-            if isAgyWithPath,
-               let agyQuery = try? await AdeckDaemonAgentClient.shared.querySession(
+            pendingQuestions = stream.pendingQuestions
+            var msgFields: [AdeckDaemonAgentClient.SessionField] = [.messages, .turnTimings]
+            if isAgy { msgFields.append(.mediaTurns) }
+            if let msgQuery = try? await AdeckDaemonAgentClient.shared.querySession(
                    agentID: record.source.id,
                    path: record.transcriptPath,
-                   fields: [.messages, .mediaTurns]
+                   fields: msgFields
                ),
-               let rawMessages = agyQuery.messages {
+               let rawMessages = msgQuery.messages {
                 daemonConversation = AgentConversationData(
                     messages: Self.conversationMessages(
                         from: rawMessages,
-                        mediaTurns: agyQuery.mediaTurns ?? []
+                        mediaTurns: msgQuery.mediaTurns ?? []
                     ),
-                    turnTimings: []
+                    turnTimings: msgQuery.turnTimings?.map { $0.toAgentTurnTiming() } ?? []
                 )
             }
-        } else if !record.transcriptPath.isEmpty {
-            var fields: [AdeckDaemonAgentClient.SessionField] = [.tools, .diffs, .usage, .checklist]
-            if isAgyWithPath {
-                fields.append(contentsOf: [.messages, .mediaTurns])
+        } else if hasPath {
+            var fields: [AdeckDaemonAgentClient.SessionField] = [
+                .messages, .turnTimings, .tools, .diffs, .usage, .checklist, .pendingQuestion
+            ]
+            if isAgy {
+                fields.append(.mediaTurns)
             }
             if let combined = try? await AdeckDaemonAgentClient.shared.querySession(
                 agentID: record.source.id,
@@ -1977,13 +2037,13 @@ enum AgentSessionDetailLoader {
                 fields: fields,
                 includeToolOutput: includeToolOutput
             ) {
-                if isAgyWithPath, let rawMessages = combined.messages {
+                if let rawMessages = combined.messages {
                     daemonConversation = AgentConversationData(
                         messages: Self.conversationMessages(
                             from: rawMessages,
                             mediaTurns: combined.mediaTurns ?? []
                         ),
-                        turnTimings: []
+                        turnTimings: combined.turnTimings?.map { $0.toAgentTurnTiming() } ?? []
                     )
                 }
                 tools = combined.tools?.map { $0.toAgentToolUse() } ?? []
@@ -1998,12 +2058,14 @@ enum AgentSessionDetailLoader {
                 let mappedSingle = combined.checklist?.toChecklist()
                 checklists = !mappedAll.isEmpty ? mappedAll : (mappedSingle.map { [$0] } ?? [])
                 checklist = mappedSingle ?? checklists.last
+                pendingQuestions = combined.pendingQuestion?.items.map { $0.toParsedItem() } ?? []
             } else {
                 tools = AgentToolUseParser.parse(record: record)
                 transcriptDiffs = AgentTranscriptDiffParser.parse(record: record)
                 tokenUsage = AgentTokenUsageCache.shared.usage(for: record)
                 checklist = nil
                 checklists = []
+                pendingQuestions = []
             }
         } else {
             tools = AgentToolUseParser.parse(record: record)
@@ -2011,6 +2073,7 @@ enum AgentSessionDetailLoader {
             tokenUsage = AgentTokenUsageCache.shared.usage(for: record)
             checklist = nil
             checklists = []
+            pendingQuestions = []
         }
 
         let conversation = daemonConversation ?? AgentSessionScanner.conversationData(for: record)
@@ -2042,7 +2105,8 @@ enum AgentSessionDetailLoader {
             tokenUsage: tokenUsage,
             turnTimings: conversation.turnTimings,
             checklist: checklist,
-            checklists: checklists
+            checklists: checklists,
+            pendingQuestions: pendingQuestions
         )
     }
 
@@ -2079,18 +2143,19 @@ enum AgentSessionDetailLoader {
     }
 
     private static func loadLocal(record: AgentSessionRecord) -> AgentSessionDetail {
-        let isAgyWithPath = record.source.id == "agy" && !record.transcriptPath.isEmpty
+        let isAgy = record.source.id == "agy"
         var daemonConversation: AgentConversationData?
 
-        // Minimal-payload single round-trip: fetch tools, diffs, checklist (and canonical
-        // Antigravity messages + uploaded media turns) together from AdeckDaemon.
+        // Minimal-payload single round-trip: fetch canonical messages, turn timings,
+        // tools, diffs, checklist, and pending question together from AdeckDaemon.
         let tools: [AgentToolUse]
         let transcriptDiffs: [AgentCodeDiff]
         let checklist: AgentSessionChecklist?
         let checklists: [AgentSessionChecklist]
-        var fields = ["tools", "diffs", "checklist"]
-        if isAgyWithPath {
-            fields.append(contentsOf: ["messages", "media_turns"])
+        let pendingQuestions: [AgentParsedQuestionItem]
+        var fields = ["messages", "turn_timings", "tools", "diffs", "checklist", "pending_question"]
+        if isAgy {
+            fields.append("media_turns")
         }
         if !record.transcriptPath.isEmpty,
            let combined = AdeckDaemonLoopbackTransport.decodeSync(
@@ -2102,13 +2167,13 @@ enum AgentSessionDetailLoader {
                    "fields": fields,
                ]
            ) {
-            if isAgyWithPath, let rawMessages = combined.messages {
+            if let rawMessages = combined.messages {
                 daemonConversation = AgentConversationData(
                     messages: Self.conversationMessages(
                         from: rawMessages,
                         mediaTurns: combined.mediaTurns ?? []
                     ),
-                    turnTimings: []
+                    turnTimings: combined.turnTimings?.map { $0.toAgentTurnTiming() } ?? []
                 )
             }
             tools = combined.tools?.map { $0.toAgentToolUse() } ?? []
@@ -2117,11 +2182,13 @@ enum AgentSessionDetailLoader {
             let mappedSingle = combined.checklist?.toChecklist()
             checklists = !mappedAll.isEmpty ? mappedAll : (mappedSingle.map { [$0] } ?? [])
             checklist = mappedSingle ?? checklists.last
+            pendingQuestions = combined.pendingQuestion?.items.map { $0.toParsedItem() } ?? []
         } else {
             tools = AgentToolUseParser.parse(record: record)
             transcriptDiffs = AgentTranscriptDiffParser.parse(record: record)
             checklist = nil
             checklists = []
+            pendingQuestions = []
         }
 
         let conversation = daemonConversation ?? AgentSessionScanner.conversationData(for: record)
@@ -2135,7 +2202,8 @@ enum AgentSessionDetailLoader {
             tokenUsage: AgentTokenUsageCache.shared.usage(for: record),
             turnTimings: conversation.turnTimings,
             checklist: checklist,
-            checklists: checklists
+            checklists: checklists,
+            pendingQuestions: pendingQuestions
         )
     }
 
@@ -4004,8 +4072,11 @@ struct AgentSessionDetailView: View {
     }
 
     private var latestPendingQuestions: [AgentParsedQuestionItem] {
-        guard selectedSubagentID == nil,
-              let lastTurn = effectiveConversationTurns.last else {
+        guard selectedSubagentID == nil else { return [] }
+        if !detail.pendingQuestions.isEmpty {
+            return detail.pendingQuestions
+        }
+        guard let lastTurn = effectiveConversationTurns.last else {
             return []
         }
         return AgentQuestionToolParser.pendingQuestions(

@@ -437,7 +437,7 @@ impl TranscriptParser for OpenCodeTranscriptParser {
         .ok()?;
         let mut stmt = conn
             .prepare(
-                "SELECT p.id, m.data, p.data, p.time_created \
+                "SELECT p.message_id, m.data, p.data, p.time_created \
                  FROM part p \
                  JOIN message m ON m.id = p.message_id \
                  WHERE p.session_id = ?1 \
@@ -451,30 +451,48 @@ impl TranscriptParser for OpenCodeTranscriptParser {
             session_id: Some(session_id.to_string()),
             ..Default::default()
         };
+
+        struct OpenCodeDraft {
+            message_id: String,
+            role: String,
+            timestamp_secs: Option<f64>,
+            text_parts: Vec<String>,
+            attachments: Vec<crate::ir::TranscriptAttachment>,
+            seen_keys: std::collections::HashSet<String>,
+        }
+
+        let mut drafts: Vec<OpenCodeDraft> = Vec::new();
+        let mut index_by_msg_id: HashMap<String, usize> = HashMap::new();
+
         while let Ok(Some(row)) = rows.next() {
-            let part_id: String = row.get(0).unwrap_or_default();
+            let message_id: String = row.get(0).unwrap_or_default();
             let m_data: String = row.get(1).unwrap_or_default();
             let p_data: String = row.get(2).unwrap_or_default();
             let epoch_ms: i64 = row.get(3).unwrap_or(0);
+            if message_id.is_empty() {
+                continue;
+            }
             let m_json = serde_json::from_str::<serde_json::Value>(&m_data).ok();
             let p_json = serde_json::from_str::<serde_json::Value>(&p_data).ok();
             if doc.model.is_none()
                 && let Some(ref mj) = m_json
-                && let Some(m) = json_non_empty_str(mj, &["model"])
+                && let Some(m) = json_non_empty_str(mj, &["model", "modelID"])
             {
                 doc.model = Some(m.to_string());
             }
-            let Some(pj) = p_json else { continue };
-            if pj.get("type").and_then(|v| v.as_str()) != Some("text") {
-                continue;
-            }
-            let Some(text) = json_non_empty_str(&pj, &["text"]) else {
-                continue;
-            };
             let role = m_json
                 .as_ref()
                 .and_then(|m| json_non_empty_str(m, &["role"]))
-                .unwrap_or("assistant");
+                .unwrap_or("");
+            if role != "user" && role != "assistant" {
+                continue;
+            }
+            let Some(pj) = p_json else { continue };
+            let part_type = pj
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
             let ts = if epoch_ms > 1_000_000_000_000 {
                 Some(epoch_ms as f64 / 1000.0)
             } else if epoch_ms > 1_000_000_000 {
@@ -482,18 +500,109 @@ impl TranscriptParser for OpenCodeTranscriptParser {
             } else {
                 None
             };
+
+            let ensure_draft = |drafts: &mut Vec<OpenCodeDraft>,
+                                index_by_msg_id: &mut HashMap<String, usize>|
+             -> usize {
+                if let Some(&idx) = index_by_msg_id.get(&message_id) {
+                    return idx;
+                }
+                let idx = drafts.len();
+                drafts.push(OpenCodeDraft {
+                    message_id: message_id.clone(),
+                    role: role.to_string(),
+                    timestamp_secs: ts,
+                    text_parts: Vec::new(),
+                    attachments: Vec::new(),
+                    seen_keys: std::collections::HashSet::new(),
+                });
+                index_by_msg_id.insert(message_id.clone(), idx);
+                idx
+            };
+
+            if part_type == "text" {
+                if let Some(text) = json_non_empty_str(&pj, &["text"]) {
+                    let idx = ensure_draft(&mut drafts, &mut index_by_msg_id);
+                    drafts[idx].text_parts.push(text.to_string());
+                }
+            } else if role == "user"
+                && (part_type == "file" || part_type == "image" || part_type == "video")
+            {
+                let mime = json_non_empty_str(&pj, &["mime", "mimeType", "media_type"])
+                    .map(|s| s.to_ascii_lowercase());
+                let Some(raw_ref) = json_non_empty_str(&pj, &["url", "path", "uri"]) else {
+                    continue;
+                };
+                if let Some(att) = parse_opencode_attachment(raw_ref, mime.as_deref()) {
+                    let idx = ensure_draft(&mut drafts, &mut index_by_msg_id);
+                    let draft = &mut drafts[idx];
+                    if draft.attachments.len() >= crate::prompt_helpers::MAX_TRANSCRIPT_ATTACHMENTS
+                    {
+                        continue;
+                    }
+                    let dedup_key = att
+                        .path
+                        .clone()
+                        .unwrap_or_else(|| format!("embedded:{}:{}", att.mime_type.as_deref().unwrap_or(""), att.data_base64.as_ref().map_or(0, String::len)));
+                    if draft.seen_keys.insert(dedup_key) {
+                        let ordinal = (draft.attachments.len() + 1) as u32;
+                        let mut stamped = att;
+                        stamped.ordinal = ordinal;
+                        draft.attachments.push(stamped);
+                    }
+                }
+            }
+        }
+
+        for draft in drafts {
+            let text = draft.text_parts.join("\n");
+            if text.trim().is_empty() && draft.attachments.is_empty() {
+                continue;
+            }
             doc.messages.push(TranscriptMessage {
-                id: part_id,
-                role: role.to_string(),
-                text: text.to_string(),
-                turn_id: m_json
-                    .as_ref()
-                    .and_then(|m| json_non_empty_str(m, &["id"]))
-                    .map(ToString::to_string),
-                timestamp_secs: ts,
+                id: draft.message_id.clone(),
+                role: draft.role,
+                text,
+                turn_id: Some(draft.message_id),
+                timestamp_secs: draft.timestamp_secs,
+                attachments: draft.attachments,
             });
         }
         doc.usage = self.parse_token_usage(path);
         Some(doc)
     }
+}
+
+fn parse_opencode_attachment(
+    raw_ref: &str,
+    mime_type: Option<&str>,
+) -> Option<crate::ir::TranscriptAttachment> {
+    let trimmed = raw_ref.trim();
+    if trimmed.starts_with("data:") {
+        return crate::prompt_helpers::parse_data_uri_image_attachment(trimmed, 1);
+    }
+    let norm_path = crate::prompt_helpers::normalize_local_file_path(trimmed, None)?;
+    let ext = Path::new(&norm_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let is_video = mime_type.is_some_and(|m| m.starts_with("video/"))
+        || crate::prompt_helpers::is_video_extension(ext);
+    let is_image = mime_type.is_some_and(|m| m.starts_with("image/"))
+        || (!is_video && crate::prompt_helpers::is_image_extension(ext));
+    if !is_video && !is_image {
+        return None;
+    }
+    Some(crate::ir::TranscriptAttachment {
+        ordinal: 1,
+        kind: "file".to_string(),
+        media_kind: if is_video {
+            "video".to_string()
+        } else {
+            "image".to_string()
+        },
+        path: Some(norm_path),
+        mime_type: mime_type.map(ToString::to_string),
+        data_base64: None,
+    })
 }

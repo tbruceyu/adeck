@@ -38,12 +38,20 @@ SCAN_ROOTS = (
     "Desktop/Mac/AdeckKit/Sources",
 )
 
+# iOS sources scanned for upper-layer Agent data boundary violations
+# (`upper-layer-sqlite` and `upper-layer-transcript-path`).
+IOS_BOUNDARY_SCAN_ROOTS = (
+    "Mobile/iOS/AdeckMobile",
+)
+
 # Legitimate local SQLite uses that are NOT CLI Agent or AdeckDaemon DB reads:
 # - AdeckStorage.swift: Adeck's own UI state/index SQLite cache.
 # - WarpPaneResolver.swift: Warp terminal emulator pane-focus DB (not an AI CLI).
+# - MobileSessionCache.swift: iOS app's own local offline session snapshot cache.
 SQLITE_EXEMPT_FILES = {
     "Desktop/Mac/Sources/Helpers/AdeckStorage.swift",
     "Desktop/Mac/AdeckKit/Sources/AdeckCore/WarpPaneResolver.swift",
+    "Mobile/iOS/AdeckMobile/Models/MobileSessionCache.swift",
 }
 
 # Legitimate CLI config/hook installers & diagnostics exporters (non-transcript).
@@ -61,7 +69,7 @@ EMBEDDED_SCRIPT_PRINT_EXEMPT_FILES = {
 
 SQLITE_OPEN_RE = re.compile(r"\bsqlite3_open(?:_v2|16)?\s*\(")
 TRANSCRIPT_PATH_RE = re.compile(
-    r"(?:\.claude/projects|\.codex/sessions|conversation_summaries\.db|opencode\.db|\.cursor/chats|\.gemini/antigravity-cli/brain)"
+    r"(?:\.claude/projects|\.codex/sessions|conversation_summaries\.db|opencode\.db|\.cursor/chats|\.gemini/antigravity-cli/brain|\.gemini/tmp|\.cursor/projects|\.trae/cli/sessions|state_5\.sqlite|session_index\.jsonl|adeck/daemon/state\.db)"
 )
 SEMAPHORE_RE = re.compile(r"\bDispatchSemaphore\s*\(")
 # Match standalone Swift `print(` or `NSLog(` calls (not `foo.print(` or `func print(`).
@@ -145,13 +153,17 @@ def scan_repository(repo_root: Path = REPO_ROOT) -> dict[str, dict[str, list[int
         "raw-print-nslog": {},
     }
 
-    swift_files: list[Path] = []
+    swift_files: list[tuple[Path, bool]] = []
     for rel_root in SCAN_ROOTS:
         root_dir = repo_root / rel_root
         if root_dir.is_dir():
-            swift_files.extend(sorted(root_dir.rglob("*.swift")))
+            swift_files.extend((p, True) for p in sorted(root_dir.rglob("*.swift")))
+    for rel_root in IOS_BOUNDARY_SCAN_ROOTS:
+        root_dir = repo_root / rel_root
+        if root_dir.is_dir():
+            swift_files.extend((p, False) for p in sorted(root_dir.rglob("*.swift")))
 
-    for path in swift_files:
+    for path, check_mac_hygiene in swift_files:
         rel = path.relative_to(repo_root).as_posix()
         # Skip test files or resource scripts if any appear under Sources.
         if "/Tests/" in rel or "/Resources/" in rel:
@@ -175,13 +187,14 @@ def scan_repository(repo_root: Path = REPO_ROOT) -> dict[str, dict[str, list[int
             if rel not in TRANSCRIPT_PATH_EXEMPT_FILES and TRANSCRIPT_PATH_RE.search(code):
                 findings["upper-layer-transcript-path"].setdefault(rel, []).append(lineno)
 
-            if SEMAPHORE_RE.search(code):
-                findings["sync-semaphore-wait"].setdefault(rel, []).append(lineno)
+            if check_mac_hygiene:
+                if SEMAPHORE_RE.search(code):
+                    findings["sync-semaphore-wait"].setdefault(rel, []).append(lineno)
 
-            if rel not in EMBEDDED_SCRIPT_PRINT_EXEMPT_FILES and RAW_PRINT_RE.search(code):
-                # Ignore method declarations like `func print(...)` and `#selector(print:)`.
-                if not re.search(r"\bfunc\s+print\b", code):
-                    findings["raw-print-nslog"].setdefault(rel, []).append(lineno)
+                if rel not in EMBEDDED_SCRIPT_PRINT_EXEMPT_FILES and RAW_PRINT_RE.search(code):
+                    # Ignore method declarations like `func print(...)` and `#selector(print:)`.
+                    if not re.search(r"\bfunc\s+print\b", code):
+                        findings["raw-print-nslog"].setdefault(rel, []).append(lineno)
 
     return findings
 

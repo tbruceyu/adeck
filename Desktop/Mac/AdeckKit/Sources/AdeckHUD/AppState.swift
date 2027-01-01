@@ -1,7 +1,6 @@
 import SwiftUI
 import CoreServices
 import os.log
-import SQLite3
 import CryptoKit
 import AdeckCore
 
@@ -2788,12 +2787,14 @@ final class AppState {
         return false
     }
 
-    /// Read Claude model from a session transcript file.
+    /// Read Claude model from a session transcript file located via AdeckDaemon.
     private nonisolated static func readModelFromTranscript(sessionId: String, cwd: String?) -> String? {
-        guard let cwd = cwd else { return nil }
-        let projectDir = cwd.claudeProjectDirEncoded()
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let path = "\(home)/.claude/projects/\(projectDir)/\(sessionId).jsonl"
+        guard let cwd = cwd,
+              let path = AdeckDaemonStoreClient.locateTranscript(
+                  executorId: "claude",
+                  sessionId: sessionId,
+                  workspacePath: cwd
+              ) else { return nil }
         guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { handle.closeFile() }
         let chunk = handle.readData(ofLength: 32768)
@@ -2870,10 +2871,13 @@ final class AppState {
         if let transcriptPath, !transcriptPath.isEmpty,
            FileManager.default.fileExists(atPath: transcriptPath) {
             resolvedPath = transcriptPath
+        } else if let located = AdeckDaemonStoreClient.locateTranscript(
+            executorId: "agy",
+            sessionId: sessionId
+        ), FileManager.default.fileExists(atPath: located) {
+            resolvedPath = located
         } else {
-            let candidate = "\(NSHomeDirectory())/.gemini/antigravity-cli/brain/\(sessionId)/.system_generated/logs/transcript.jsonl"
-            guard FileManager.default.fileExists(atPath: candidate) else { return nil }
-            resolvedPath = candidate
+            return nil
         }
         return readRecentFromTranscript(path: resolvedPath).0
     }
@@ -3019,22 +3023,16 @@ final class AppState {
 
     private nonisolated static func readModelFromGeminiStore(cwd: String?, processStart: Date?) -> String? {
         guard let cwd else { return nil }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let fm = FileManager.default
-        let tmpBase = "\(home)/.gemini/tmp"
-        guard let projectDir = findGeminiProjectDirectory(
-            for: cwd,
-            tmpBase: tmpBase,
-            projects: readGeminiProjectsMap(path: "\(home)/.gemini/projects.json"),
-            fm: fm
-        ) else {
+        let afterSecs = processStart.map { $0.timeIntervalSince1970 - 10 }
+        guard let best = AdeckDaemonStoreClient.sessionsCatalog(
+            provider: "gemini",
+            cwd: cwd,
+            limit: 1,
+            afterEpochSecs: afterSecs
+        )?.first else {
             return nil
         }
-        let chatsBase = "\(tmpBase)/\(projectDir)/chats"
-        guard let best = findMostRecentGeminiSession(in: chatsBase, after: processStart, fm: fm) else {
-            return nil
-        }
-        return readRecentFromGeminiTranscript(path: best.path).1
+        return readRecentFromGeminiTranscript(path: best.transcriptPath).1
     }
 
     private nonisolated static func readModelFromCursorStore(
@@ -3067,14 +3065,12 @@ final class AppState {
 
     private nonisolated static func readModelFromOpenCodeStore(cwd: String?, processStart: Date?) -> String? {
         guard let cwd else { return nil }
-        let dbPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/share/opencode/opencode.db").path
-        return withSQLiteDatabase(at: dbPath) { db in
-            guard let session = findRecentOpenCodeSession(in: db, cwd: cwd, after: processStart) else {
-                return nil
-            }
-            return readRecentFromOpenCodeSession(db: db, sessionId: session.sessionId).0
-        }
+        let afterMs = processStart.map { Int64($0.timeIntervalSince1970 * 1000) }
+        return AdeckDaemonStoreClient.openCodeActiveLookup(
+            cwd: cwd,
+            afterEpochMs: afterMs,
+            messageLimit: 1
+        )?.model
     }
 
     // MARK: - Session Discovery (FSEventStream + process scan)
@@ -3276,33 +3272,19 @@ final class AppState {
     }
 
     private nonisolated static func discoveryWatchRoots() -> [String] {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let codexSessions = "\(ConfigInstaller.codexHome())/sessions"
-        let candidates: [(String, String)] = [
-            ("claude", "\(home)/.claude/projects"),
-            ("codex", codexSessions),
-            ("gemini", "\(home)/.gemini/tmp"),
-            ("qoder", "\(home)/.qoder/projects"),
-            ("codebuddy", "\(home)/.codebuddy/projects"),
-            ("droid", "\(home)/.factory/sessions"),
-            ("cursor", "\(home)/.cursor/projects"),
-            ("copilot", "\(home)/.copilot/session-state"),
-            ("opencode", "\(home)/.local/share/opencode"),
-            ("kimi", "\(home)/.kimi/sessions"),
-        ]
+        guard let canonicalRoots = AdeckDaemonStoreClient.watchRoots() else {
+            return []
+        }
         let fm = FileManager.default
-        var roots = candidates.compactMap { source, path -> String? in
-            guard ConfigInstaller.isEnabled(source: source), fm.fileExists(atPath: path) else { return nil }
-            return path
-        }
-        if ConfigInstaller.isEnabled(source: "cline") {
-            let clineBase = Self.clineStorageRoot()
-            for sub in ["state", "tasks"] {
-                let p = "\(clineBase)/\(sub)"
-                if fm.fileExists(atPath: p) { roots.append(p) }
+        var seen: Set<String> = []
+        return canonicalRoots.compactMap { entry -> String? in
+            guard ConfigInstaller.isEnabled(source: entry.source),
+                  fm.fileExists(atPath: entry.path),
+                  seen.insert(entry.path).inserted else {
+                return nil
             }
+            return entry.path
         }
-        return roots
     }
 
     private func requestDiscoveryScan() {
@@ -4684,12 +4666,6 @@ final class AppState {
         let geminiPids = findGeminiPids(candidatePids: candidatePids)
         guard !geminiPids.isEmpty else { return [] }
 
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let fm = FileManager.default
-        let tmpBase = "\(home)/.gemini/tmp"
-        guard fm.fileExists(atPath: tmpBase) else { return [] }
-
-        let projects = readGeminiProjectsMap(path: "\(home)/.gemini/projects.json")
         var results: [DiscoveredSession] = []
         var seenSessionIds: Set<String> = []
 
@@ -4697,17 +4673,20 @@ final class AppState {
             guard let hosted = hostedProcessContext(for: pid),
                   !isSubagentWorktree(hosted.processCwd) else { continue }
             let cwd = hosted.sessionCwd
-            guard let projectDir = findGeminiProjectDirectory(for: cwd, tmpBase: tmpBase, projects: projects, fm: fm) else {
-                continue
-            }
-
             let processStart = getProcessStartTime(pid)
-            let chatsBase = "\(tmpBase)/\(projectDir)/chats"
-            guard let best = findMostRecentGeminiSession(in: chatsBase, after: processStart, fm: fm) else { continue }
-            let geminiFreshnessLimit: TimeInterval = processStart != nil ? -300 : -30
-            if best.modified.timeIntervalSinceNow < geminiFreshnessLimit { continue }
+            let afterSecs = processStart.map { $0.timeIntervalSince1970 - 10 }
+            guard let best = AdeckDaemonStoreClient.sessionsCatalog(
+                provider: "gemini",
+                cwd: cwd,
+                limit: 1,
+                afterEpochSecs: afterSecs
+            )?.first else { continue }
 
-            let (sessionId, model, messages) = readRecentFromGeminiTranscript(path: best.path)
+            let modified = Date(timeIntervalSince1970: best.lastModifiedSecs)
+            let geminiFreshnessLimit: TimeInterval = processStart != nil ? -300 : -30
+            if modified.timeIntervalSinceNow < geminiFreshnessLimit { continue }
+
+            let (sessionId, model, messages) = readRecentFromGeminiTranscript(path: best.transcriptPath)
             guard !sessionId.isEmpty, !seenSessionIds.contains(sessionId) else { continue }
             seenSessionIds.insert(sessionId)
 
@@ -4717,7 +4696,7 @@ final class AppState {
                 tty: nil,
                 model: model,
                 pid: pid,
-                modifiedAt: best.modified,
+                modifiedAt: modified,
                 recentMessages: messages,
                 source: "gemini",
                 adeckSurfaceId: hosted.surfaceId
@@ -5044,181 +5023,38 @@ final class AppState {
         let openCodePids = findOpenCodePids(candidatePids: candidatePids)
         guard !openCodePids.isEmpty else { return [] }
 
-        let dbPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/share/opencode/opencode.db").path
-        guard FileManager.default.fileExists(atPath: dbPath) else { return [] }
+        var results: [DiscoveredSession] = []
+        var seenSessionIds: Set<String> = []
 
-        return withSQLiteDatabase(at: dbPath) { db in
-            var results: [DiscoveredSession] = []
-            var seenSessionIds: Set<String> = []
+        for pid in openCodePids {
+            guard let hosted = hostedProcessContext(for: pid),
+                  !isSubagentWorktree(hosted.processCwd) else { continue }
+            let cwd = hosted.sessionCwd
+            let processStart = getProcessStartTime(pid)
+            let afterMs = processStart.map { Int64($0.timeIntervalSince1970 * 1000) }
+            guard let lookup = AdeckDaemonStoreClient.openCodeActiveLookup(
+                cwd: cwd,
+                afterEpochMs: afterMs,
+                messageLimit: SessionSnapshot.conversationMessageLimit
+            ) else { continue }
+            guard !seenSessionIds.contains(lookup.sessionId) else { continue }
+            seenSessionIds.insert(lookup.sessionId)
 
-            for pid in openCodePids {
-                guard let hosted = hostedProcessContext(for: pid),
-                      !isSubagentWorktree(hosted.processCwd) else { continue }
-                let cwd = hosted.sessionCwd
-                let processStart = getProcessStartTime(pid)
-                guard let session = findRecentOpenCodeSession(in: db, cwd: cwd, after: processStart) else { continue }
-                guard !seenSessionIds.contains(session.sessionId) else { continue }
-                seenSessionIds.insert(session.sessionId)
-
-                let (model, messages) = readRecentFromOpenCodeSession(db: db, sessionId: session.sessionId)
-                results.append(DiscoveredSession(
-                    sessionId: session.sessionId,
-                    cwd: cwd,
-                    tty: nil,
-                    model: model,
-                    pid: pid,
-                    modifiedAt: session.modifiedAt,
-                    recentMessages: messages,
-                    source: "opencode",
-                    adeckSurfaceId: hosted.surfaceId
-                ))
-            }
-
-            return results
-        } ?? []
-    }
-
-    private nonisolated static func withSQLiteDatabase<T>(
-        at path: String,
-        body: (OpaquePointer) -> T?
-    ) -> T? {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let db else {
-            if let db { sqlite3_close_v2(db) }
-            return nil
-        }
-        sqlite3_busy_timeout(db, 1000)
-        defer { sqlite3_close_v2(db) }
-        return body(db)
-    }
-
-    private nonisolated static func prepareSQLiteStatement(db: OpaquePointer, sql: String) -> OpaquePointer? {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
-            if let statement { sqlite3_finalize(statement) }
-            return nil
-        }
-        return statement
-    }
-
-    private nonisolated static func bindSQLiteText(_ text: String, to statement: OpaquePointer, index: Int32) {
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        _ = text.withCString { pointer in
-            sqlite3_bind_text(statement, index, pointer, -1, transient)
-        }
-    }
-
-    private nonisolated static func sqliteColumnString(_ statement: OpaquePointer, index: Int32) -> String? {
-        guard let value = sqlite3_column_text(statement, index) else { return nil }
-        return String(cString: UnsafeRawPointer(value).assumingMemoryBound(to: CChar.self))
-    }
-
-    private nonisolated static func findRecentOpenCodeSession(
-        in db: OpaquePointer,
-        cwd: String,
-        after processStart: Date?
-    ) -> (sessionId: String, modifiedAt: Date)? {
-        let sql = """
-            SELECT id, time_updated
-            FROM session
-            WHERE time_archived IS NULL
-              AND (
-                directory = ?
-                OR EXISTS (
-                    SELECT 1
-                    FROM message m
-                    WHERE m.session_id = session.id
-                      AND json_extract(m.data, '$.path.cwd') = ?
-                )
-              )
-            ORDER BY time_updated DESC
-            LIMIT 20;
-            """
-        guard let statement = prepareSQLiteStatement(db: db, sql: sql) else { return nil }
-        defer { sqlite3_finalize(statement) }
-
-        bindSQLiteText(cwd, to: statement, index: 1)
-        bindSQLiteText(cwd, to: statement, index: 2)
-
-        let minUpdatedAtMs = processStart.map { Int64($0.timeIntervalSince1970 * 1000) - 10_000 }
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let sessionId = sqliteColumnString(statement, index: 0) else { continue }
-            let updatedAtMs = sqlite3_column_int64(statement, 1)
-            if let minUpdatedAtMs, updatedAtMs < minUpdatedAtMs { continue }
-            let modifiedAt = Date(timeIntervalSince1970: TimeInterval(updatedAtMs) / 1000)
-            return (sessionId, modifiedAt)
-        }
-        return nil
-    }
-
-    private nonisolated static func readRecentFromOpenCodeSession(
-        db: OpaquePointer,
-        sessionId: String
-    ) -> (String?, [ChatMessage]) {
-        var model: String?
-
-        if let messageStatement = prepareSQLiteStatement(
-            db: db,
-            sql: """
-                SELECT data
-                FROM message
-                WHERE session_id = ?
-                ORDER BY time_updated DESC
-                LIMIT 12;
-                """
-        ) {
-            defer { sqlite3_finalize(messageStatement) }
-            bindSQLiteText(sessionId, to: messageStatement, index: 1)
-            while sqlite3_step(messageStatement) == SQLITE_ROW {
-                guard model == nil,
-                      let data = sqliteColumnString(messageStatement, index: 0),
-                      let jsonData = data.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else { continue }
-                model = json["modelID"] as? String
-                if model == nil,
-                   let modelInfo = json["model"] as? [String: Any] {
-                    model = modelInfo["modelID"] as? String
-                }
-            }
+            let messages = lookup.recentMessages.map { ChatMessage(isUser: $0.isUser, text: $0.text) }
+            results.append(DiscoveredSession(
+                sessionId: lookup.sessionId,
+                cwd: cwd,
+                tty: nil,
+                model: lookup.model,
+                pid: pid,
+                modifiedAt: Date(timeIntervalSince1970: lookup.modifiedAtSecs),
+                recentMessages: messages,
+                source: "opencode",
+                adeckSurfaceId: hosted.surfaceId
+            ))
         }
 
-        var seenMessageIds: Set<String> = []
-        var combined: [(Int64, ChatMessage)] = []
-        if let partStatement = prepareSQLiteStatement(
-            db: db,
-            sql: """
-                SELECT p.message_id, json_extract(m.data, '$.role'), p.time_created, p.data
-                FROM part p
-                JOIN message m ON m.id = p.message_id
-                WHERE p.session_id = ?
-                ORDER BY p.time_created DESC
-                LIMIT 80;
-                """
-        ) {
-            defer { sqlite3_finalize(partStatement) }
-            bindSQLiteText(sessionId, to: partStatement, index: 1)
-            while sqlite3_step(partStatement) == SQLITE_ROW {
-                guard let messageId = sqliteColumnString(partStatement, index: 0),
-                      !seenMessageIds.contains(messageId),
-                      let role = sqliteColumnString(partStatement, index: 1),
-                      let data = sqliteColumnString(partStatement, index: 3),
-                      let jsonData = data.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
-                      json["type"] as? String == "text",
-                      let text = json["text"] as? String, !text.isEmpty else { continue }
-
-                let isUser = role == "user"
-                guard isUser || role == "assistant" else { continue }
-
-                seenMessageIds.insert(messageId)
-                combined.append((sqlite3_column_int64(partStatement, 2), ChatMessage(isUser: isUser, text: text)))
-            }
-        }
-
-        combined.sort { $0.0 < $1.0 }
-        return (model, Array(combined.suffix(SessionSnapshot.conversationMessageLimit).map { $0.1 }))
+        return results
     }
 
     // MARK: - Codex Session Discovery
@@ -5485,15 +5321,6 @@ final class AppState {
             }
         }
         return nil
-    }
-
-    private nonisolated static func nonEmptySQLiteColumnString(_ statement: OpaquePointer, index: Int32) -> String? {
-        guard let value = sqliteColumnString(statement, index: index)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !value.isEmpty else {
-            return nil
-        }
-        return value
     }
 
     private nonisolated static func codexThreadSpawnStatus(childThreadId: String) -> String? {

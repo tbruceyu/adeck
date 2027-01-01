@@ -17,13 +17,14 @@ Never implement or extend any of the following outside `AdeckDaemon/`:
 
 - **No Agent session / transcript parsing**: Never read or parse CLI JSONL
   transcripts, external CLI SQLite stores (Cursor `store.db`, Antigravity
-  `conversation_summaries.db` / `conversations/<id>.db`, OpenCode `opencode.db`),
+  `conversation_summaries.db` / `conversations/<id>.db`, OpenCode `opencode.db`,
+  Codex/TraeCli `state_5.sqlite` / `session_index.jsonl`),
   **or AdeckDaemon's own `~/.adeck/daemon/state.db`** via `sqlite3_open*`,
   Gemini `.json` chats, Codex/TraeCli rollout files, or Claude project JSONL in
   Swift, TypeScript, or Python. Upper layers MUST consume daemon data strictly
-  over `/v1/*` HTTP/WS endpoints (never open `state.db` directly; legacy reader
-  `TokenUsageAggregator.swift` / `AdeckDaemonTokenUsageReader` is frozen for
-  migration).
+  over `/v1/*` HTTP/WS endpoints — **zero** `upper-layer-sqlite` and **zero**
+  `upper-layer-transcript-path` violations are permitted across macOS,
+  `AdeckKit`, and iOS.
 - **No Agent session identity reverse-lookup**: Never resolve `--resume <id>`,
   `--continue`, `restoredAgentSession`, process `argv` (`KERN_PROCARGS2`), or
   directory session matching in upper-layer services (such as
@@ -47,7 +48,7 @@ Never implement or extend any of the following outside `AdeckDaemon/`:
 
 | Layer | Owns | Must NOT Own |
 |---|---|---|
-| **`AdeckDaemon` (`adeck-agent-core` + `adeck-daemon`)** | Canonical Agent manifest & ID normalization; supplemental ACP (Agent Client Protocol) driver, JSON-RPC 2.0 stdio runner, bounded warm process pool, and custom ACP agent registry (`/v1/acp/agents`); process/PID launch-flag & `--resume`/`--continue` session resolution; on-disk transcript location across all supported CLIs (`/v1/agent-core/transcript/locate`); incremental byte-offset transcript parsing (`IncrementalSessionState`); bounded file-tail scanning (`/v1/agent-core/transcript/tail-scan`); rollout session scanning (`/v1/agent-core/sessions/scan-rollouts`); Cursor store path, freshness, messages, context usage, and `state.vscdb` auth token (`/v1/agent-core/cursor-store/query`); unified subagent counts & tree discovery (`/v1/agent-core/subagents/query` `quick_count`/`discover_tree`); contribution snapshot diffs (`/v1/agent-core/diff/contribution`); Codex rollout rate-limit fallback (`/v1/agent-core/signals/codex-rate-limits`); Antigravity full-log preference (`transcript_full.jsonl`), companion stat fingerprinting, and `AgyFullStepCursor` untruncated recovery across messages/thinking/tools/diffs/uploaded media turns (`messages`, `media_turns` with `turn_id`, and bidirectional delete cleanup); conversation turns, tools, thinking, diffs, task/step checklists (`checklist.rs`, `SessionChecklist`, `ChecklistToolMeta`, `/v1/agent-core/checklist/reduce`), token usage, subagents, signals, turn-state, canonical Bot session transcript enrichment (`bot_transcript.rs` enriching `/v1/sessions/{id}`, `/v1/sessions/{id}/messages`, and `bots.conversations.snapshot` with `transcript_agent_id`, `transcript_path`, `thinking`, decoded tool inputs/outputs/`has_output`/`timestamp_secs`/`checklist_meta`, `diffs`, interleaved `responses`, and `live_transcript_turn`), and paginated `agents.detail` / `agents.sessions` responses over loopback HTTP (`/v1/agent-core/*`) and E2EE Device Channel (`device_e2ee_v2`). | Terminal UI rendering, Ghostty PTY lifecycle, window/view state. |
+| **`AdeckDaemon` (`adeck-agent-core` + `adeck-daemon`)** | Canonical Agent manifest (`agent-manifest.json`, including `cliContract`, `driverCapabilities`, `interactiveInput`, and `builtInSlashCommands`) & ID normalization; supplemental ACP (Agent Client Protocol) driver, JSON-RPC 2.0 stdio runner, bounded warm process pool, and custom ACP agent registry (`/v1/acp/agents`); process/PID launch-flag & `--resume`/`--continue` session resolution; on-disk transcript location (`/v1/agent-core/transcript/locate`), canonical store paths & watch roots (`/v1/agent-core/store/paths`, `/v1/agent-core/store/antigravity/db-path`, `/v1/agent-core/store/watch-roots`, `/v1/agent-core/store/opencode/active-lookup`), unified 7-CLI session catalog (`/v1/agent-core/sessions/catalog`, `/v1/agent-core/sessions/scan-rollouts`), and bare-SSH remote discovery script (`/v1/agent-core/remote/scan-script`); incremental byte-offset transcript parsing (`IncrementalSessionState`); bounded file-tail scanning (`/v1/agent-core/transcript/tail-scan`); Cursor store path, freshness, messages, context usage, and `state.vscdb` auth token (`/v1/agent-core/cursor-store/query`); unified subagent counts & tree discovery (`/v1/agent-core/subagents/query` `quick_count`/`discover_tree`); contribution snapshot diffs (`/v1/agent-core/diff/contribution`); Codex rollout rate-limit fallback (`/v1/agent-core/signals/codex-rate-limits`); Antigravity full-log preference (`transcript_full.jsonl`), companion stat fingerprinting, and `AgyFullStepCursor` untruncated recovery; canonical conversation messages with structured user media attachments (`TranscriptAttachment`) and Codex/TraeCli `turn_timings` (`TurnTiming`) across all 7 primary CLIs; canonical pending interactive question reduction (`question.rs`, untruncated `pending_question` for `ask_question` / `AskUserQuestion` / `request_user_input`); Bot token usage aggregation (`/v1/agent-core/usage/bot-sessions`); tools, thinking, diffs, task/step checklists (`checklist.rs`, `SessionChecklist`, `ChecklistToolMeta`, `/v1/agent-core/checklist/reduce`), token usage, subagents, signals, turn-state, canonical Bot session transcript enrichment & open attentions (`bot_transcript.rs`, `bots.conversations.snapshot` `open_attentions`, `bots.attentions.resolve`), and paginated `agents.detail` / `agents.sessions` responses over loopback HTTP (`/v1/agent-core/*`) and E2EE Device Channel (`device_e2ee_v2`). | Terminal UI rendering, Ghostty PTY lifecycle, window/view state. |
 | **macOS `Adeck.app` & `AdeckHUD`** | Terminal/Ghostty PTY surfaces, Winc/SwiftUI presentation, user interaction, and forwarding lightweight runtime hints that only the terminal host knows (`surface_id`, `terminal_id`, `cli_pid`, `cwd`, `provider_session_id` if already reported by hooks, restored surface hint, remote SSH endpoint for non-local hosts, and live hook tail events). | Scanning CLI directories, parsing transcripts, resolving resumed session IDs from disk/argv, or building remote `agents.detail` payloads from local transcripts. |
 | **iOS & Web Clients** | Consuming typed `adeck-daemon` snapshots, paginated `agents.detail` responses, and live E2EE updates; optimistic UI presentation and interaction. | Any provider-specific transcript format assumptions or client-side session file parsing. |
 
@@ -86,6 +87,7 @@ legacy session scanning/loading paths from before `adeck-agent-core` existed.
   cancellation-aware) and never block the UI main thread (see
   `.agents/rules/concurrency-and-logging.md`).
 - Automated L1 boundary gate: `.agents/scripts/check-code-boundaries.py`
-  freezes existing legacy upper-layer file/SQLite hits in
-  `.agents/scripts/code-boundary-baseline.json` and fails immediately on any
-  new violation.
+  enforces **zero** `upper-layer-sqlite` and **zero** `upper-layer-transcript-path`
+  violations in `.agents/scripts/code-boundary-baseline.json` across macOS,
+  `AdeckKit`, and iOS (`Mobile/iOS/AdeckMobile`) and fails immediately on any
+  regression.

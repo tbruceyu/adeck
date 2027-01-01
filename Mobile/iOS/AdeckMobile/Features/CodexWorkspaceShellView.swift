@@ -1038,6 +1038,8 @@ private struct CodexThreadDetailView: View {
     @State private var previewFilePath: String?
     @State private var imageLightbox: MobileImageLightboxState?
     @State private var resolvingPromptIDs: Set<String> = []
+    @State private var submittingPendingQuestionID: String?
+    @State private var submittedPendingQuestionID: String?
     @State private var composerFocused = false
     @State private var suppressBackgroundDismissUntil: Date = .distantPast
 
@@ -1142,7 +1144,8 @@ private struct CodexThreadDetailView: View {
     }
 
     private var slashCommands: [AgentSlashCommandOption] {
-        let common = CodexMobileAgentCapabilities.defaultSlashCommands(for: agent?.source)
+        let catalog = agent.flatMap { observer.catalogs[$0.device_id] }
+        let common = CodexMobileAgentCapabilities.slashCommands(for: agent?.source, catalog: catalog)
         var seen = Set(common.map { $0.name.lowercased() })
         let skills = availableSkills.compactMap { skill -> AgentSlashCommandOption? in
             let name = skill.name.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -2216,6 +2219,20 @@ private struct CodexThreadDetailView: View {
                         Task { await resolvePrompt(prompt, decision: decision, answer: answer) }
                     }
                 }
+            } else if let pendingQuestion = timelineState.committedDetail?.pending_question,
+                      !pendingQuestion.items.isEmpty,
+                      submittedPendingQuestionID != pendingQuestion.tool_id,
+                      !isEffectivelyOffline,
+                      liveAgent?.id == agent.id {
+                CodexPendingQuestionCard(
+                    pendingQuestion: pendingQuestion,
+                    busy: submittingPendingQuestionID == pendingQuestion.tool_id,
+                    onOpenTerminal: agent.terminal_id.map { tid in
+                        { onOpenTerminal(agent.device_id, tid) }
+                    }
+                ) { answers in
+                    Task { await submitPendingQuestion(pendingQuestion, answers: answers, for: agent) }
+                }
             }
 
             if !queued.isEmpty {
@@ -2964,6 +2981,28 @@ private struct CodexThreadDetailView: View {
             resolvingPromptIDs.remove(prompt.id)
         } catch {
             resolvingPromptIDs.remove(prompt.id)
+            actionError = error.localizedDescription
+            MobileHaptics.error()
+        }
+    }
+
+    private func submitPendingQuestion(
+        _ pendingQuestion: RemoteAgentPendingQuestion,
+        answers: [RemoteTerminalQuestionAnswerPayload],
+        for agent: RemoteAgent
+    ) async {
+        guard submittingPendingQuestionID == nil else { return }
+        submittingPendingQuestionID = pendingQuestion.tool_id
+        do {
+            try await observer.answerTerminalQuestion(answers, for: agent)
+            actionError = nil
+            submittedPendingQuestionID = pendingQuestion.tool_id
+            MobileHaptics.success()
+            showNotice(String(localized: "Question answers sent to terminal."))
+            try? await Task.sleep(for: .milliseconds(800))
+            submittingPendingQuestionID = nil
+        } catch {
+            submittingPendingQuestionID = nil
             actionError = error.localizedDescription
             MobileHaptics.error()
         }

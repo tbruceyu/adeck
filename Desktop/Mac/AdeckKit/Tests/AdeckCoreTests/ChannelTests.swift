@@ -387,6 +387,52 @@ final class ChannelTests: XCTestCase {
         XCTAssertNotEqual(main, thread)
     }
 
+    @MainActor
+    func testAnswerTerminalQuestionValidatesAndDispatchesAnswers() {
+        let suiteName = "ChannelTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let coordinator = ChannelCoordinator(defaults: defaults)
+        var capturedSource: String?
+        var capturedAnswers: [ChannelTerminalQuestionAnswer]?
+        coordinator.integration.answerTerminalQuestion = { _, _, _, source, _, answers in
+            capturedSource = source
+            capturedAnswers = answers
+            return true
+        }
+
+        // Rejects unknown target safely.
+        let missingOutcome = coordinator.performRemoteAction(
+            "answer_terminal_question",
+            payload: [
+                "session_id": "missing",
+                "expected_foreground_pid": 1,
+                "expected_agent_pid": 2,
+                "answers": [["option_indices": [0], "option_count": 2]],
+            ]
+        )
+        if case .rejected(let code) = missingOutcome {
+            XCTAssertEqual(code, "agent_target_changed")
+        } else {
+            XCTFail("Expected rejection for missing target")
+        }
+        XCTAssertNil(capturedSource)
+        XCTAssertNil(capturedAnswers)
+
+        // Verify ChannelTerminalQuestionAnswer value semantics.
+        let answer = ChannelTerminalQuestionAnswer(
+            optionIndices: [0, 2],
+            customText: "Custom detail",
+            isMultiSelect: true,
+            optionCount: 3
+        )
+        XCTAssertEqual(answer.optionIndices, [0, 2])
+        XCTAssertEqual(answer.customText, "Custom detail")
+        XCTAssertTrue(answer.isMultiSelect)
+        XCTAssertEqual(answer.optionCount, 3)
+    }
+
     private func channelAgent(surfaceID: String, sessionID: String) -> ChannelAgentSnapshot {
         ChannelAgentSnapshot(
             id: sessionID,

@@ -2335,11 +2335,20 @@ impl RemoteHostManager {
                     let msgs = store.list_messages(&session.id, msg_limit).unwrap_or_default();
                     let is_running = crate::state::active_running_session_ids(&store, &broker)
                         .contains(&session.id);
-                    Ok((session, msgs, is_running))
+                    let open_attentions: Vec<_> = store
+                        .list_attentions(true)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|att| {
+                            att.session_id.as_deref() == Some(session.id.as_str())
+                                || att.session_id.is_none()
+                        })
+                        .collect();
+                    Ok((session, msgs, is_running, open_attentions))
                 })
                 .await;
                 let res: anyhow::Result<Value> = match load_res {
-                    Ok(Ok((session, raw_msgs, is_running))) => {
+                    Ok(Ok((session, raw_msgs, is_running, open_attentions))) => {
                         let (formatted_msgs, live_transcript_turn) = if include_rich_metadata {
                             let enrichment = crate::bot_transcript::enrich_bot_session_with_parts(
                                 &self.store,
@@ -2441,6 +2450,7 @@ impl RemoteHostManager {
                             "messages": formatted_msgs,
                             "active_run": active_run,
                             "actions": [],
+                            "open_attentions": open_attentions,
                             "host": { "online": true, "supported": true },
                             "pinned": pinned,
                             "pinned_at": pinned_at.map(Value::String).unwrap_or(Value::Null),
@@ -2822,6 +2832,71 @@ impl RemoteHostManager {
                     "ok": true,
                     "data": { "canceled": report.any_stopped(), "report": report },
                 })
+            }
+            "bots.attentions.resolve" => {
+                let att_id = params
+                    .get("attention_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if att_id.is_empty() {
+                    json!({
+                        "type": "rpc_response",
+                        "id": req_id,
+                        "ok": false,
+                        "error": "missing_attention_id",
+                    })
+                } else {
+                    let allow = params
+                        .get("allow")
+                        .and_then(Value::as_bool)
+                        .unwrap_or_else(|| {
+                            params
+                                .get("decision")
+                                .and_then(Value::as_str)
+                                .map(|d| !d.eq_ignore_ascii_case("deny"))
+                                .unwrap_or(true)
+                        });
+                    let decision = params
+                        .get("decision")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| if allow { "allow".to_string() } else { "deny".to_string() });
+                    let answer = params
+                        .get("answer")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| decision.clone());
+                    let state = if allow {
+                        adeck_daemon_core::models::AttentionState::Resolved
+                    } else {
+                        adeck_daemon_core::models::AttentionState::Dismissed
+                    };
+                    let resolution = json!({
+                        "decision": decision,
+                        "answer": answer,
+                    });
+                    match self.ingress.resolve_attention(att_id, state, resolution) {
+                        Ok(Some(updated)) => json!({
+                            "type": "rpc_response",
+                            "id": req_id,
+                            "ok": true,
+                            "data": { "ok": true, "attention": updated },
+                        }),
+                        Ok(None) => json!({
+                            "type": "rpc_response",
+                            "id": req_id,
+                            "ok": false,
+                            "error": "attention_not_found",
+                        }),
+                        Err(err) => json!({
+                            "type": "rpc_response",
+                            "id": req_id,
+                            "ok": false,
+                            "error": err.to_string(),
+                        }),
+                    }
+                }
             }
             "agents.snapshot" => json!({
                 "type": "rpc_response",

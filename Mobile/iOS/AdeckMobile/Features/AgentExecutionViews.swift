@@ -980,6 +980,474 @@ struct CodexInlinePromptCard: View {
     }
 }
 
+/// Interactive multi-question card sourced directly from `AdeckDaemon`'s canonical
+/// `pending_question` payload (`ask_question` / `AskUserQuestion` / `request_user_input`),
+/// allowing iOS users to inspect every question & option and submit answers back to the
+/// live terminal TUI picker without losing options or dropping into raw terminal typing.
+struct CodexPendingQuestionCard: View {
+    let pendingQuestion: RemoteAgentPendingQuestion
+    let busy: Bool
+    let onOpenTerminal: (() -> Void)?
+    let onSubmit: ([RemoteTerminalQuestionAnswerPayload]) -> Void
+
+    @State private var activeIndex = 0
+    @State private var selectedByQuestion: [Int: Set<Int>] = [:]
+    @State private var customTextByQuestion: [Int: String] = [:]
+    @State private var customActiveByQuestion: Set<Int> = []
+    @FocusState private var customFieldFocused: Bool
+
+    private var items: [RemoteAgentPendingQuestionItem] { pendingQuestion.items }
+
+    private var currentItem: RemoteAgentPendingQuestionItem? {
+        guard activeIndex >= 0, activeIndex < items.count else { return items.first }
+        return items[activeIndex]
+    }
+
+    private func isQuestionAnswered(_ index: Int) -> Bool {
+        let chosen = selectedByQuestion[index] ?? []
+        let custom = (customTextByQuestion[index] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !chosen.isEmpty || !custom.isEmpty
+    }
+
+    private var answeredCount: Int {
+        (0..<items.count).filter { isQuestionAnswered($0) }.count
+    }
+
+    private var canSubmit: Bool {
+        !items.isEmpty && answeredCount == items.count && !busy
+    }
+
+    var body: some View {
+        if let item = currentItem {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "questionmark.bubble.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.attention)
+                    Text(
+                        items.count > 1
+                            ? String(format: String(localized: "Questions (%lld/%lld)"), Int64(activeIndex + 1), Int64(items.count))
+                            : (item.header ?? String(localized: "Question"))
+                    )
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let onOpenTerminal {
+                        Button {
+                            onOpenTerminal()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                Text("Terminal")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(Theme.accentForeground)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Theme.accent.opacity(0.14))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if busy {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+
+                if items.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { idx, q in
+                                let answered = isQuestionAnswered(idx)
+                                let isActive = idx == activeIndex
+                                Button {
+                                    customFieldFocused = false
+                                    activeIndex = idx
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if answered {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(Theme.success)
+                                        }
+                                        Text(q.header ?? "\(idx + 1)")
+                                            .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(isActive ? Theme.accentForeground : Theme.textSecondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(isActive ? Theme.accent.opacity(0.16) : Theme.surfaceRaised)
+                                    .overlay(
+                                        Capsule().stroke(
+                                            isActive ? Theme.accent.opacity(0.45) : Theme.border,
+                                            lineWidth: 1
+                                        )
+                                    )
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                Text(item.question)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(item.options.enumerated()), id: \.offset) { optIdx, opt in
+                            let selected = (selectedByQuestion[activeIndex] ?? []).contains(optIdx)
+                            Button {
+                                toggleOption(optIdx, for: activeIndex, isMultiSelect: item.is_multi_select)
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: item.is_multi_select
+                                        ? (selected ? "checkmark.square.fill" : "square")
+                                        : (selected ? "largecircle.fill.circle" : "circle"))
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(selected ? Theme.accentForeground : Theme.textTertiary)
+                                        .padding(.top, 1)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(opt.label)
+                                            .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                                            .foregroundStyle(Theme.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        if let desc = opt.description, !desc.isEmpty {
+                                            Text(desc)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(Theme.textSecondary)
+                                                .multilineTextAlignment(.leading)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(selected ? Theme.accent.opacity(0.14) : Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(selected ? Theme.accent.opacity(0.45) : Theme.border, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        // Optional custom free-text ("Other") row
+                        let otherActive = customActiveByQuestion.contains(activeIndex)
+                            || !(customTextByQuestion[activeIndex] ?? "").isEmpty
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button {
+                                if otherActive && (customTextByQuestion[activeIndex] ?? "").isEmpty {
+                                    customActiveByQuestion.remove(activeIndex)
+                                } else {
+                                    customActiveByQuestion.insert(activeIndex)
+                                    if !item.is_multi_select {
+                                        selectedByQuestion[activeIndex] = []
+                                    }
+                                    customFieldFocused = true
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: otherActive ? "pencil.circle.fill" : "pencil.circle")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(otherActive ? Theme.accentForeground : Theme.textTertiary)
+                                    Text("Other…")
+                                        .font(.system(size: 12.5, weight: otherActive ? .semibold : .regular))
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(otherActive ? Theme.accent.opacity(0.12) : Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(otherActive ? Theme.accent.opacity(0.4) : Theme.border, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            if otherActive {
+                                TextField(
+                                    String(localized: "Type custom answer…"),
+                                    text: Binding(
+                                        get: { customTextByQuestion[activeIndex] ?? "" },
+                                        set: { newValue in
+                                            customTextByQuestion[activeIndex] = newValue
+                                            if !item.is_multi_select && !newValue.isEmpty {
+                                                selectedByQuestion[activeIndex] = []
+                                            }
+                                        }
+                                    )
+                                )
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.textPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .stroke(Theme.accent.opacity(0.45), lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .focused($customFieldFocused)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+
+                HStack(spacing: 8) {
+                    if items.count > 1 {
+                        Button {
+                            customFieldFocused = false
+                            activeIndex = max(0, activeIndex - 1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(activeIndex > 0 ? Theme.textPrimary : Theme.textTertiary)
+                                .frame(width: 28, height: 28)
+                                .background(Theme.surfaceRaised)
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(activeIndex == 0)
+
+                        Button {
+                            customFieldFocused = false
+                            activeIndex = min(items.count - 1, activeIndex + 1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(activeIndex + 1 < items.count ? Theme.textPrimary : Theme.textTertiary)
+                                .frame(width: 28, height: 28)
+                                .background(Theme.surfaceRaised)
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(activeIndex + 1 >= items.count)
+                    } else {
+                        Text(item.is_multi_select ? String(localized: "Select one or more") : String(localized: "Select one"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        submitAllAnswers()
+                    } label: {
+                        Text(
+                            items.count > 1
+                                ? String(format: String(localized: "Submit (%lld/%lld)"), Int64(answeredCount), Int64(items.count))
+                                : String(localized: "Submit")
+                        )
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(canSubmit ? Theme.primaryActionForeground : Theme.textTertiary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(canSubmit ? Theme.primaryActionFill : Theme.surfaceRaised)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSubmit)
+                }
+            }
+            .padding(13)
+            .background(Theme.answerCardSurface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Theme.answerCardBorder, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+            .disabled(busy)
+            .opacity(busy ? 0.65 : 1.0)
+            .onChange(of: pendingQuestion.tool_id) { _, _ in
+                activeIndex = 0
+                selectedByQuestion = [:]
+                customTextByQuestion = [:]
+                customActiveByQuestion = []
+            }
+        }
+    }
+
+    private func toggleOption(_ optionIndex: Int, for questionIndex: Int, isMultiSelect: Bool) {
+        if isMultiSelect {
+            var set = selectedByQuestion[questionIndex] ?? []
+            if set.contains(optionIndex) {
+                set.remove(optionIndex)
+            } else {
+                set.insert(optionIndex)
+            }
+            selectedByQuestion[questionIndex] = set
+        } else {
+            selectedByQuestion[questionIndex] = [optionIndex]
+            customTextByQuestion[questionIndex] = ""
+            customActiveByQuestion.remove(questionIndex)
+            customFieldFocused = false
+            // Auto-advance to the next unanswered question in a multi-question prompt.
+            if questionIndex + 1 < items.count && !isQuestionAnswered(questionIndex + 1) {
+                activeIndex = questionIndex + 1
+            }
+        }
+    }
+
+    private func submitAllAnswers() {
+        guard canSubmit else { return }
+        customFieldFocused = false
+        let payload: [RemoteTerminalQuestionAnswerPayload] = items.enumerated().map { idx, item in
+            let indices = Array(selectedByQuestion[idx] ?? []).sorted()
+            let custom = (customTextByQuestion[idx] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return RemoteTerminalQuestionAnswerPayload(
+                optionIndices: indices,
+                customText: custom.isEmpty ? nil : custom,
+                isMultiSelect: item.is_multi_select,
+                optionCount: item.options.count
+            )
+        }
+        onSubmit(payload)
+    }
+}
+
+/// Compact inline approval / reply card for open AdeckDaemon Bot attentions on iOS.
+struct BotInlineAttentionCard: View {
+    let attention: RemoteBotAttention
+    let busy: Bool
+    let onResolve: (Bool, String?) -> Void
+
+    @State private var showingReply = false
+    @State private var replyText = ""
+
+    private var isQuestion: Bool {
+        attention.kind.lowercased().contains("ask") || attention.kind.lowercased().contains("question")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: isQuestion ? "questionmark.bubble.fill" : "exclamationmark.shield.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.attention)
+                Text(attention.title.isEmpty ? String(localized: "Pending approval") : attention.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if busy {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if let detail = attention.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(Theme.codeBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if showingReply || isQuestion {
+                HStack(spacing: 8) {
+                    TextField(String(localized: "Answer"), text: $replyText)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(Theme.border, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    Button {
+                        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        replyText = ""
+                        showingReply = false
+                        onResolve(true, trimmed)
+                    } label: {
+                        Text("Send")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.primaryActionForeground)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Theme.primaryActionFill)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button(role: .destructive) {
+                        onResolve(false, nil)
+                    } label: {
+                        Text("Deny")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.danger)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Theme.danger.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button {
+                        showingReply = true
+                    } label: {
+                        Text("Reply")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Theme.surfaceRaised)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        onResolve(true, nil)
+                    } label: {
+                        Text("Allow")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.primaryActionForeground)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Theme.primaryActionFill)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .background(Theme.answerCardSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.answerCardBorder, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .disabled(busy)
+        .opacity(busy ? 0.65 : 1.0)
+    }
+}
+
 /// Crisp Mac-aligned monospace extension / symbol badge (e.g. `SW`, `RS`, `ZG`, `MD`).
 struct RemoteFileBadgeView: View {
     let filename: String
