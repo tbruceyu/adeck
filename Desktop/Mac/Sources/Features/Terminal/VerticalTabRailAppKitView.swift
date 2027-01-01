@@ -374,6 +374,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         let agentSessionTitle: String?
         let agentExecutionStatus: AgentTabExecutionStatus?
         let agentSource: String?
+        let isVisualAgent: Bool
 
         init(_ tab: WindowTabsModel.Tab) {
             self.id = tab.id
@@ -391,6 +392,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             self.agentSessionTitle = tab.agentSessionTitle
             self.agentExecutionStatus = tab.agentExecutionStatus
             self.agentSource = tab.agentSource
+            self.isVisualAgent = tab.isVisualAgent
         }
     }
 
@@ -2358,7 +2360,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
 
     private func updateSpinnerClockSubscription(for tabSnapshot: [WindowTabsModel.Tab]) {
         // Working indicators in the AppKit rail are driven by GPU-composited
-        // CoreAnimation orbital rings on `TabRailIdentityBadgeView`, avoiding
+        // CoreAnimation 3-dot whisper waves on `TabRailIdentityBadgeView`, avoiding
         // 4Hz main-thread text timer wakeups.
         if isConsumingSpinnerClock {
             isConsumingSpinnerClock = false
@@ -4632,6 +4634,7 @@ final class VerticalTabRowCellView: NSTableCellView {
         let text: String
         let isFocused: Bool
         let agentSource: String?
+        let isVisualAgent: Bool
         let effectiveStatus: AgentTabExecutionStatus?
     }
 
@@ -4667,6 +4670,7 @@ final class VerticalTabRowCellView: NSTableCellView {
     private var hasBell = false
     private var hasUnseenAgentCompletion = false
     private var leadingAgentSource: String?
+    private var leadingIsVisualAgent = false
     private var visualStatus: TabRailVisualStatus = .idle
     private var titleOpacity: Double = 1
     private var segments: [DisplaySegment] = []
@@ -4760,6 +4764,9 @@ final class VerticalTabRowCellView: NSTableCellView {
         self.leadingAgentSource = segments.count > 1
             ? (segments.first?.agentSource ?? tab.agentSource)
             : (tab.agentSource ?? segments.first?.agentSource)
+        self.leadingIsVisualAgent = segments.count > 1
+            ? (segments.first?.isVisualAgent ?? tab.isVisualAgent)
+            : (tab.isVisualAgent || segments.first?.isVisualAgent == true)
         self.visualStatus = TabRailVisualStatus.resolve(
             hasAgentAttention: tab.hasAgentAttention,
             hasBell: tab.hasBell,
@@ -4791,6 +4798,7 @@ final class VerticalTabRowCellView: NSTableCellView {
                 text: overrideTitle,
                 isFocused: true,
                 agentSource: tab.agentSource,
+                isVisualAgent: tab.isVisualAgent,
                 effectiveStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: tab.title,
                     hookExecutionStatus: tab.agentExecutionStatus
@@ -4801,6 +4809,7 @@ final class VerticalTabRowCellView: NSTableCellView {
         let surfaceTitles = tab.surfaceTitles
         guard surfaceTitles.count > 1 else {
             let singleSource = surfaceTitles.first?.agentSource ?? tab.agentSource
+            let singleIsVisual = tab.isVisualAgent || surfaceTitles.first?.isVisualAgent == true
             let singleRawTitle = surfaceTitles.first?.title ?? tab.title
             let singleStatus = TabRailAgentResolver.effectiveExecutionStatus(
                 for: singleRawTitle,
@@ -4813,6 +4822,7 @@ final class VerticalTabRowCellView: NSTableCellView {
                 ),
                 isFocused: true,
                 agentSource: singleSource,
+                isVisualAgent: singleIsVisual,
                 effectiveStatus: singleStatus
             )]
         }
@@ -4826,6 +4836,7 @@ final class VerticalTabRowCellView: NSTableCellView {
                 ),
                 isFocused: st.id == focusedID,
                 agentSource: st.agentSource,
+                isVisualAgent: st.isVisualAgent,
                 effectiveStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: st.title,
                     hookExecutionStatus: st.agentExecutionStatus
@@ -4905,6 +4916,7 @@ final class VerticalTabRowCellView: NSTableCellView {
             identityBadge.configure(
                 style: .expandedRow,
                 agentSource: leadingAgentSource,
+                isVisualAgent: leadingIsVisualAgent,
                 visualStatus: visualStatus,
                 isSelected: isSelectedVisual,
                 tabColor: tabColor
@@ -5094,14 +5106,15 @@ final class VerticalTabRowCellView: NSTableCellView {
         }
         CATransaction.commit()
 
-        let badgeDim: CGFloat = 18
+        let badgeW: CGFloat = 18
+        let badgeH: CGFloat = 22
         identityBadge.frame = CGRect(
             x: 5,
-            y: floor((pb.height - badgeDim) * 0.5),
-            width: badgeDim,
-            height: badgeDim
+            y: floor((pb.height - badgeH) * 0.5),
+            width: badgeW,
+            height: badgeH
         )
-        let textX = identityBadge.frame.maxX + 5
+        let textX = identityBadge.frame.maxX + 6
 
         var trailingX = pb.width - 6
         if !closeButton.isHidden {
@@ -5205,6 +5218,7 @@ final class VerticalCompactTabCellView: NSTableCellView {
     private var tabColor: TerminalTabColor = .none
     private var residencyState: WindowTabsModel.Tab.ResidencyState = .live
     private var agentSource: String?
+    private var isVisualAgent = false
     private var visualStatus: TabRailVisualStatus = .idle
     private var hasAgentAttention = false
     private var agentExecutionStatus: AgentTabExecutionStatus?
@@ -5255,6 +5269,7 @@ final class VerticalCompactTabCellView: NSTableCellView {
         self.tabColor = tab.tabColor
         self.residencyState = tab.residencyState
         self.agentSource = tab.agentSource
+        self.isVisualAgent = tab.isVisualAgent
         self.hasAgentAttention = tab.hasAgentAttention
         self.agentExecutionStatus = TabRailAgentResolver.effectiveExecutionStatus(
             for: tab.title,
@@ -5368,13 +5383,14 @@ final class VerticalCompactTabCellView: NSTableCellView {
             identityBadge.configure(
                 style: .compactTile(isSubGroup: isSubGroup),
                 agentSource: agentSource,
+                isVisualAgent: isVisualAgent,
                 visualStatus: visualStatus,
                 isSelected: isSelectedVisual,
                 tabColor: tabColor,
                 compactSelectedTint: groupColor
             )
 
-            // When working, the orbital ring around `identityBadge` is the sole
+            // When working, the under-icon 3-dot wave on `identityBadge` is the sole
             // running indicator so we avoid duplicating a green status dot.
             switch visualStatus {
             case .attention:
@@ -5425,7 +5441,7 @@ final class VerticalCompactTabCellView: NSTableCellView {
         }
         CATransaction.commit()
 
-        let badgeDim: CGFloat = isSubGroup ? 19 : 22
+        let badgeDim: CGFloat = isSubGroup ? 22 : 26
         identityBadge.frame = CGRect(
             x: floor((tile - badgeDim) * 0.5),
             y: floor((tile - badgeDim) * 0.5),

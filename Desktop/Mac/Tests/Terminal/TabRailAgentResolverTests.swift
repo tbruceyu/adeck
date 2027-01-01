@@ -198,7 +198,7 @@ struct TabRailAgentResolverTests {
         #expect(state.surfaceMetadata[0].resumeAgentID == "claude")
     }
 
-    @Test func appKitRowAndCompactTileRenderScheme1IconsAndStatuses() throws {
+    @Test func appKitRowAndCompactTileRenderSurfaceModeStampAndUnderIconWorkingDots() throws {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 260, height: 60),
             styleMask: [.titled],
@@ -208,7 +208,10 @@ struct TabRailAgentResolverTests {
         window.isReleasedWhenClosed = false
         defer { window.close() }
 
-        // 1. Plain idle terminal row -> wireframe icon, no orbital ring, no corner dot
+        let rowCell = VerticalTabRowCellView(identifier: NSUserInterfaceItemIdentifier("TestRow"))
+        rowCell.frame = NSRect(x: 0, y: 0, width: 240, height: 25)
+
+        // 1. Plain idle terminal row -> wireframe icon, no >_ stamp, no working dots, no corner dot
         let terminalTab = WindowTabsModel.Tab(
             id: ObjectIdentifier(window),
             title: "~/Projects/adeck",
@@ -219,9 +222,9 @@ struct TabRailAgentResolverTests {
             tabColor: .none,
             window: window,
             pwd: "/tmp/adeck",
-            agentSource: nil
+            agentSource: nil,
+            isVisualAgent: false
         )
-        let rowCell = VerticalTabRowCellView(identifier: NSUserInterfaceItemIdentifier("TestRow"))
         rowCell.configure(
             tab: terminalTab,
             groupColor: nil,
@@ -234,14 +237,18 @@ struct TabRailAgentResolverTests {
             spinnerFrameIndex: 0,
             onClose: {}
         )
+        rowCell.layoutSubtreeIfNeeded()
         #expect(rowCell.identityBadgeForTesting.agentSource == nil)
+        #expect(!rowCell.identityBadgeForTesting.isVisualAgent)
         #expect(rowCell.identityBadgeForTesting.visualStatus == .idle)
-        #expect(!rowCell.identityBadgeForTesting.isShowingOrbitalRingForTesting)
+        #expect(!rowCell.identityBadgeForTesting.isShowingTerminalStampForTesting)
+        #expect(!rowCell.identityBadgeForTesting.isShowingWorkingDotsForTesting)
         #expect(!rowCell.identityBadgeForTesting.isShowingCornerDotForTesting)
         #expect(rowCell.identityBadgeForTesting.displayedImageForTesting != nil)
 
-        // 2. Hook-free working Claude tab via OSC braille prefix -> orbital ring ON, title stripped of "⠂ "
-        let oscWorkingClaude = WindowTabsModel.Tab(
+        // 2. Terminal-mode working Claude tab via OSC braille prefix ->
+        //    bottom-right >_ stamp ON, 3 whisper dots directly BELOW icon, title stripped of "⠂ "
+        let terminalWorkingClaude = WindowTabsModel.Tab(
             id: ObjectIdentifier(window),
             title: "⠂ Fix sidebar layout",
             surfaceTitles: [],
@@ -252,10 +259,11 @@ struct TabRailAgentResolverTests {
             window: window,
             pwd: "/tmp/adeck",
             agentExecutionStatus: nil,
-            agentSource: "claude"
+            agentSource: "claude",
+            isVisualAgent: false
         )
         rowCell.configure(
-            tab: oscWorkingClaude,
+            tab: terminalWorkingClaude,
             groupColor: nil,
             shortcutHint: nil,
             isIndented: true,
@@ -266,13 +274,91 @@ struct TabRailAgentResolverTests {
             spinnerFrameIndex: 0,
             onClose: {}
         )
-        #expect(rowCell.identityBadgeForTesting.agentSource == "claude")
-        #expect(rowCell.identityBadgeForTesting.visualStatus == .working)
-        #expect(rowCell.identityBadgeForTesting.isShowingOrbitalRingForTesting)
-        #expect(!rowCell.identityBadgeForTesting.isShowingCornerDotForTesting)
+        rowCell.layoutSubtreeIfNeeded()
+        let badge = rowCell.identityBadgeForTesting
+        #expect(badge.agentSource == "claude")
+        #expect(!badge.isVisualAgent)
+        #expect(badge.visualStatus == .working)
+        #expect(badge.isShowingTerminalStampForTesting)
+        #expect(badge.isShowingWorkingDotsForTesting)
+        #expect(!badge.isShowingCornerDotForTesting)
+        #expect(badge.terminalStampFrameForTesting.midX > badge.iconFrameForTesting.midX)
+        #expect(badge.workingDotsFrameForTesting.minY >= badge.iconFrameForTesting.maxY)
+        #expect(!badge.terminalStampFrameForTesting.intersects(badge.workingDotsFrameForTesting))
         #expect(rowCell.titleAttributedStringForTesting.string == "Fix sidebar layout")
 
-        // 3. Hibernated Cursor tab preserves its brand source AND shows moon corner symbol
+        // 3. Visual-mode working Claude tab -> pure brand icon (NO >_ stamp) + 3 dots below icon
+        let visualWorkingClaude = WindowTabsModel.Tab(
+            id: ObjectIdentifier(window),
+            title: "Design overflow sheet",
+            surfaceTitles: [],
+            isSelected: true,
+            hasBell: false,
+            hasAgentAttention: false,
+            tabColor: .none,
+            window: window,
+            pwd: "/tmp/adeck",
+            agentExecutionStatus: .working,
+            agentSource: "claude",
+            isVisualAgent: true
+        )
+        rowCell.configure(
+            tab: visualWorkingClaude,
+            groupColor: nil,
+            shortcutHint: nil,
+            isIndented: true,
+            isSubGroup: false,
+            isSelected: true,
+            isHovered: false,
+            insets: .init(),
+            spinnerFrameIndex: 0,
+            onClose: {}
+        )
+        rowCell.layoutSubtreeIfNeeded()
+        #expect(badge.agentSource == "claude")
+        #expect(badge.isVisualAgent)
+        #expect(badge.visualStatus == .working)
+        #expect(!badge.isShowingTerminalStampForTesting)
+        #expect(badge.isShowingWorkingDotsForTesting)
+        #expect(badge.workingDotsFrameForTesting.minY >= badge.iconFrameForTesting.maxY)
+
+        // 4. Terminal-mode Attention Claude -> bottom-LEFT red dot + bottom-RIGHT >_ stamp (zero overlap)
+        let terminalAttentionClaude = WindowTabsModel.Tab(
+            id: ObjectIdentifier(window),
+            title: "Approve shell command",
+            surfaceTitles: [],
+            isSelected: false,
+            hasBell: false,
+            hasAgentAttention: true,
+            tabColor: .none,
+            window: window,
+            pwd: "/tmp/adeck",
+            agentExecutionStatus: .waiting,
+            agentSource: "claude",
+            isVisualAgent: false
+        )
+        rowCell.configure(
+            tab: terminalAttentionClaude,
+            groupColor: nil,
+            shortcutHint: nil,
+            isIndented: true,
+            isSubGroup: false,
+            isSelected: false,
+            isHovered: false,
+            insets: .init(),
+            spinnerFrameIndex: 0,
+            onClose: {}
+        )
+        rowCell.layoutSubtreeIfNeeded()
+        #expect(badge.visualStatus == .attention)
+        #expect(badge.isShowingTerminalStampForTesting)
+        #expect(badge.isShowingCornerDotForTesting)
+        #expect(!badge.isShowingWorkingDotsForTesting)
+        #expect(badge.cornerDotFrameForTesting.midX < badge.iconFrameForTesting.midX)
+        #expect(badge.terminalStampFrameForTesting.midX > badge.iconFrameForTesting.midX)
+        #expect(!badge.cornerDotFrameForTesting.intersects(badge.terminalStampFrameForTesting))
+
+        // 5. Hibernated Terminal-mode Cursor tab preserves brand + >_ stamp AND bottom-left moon symbol
         let hibernatedCursor = WindowTabsModel.Tab(
             id: ObjectIdentifier(window),
             title: "Migrate tokens",
@@ -284,7 +370,8 @@ struct TabRailAgentResolverTests {
             window: window,
             pwd: "/tmp/adeck",
             isHibernated: true,
-            agentSource: "cursor"
+            agentSource: "cursor",
+            isVisualAgent: false
         )
         rowCell.configure(
             tab: hibernatedCursor,
@@ -298,14 +385,18 @@ struct TabRailAgentResolverTests {
             spinnerFrameIndex: 0,
             onClose: {}
         )
-        #expect(rowCell.identityBadgeForTesting.agentSource == "cursor")
-        #expect(rowCell.identityBadgeForTesting.visualStatus == .hibernated)
-        #expect(rowCell.identityBadgeForTesting.isShowingCornerSymbolForTesting)
+        rowCell.layoutSubtreeIfNeeded()
+        #expect(badge.agentSource == "cursor")
+        #expect(badge.visualStatus == .hibernated)
+        #expect(badge.isShowingTerminalStampForTesting)
+        #expect(badge.isShowingCornerSymbolForTesting)
 
-        // 4. Compact tile renders Agent brand icon and orbital ring when working
+        // 6. Compact tile renders >_ stamp for Terminal-mode and hides it for Visual-mode,
+        //    with under-icon 3 working dots when running
         let compactCell = VerticalCompactTabCellView(identifier: NSUserInterfaceItemIdentifier("TestCompact"))
+        compactCell.frame = NSRect(x: 0, y: 0, width: 54, height: 32)
         compactCell.configure(
-            tab: oscWorkingClaude,
+            tab: terminalWorkingClaude,
             groupColor: .systemTeal,
             shortcutHint: nil,
             isSubGroup: false,
@@ -314,10 +405,26 @@ struct TabRailAgentResolverTests {
             topGap: 0,
             bottomGap: 0
         )
+        compactCell.layoutSubtreeIfNeeded()
         #expect(compactCell.identityBadgeForTesting.agentSource == "claude")
         #expect(compactCell.identityBadgeForTesting.visualStatus == .working)
-        #expect(compactCell.identityBadgeForTesting.isShowingOrbitalRingForTesting)
+        #expect(compactCell.identityBadgeForTesting.isShowingTerminalStampForTesting)
+        #expect(compactCell.identityBadgeForTesting.isShowingWorkingDotsForTesting)
         #expect(compactCell.identityBadgeForTesting.displayedImageForTesting != nil)
+
+        compactCell.configure(
+            tab: visualWorkingClaude,
+            groupColor: .systemTeal,
+            shortcutHint: nil,
+            isSubGroup: false,
+            isSelected: true,
+            isHovered: false,
+            topGap: 0,
+            bottomGap: 0
+        )
+        compactCell.layoutSubtreeIfNeeded()
+        #expect(!compactCell.identityBadgeForTesting.isShowingTerminalStampForTesting)
+        #expect(compactCell.identityBadgeForTesting.isShowingWorkingDotsForTesting)
     }
 
     @Test func agentBrandIconImageRendersAllMajorBrandsInLightAndDarkModes() {

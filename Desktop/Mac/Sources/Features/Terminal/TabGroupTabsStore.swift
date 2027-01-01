@@ -306,7 +306,8 @@ final class TabGroupTabsStore: ObservableObject {
                         agentSessionTitle: old.agentSessionTitle,
                         agentExecutionStatus: old.agentExecutionStatus,
                         hasUnseenAgentCompletion: old.hasUnseenAgentCompletion,
-                        agentSource: old.agentSource
+                        agentSource: old.agentSource,
+                        isVisualAgent: old.isVisualAgent
                     )
                     changed = true
                 }
@@ -439,21 +440,28 @@ final class TabGroupTabsStore: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty == false
             let visualAgentSource = TabRailAgentResolver.visualAgentSource(for: visualPresentation)
+            let isFullTabVisual = visualPresentation != nil
+            let paneVisualSessions = controller?.paneVisualAgentSessions ?? [:]
             let liveSurfaceTitles: [WindowTabsModel.Tab.SurfaceTitle] = controller?.surfaceTree.map { surface in
                 let presentation = WindowTabsModel.agentPresentation(for: surface)
+                let paneVisualBinding = paneVisualSessions[surface.id]
+                let paneVisualSource = paneVisualBinding.flatMap {
+                    TabRailAgentResolver.normalizedCanonicalSource($0.record.source.id)
+                }
                 let fallbackSurfaceTitle = visualCreationTitle
                     ?? (surface.title.isEmpty ? String(localized: "Terminal") : surface.title)
                 let effectiveAgentTitle = visualCreationTitle == nil
                     ? (presentation.title ?? visualPendingAgentTitle)
                     : nil
-                let resolvedSurfaceSource = visualAgentSource ?? presentation.source
+                let resolvedSurfaceSource = visualAgentSource ?? paneVisualSource ?? presentation.source
                 return WindowTabsModel.Tab.SurfaceTitle(
                     id: surface.id,
                     title: fallbackSurfaceTitle,
                     isFocused: surface.id == focusedID,
                     agentSessionTitle: effectiveAgentTitle,
                     agentExecutionStatus: presentation.executionStatus,
-                    agentSource: resolvedSurfaceSource
+                    agentSource: resolvedSurfaceSource,
+                    isVisualAgent: isFullTabVisual || paneVisualBinding != nil
                 )
             } ?? []
             let deferredSurfaces = (controller as? TerminalController)?.deferredSurfaceMetadata ?? []
@@ -463,7 +471,8 @@ final class TabGroupTabsStore: ObservableObject {
                     title: visualCreationTitle ?? surface.title ?? String(localized: "Terminal"),
                     isFocused: surface.isFocused,
                     agentSource: visualAgentSource
-                        ?? TabRailAgentResolver.normalizedCanonicalSource(surface.resumeAgentID)
+                        ?? TabRailAgentResolver.normalizedCanonicalSource(surface.resumeAgentID),
+                    isVisualAgent: isFullTabVisual
                 )
             } : liveSurfaceTitles
             let activeSurface = controller?.focusedSurface ?? controller?.surfaceTree.first
@@ -475,6 +484,7 @@ final class TabGroupTabsStore: ObservableObject {
             let resolvedAgentSource = visualAgentSource
                 ?? focusedSurfaceEntry?.agentSource
                 ?? surfaceTitles.compactMap(\.agentSource).first
+            let resolvedIsVisualAgent = isFullTabVisual || (focusedSurfaceEntry?.isVisualAgent == true)
             let resolvedExecutionStatus: AgentTabExecutionStatus? = {
                 if case .streamingSession = visualPresentation {
                     return visualStreamingStatus
@@ -530,7 +540,8 @@ final class TabGroupTabsStore: ObservableObject {
                 agentSessionTitle: resolvedAgentTitle,
                 agentExecutionStatus: resolvedExecutionStatus,
                 hasUnseenAgentCompletion: resolvedHasUnseenCompletion,
-                agentSource: resolvedAgentSource
+                agentSource: resolvedAgentSource,
+                isVisualAgent: resolvedIsVisualAgent
             )
         }
 
@@ -618,10 +629,15 @@ final class TabGroupTabsStore: ObservableObject {
             let focusedPresentation = presentations.first(where: { $0.id == focusedID })?.presentation
                 ?? presentations.first?.presentation
             let visualAgentSource = TabRailAgentResolver.visualAgentSource(for: controller.visualAgentPresentation)
+            let isFullTabVisual = controller.visualAgentPresentation != nil
+            let paneVisualSessions = controller.paneVisualAgentSessions
+            let focusedPaneVisual = focusedID.flatMap { paneVisualSessions[$0] }
             let resolvedTabAgentTitle = (hasManualOverride || isVisualCreation) ? nil : focusedPresentation?.title
             let resolvedTabAgentSource = visualAgentSource
+                ?? focusedPaneVisual.flatMap { TabRailAgentResolver.normalizedCanonicalSource($0.record.source.id) }
                 ?? focusedPresentation?.source
                 ?? presentations.compactMap(\.presentation.source).first
+            let resolvedIsVisualAgent = isFullTabVisual || focusedPaneVisual != nil
             let resolvedTabExecutionStatus = WindowTabsModel.combinedExecutionStatus(
                 presentations.enumerated().map { idx, entry in
                     let rawTitle = idx < liveSurfaces.count ? liveSurfaces[idx].title : ""
@@ -637,6 +653,7 @@ final class TabGroupTabsStore: ObservableObject {
             }
             if resolvedTabAgentTitle != tab.agentSessionTitle
                 || resolvedTabAgentSource != tab.agentSource
+                || resolvedIsVisualAgent != tab.isVisualAgent
                 || resolvedTabExecutionStatus != tab.agentExecutionStatus
                 || resolvedHasUnseenCompletion != tab.hasUnseenAgentCompletion {
                 scheduleRebuild()

@@ -2,50 +2,70 @@
 import AdeckHUD
 import AppKit
 import QuartzCore
+import SwiftUI
 
 /// Reusable pure-AppKit leading icon & status composite view for left-sidebar
-/// tab rows and compact tiles (Scheme 1: Orbital Running Ring + Static Corner Badge).
+/// tab rows and compact tiles.
 ///
-/// Renders either a cached AI Coding Agent brand icon (`AgentBrandIconImage`) or
-/// the wireframe Terminal SF Symbol (`terminal`), paired with at most one visual
-/// status indicator:
-/// - `.working` -> GPU-composited green orbital ring wrapping the icon (zero occlusion)
-/// - `.attention` -> red corner dot with surface cutout halo
-/// - `.unseenOrBell` -> yellow/amber corner dot (`bellNSColor`) with surface cutout halo
-/// - `.hibernated` -> 48% dimmed icon + tiny indigo moon corner badge
-/// - `.restoredDeferred` -> 48% dimmed icon + tiny muted clock corner badge
-/// - `.tabColorAccent` -> subtle custom tab-color corner dot
-/// - `.idle` -> pure identity icon only
+/// Separates identity, surface mode (Terminal vs. Visual Agent), and live status
+/// with zero overlap across three dedicated anchors:
+/// - **Center icon**: Cached AI Coding Agent brand icon (`AgentBrandIconImage`) or
+///   wireframe Terminal SF Symbol (`terminal`).
+/// - **Bottom-right (`>_` micro-stamp)**: Shown on Terminal-mode Agents
+///   (`agentSource != nil && !isVisualAgent`) so users can distinguish CLI Agents
+///   running in native terminals from Visual Agent sessions (clean brand icon) and
+///   plain shells (wireframe terminal icon).
+/// - **Directly below icon (3-dot whisper wave)**: Calm GPU-composited opacity wave
+///   for `.working` tabs (no spinning halo, honors Reduce Motion).
+/// - **Bottom-left corner badge** (expanded rows): Static red dot (`.attention`),
+///   yellow/amber dot (`.unseenOrBell`), custom tab-color dot, or indigo moon /
+///   muted clock for reclaimed tabs.
 @MainActor
 final class TabRailIdentityBadgeView: NSView {
     enum Style {
-        /// Expanded sidebar row (`18x18` layout frame; `14x14` resting icon).
+        /// Expanded sidebar row (`18x22` layout frame inside a `25pt` row; `14x14` resting icon).
         case expandedRow
-        /// Compact collapsed rail tile (`22x22` layout frame; `16x16` resting icon,
-        /// delegating static corner dots to the outer tile's top-right status dot).
+        /// Compact collapsed rail tile (`26x26` / `22x22` layout frame inside a `32pt` / `28pt` tile;
+        /// delegates static corner dots to the outer tile's corner status dot).
         case compactTile(isSubGroup: Bool)
     }
 
     private let iconImageView = NSImageView(frame: .zero)
-    private let orbitalContainerLayer = CALayer()
-    private let orbitalTrackLayer = CAShapeLayer()
-    private let orbitalArcLayer = CAShapeLayer()
+
+    // Bottom-right `>_` micro-stamp for Terminal-mode Agents.
+    private let terminalStampLayer = CALayer()
+    private let terminalStampGlyphLayer = CAShapeLayer()
+
+    // Calm 3-dot whisper wave positioned directly below the icon when `.working`.
+    private let whisperDotsContainerLayer = CALayer()
+    private let whisperDotLayers: [CALayer] = (0..<3).map { _ in CALayer() }
+
+    // Bottom-left static status dot / reclaimed micro-symbol (expanded rows).
     private let cornerDotLayer = CALayer()
     private let cornerBadgeBackdrop = NSView(frame: .zero)
     private let cornerBadgeSymbol = NSImageView(frame: .zero)
 
     private var style: Style
     private(set) var agentSource: String?
+    private(set) var isVisualAgent = false
     private(set) var visualStatus: TabRailVisualStatus = .idle
     private var isSelectedVisual = false
     private var tabColor: TerminalTabColor = .none
     private var compactSelectedTint: NSColor?
-    private var isOrbitalAnimating = false
+    private var isWhisperAnimating = false
 
-    private static let orbitalAnimationKey = "adeck.tabRail.orbitalSpin"
+    private static let whisperAnimationKey = "adeck.tabRail.whisperDotPulse"
+    private static let whisperDuration: CFTimeInterval = 1.65
+    private static let whisperStagger: CFTimeInterval = 0.26
 
-    var isShowingOrbitalRingForTesting: Bool {
-        !orbitalContainerLayer.isHidden
+    // MARK: - Testing Accessors
+
+    var isShowingWorkingDotsForTesting: Bool {
+        !whisperDotsContainerLayer.isHidden
+    }
+
+    var isShowingTerminalStampForTesting: Bool {
+        !terminalStampLayer.isHidden
     }
 
     var isShowingCornerDotForTesting: Bool {
@@ -56,9 +76,27 @@ final class TabRailIdentityBadgeView: NSView {
         !cornerBadgeBackdrop.isHidden
     }
 
+    var iconFrameForTesting: CGRect {
+        iconImageView.frame
+    }
+
+    var terminalStampFrameForTesting: CGRect {
+        terminalStampLayer.frame
+    }
+
+    var cornerDotFrameForTesting: CGRect {
+        cornerDotLayer.frame
+    }
+
+    var workingDotsFrameForTesting: CGRect {
+        whisperDotsContainerLayer.frame
+    }
+
     var displayedImageForTesting: NSImage? {
         iconImageView.image
     }
+
+    // MARK: - Lifecycle
 
     init(style: Style = .expandedRow) {
         self.style = style
@@ -66,16 +104,22 @@ final class TabRailIdentityBadgeView: NSView {
         wantsLayer = true
         layer?.masksToBounds = false
 
-        orbitalContainerLayer.isHidden = true
-        orbitalTrackLayer.fillColor = NSColor.clear.cgColor
-        orbitalArcLayer.fillColor = NSColor.clear.cgColor
-        orbitalArcLayer.lineCap = .round
-        orbitalContainerLayer.addSublayer(orbitalTrackLayer)
-        orbitalContainerLayer.addSublayer(orbitalArcLayer)
-        layer?.addSublayer(orbitalContainerLayer)
-
         iconImageView.imageScaling = .scaleProportionallyDown
         addSubview(iconImageView)
+
+        terminalStampLayer.isHidden = true
+        terminalStampLayer.cornerCurve = .continuous
+        terminalStampGlyphLayer.fillColor = NSColor.clear.cgColor
+        terminalStampGlyphLayer.lineCap = .round
+        terminalStampGlyphLayer.lineJoin = .round
+        terminalStampLayer.addSublayer(terminalStampGlyphLayer)
+        layer?.addSublayer(terminalStampLayer)
+
+        whisperDotsContainerLayer.isHidden = true
+        for dot in whisperDotLayers {
+            whisperDotsContainerLayer.addSublayer(dot)
+        }
+        layer?.addSublayer(whisperDotsContainerLayer)
 
         cornerDotLayer.isHidden = true
         layer?.addSublayer(cornerDotLayer)
@@ -98,7 +142,7 @@ final class TabRailIdentityBadgeView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
-            stopOrbitalAnimation()
+            stopWhisperAnimation()
         } else {
             refreshAppearance()
         }
@@ -109,9 +153,12 @@ final class TabRailIdentityBadgeView: NSView {
         refreshAppearance()
     }
 
+    // MARK: - Configuration
+
     func configure(
         style: Style? = nil,
         agentSource: String?,
+        isVisualAgent: Bool = false,
         visualStatus: TabRailVisualStatus,
         isSelected: Bool,
         tabColor: TerminalTabColor,
@@ -121,6 +168,7 @@ final class TabRailIdentityBadgeView: NSView {
             self.style = style
         }
         self.agentSource = agentSource
+        self.isVisualAgent = isVisualAgent
         self.visualStatus = visualStatus
         self.isSelectedVisual = isSelected
         self.tabColor = tabColor
@@ -150,11 +198,19 @@ final class TabRailIdentityBadgeView: NSView {
             let isReclaimed = visualStatus == .hibernated || visualStatus == .restoredDeferred
 
             updateIconImage(isDark: isDark, isWorking: isWorking, isReclaimed: isReclaimed)
+            updateTerminalStamp(isDark: isDark, isReclaimed: isReclaimed)
             updateStatusOverlays(isDark: isDark, isWorking: isWorking)
 
             CATransaction.commit()
         }
         needsLayout = true
+    }
+
+    // MARK: - Appearance Helpers
+
+    private var showsTerminalAgentStamp: Bool {
+        guard let source = agentSource, !source.isEmpty else { return false }
+        return !isVisualAgent
     }
 
     private func updateIconImage(isDark: Bool, isWorking: Bool, isReclaimed: Bool) {
@@ -171,10 +227,10 @@ final class TabRailIdentityBadgeView: NSView {
             let symbolPointSize: CGFloat
             switch style {
             case .expandedRow:
-                symbolPointSize = isWorking ? 9.5 : 11.5
+                symbolPointSize = isWorking ? 10.5 : 11.5
             case .compactTile(let isSubGroup):
                 if isWorking {
-                    symbolPointSize = isSubGroup ? 9.5 : 11.0
+                    symbolPointSize = isSubGroup ? 10.0 : 11.5
                 } else {
                     symbolPointSize = isSubGroup ? 11.0 : 12.5
                 }
@@ -200,20 +256,50 @@ final class TabRailIdentityBadgeView: NSView {
         iconImageView.alphaValue = isReclaimed ? 0.48 : 1.0
     }
 
-    private func updateStatusOverlays(isDark: Bool, isWorking: Bool) {
-        let ringColor = TabRailAdaptiveColor.runningGreenNSColor
-        orbitalContainerLayer.isHidden = !isWorking
-        orbitalTrackLayer.strokeColor = ringColor.withAlphaComponent(isDark ? 0.24 : 0.22).cgColor
-        orbitalArcLayer.strokeColor = ringColor.cgColor
+    private func updateTerminalStamp(isDark: Bool, isReclaimed: Bool) {
+        guard showsTerminalAgentStamp else {
+            terminalStampLayer.isHidden = true
+            return
+        }
+        terminalStampLayer.isHidden = false
+        terminalStampLayer.opacity = isReclaimed ? 0.55 : 1.0
 
-        if isWorking && window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            startOrbitalAnimationIfNeeded()
-        } else {
-            stopOrbitalAnimation()
+        let bgColor = isDark
+            ? NSColor(srgbRed: 0.149, green: 0.165, blue: 0.200, alpha: 1.0)
+            : NSColor(srgbRed: 0.200, green: 0.255, blue: 0.333, alpha: 1.0)
+        let glyphColor = isDark
+            ? NSColor.white.withAlphaComponent(0.90)
+            : NSColor.white
+
+        terminalStampLayer.backgroundColor = bgColor.cgColor
+        terminalStampLayer.borderWidth = 1.1
+        terminalStampLayer.borderColor = resolvedCutoutCGColor(isDark: isDark)
+        terminalStampGlyphLayer.strokeColor = glyphColor.cgColor
+    }
+
+    private func updateStatusOverlays(isDark: Bool, isWorking: Bool) {
+        let dotColor = TabRailAdaptiveColor.runningGreenNSColor.cgColor
+        whisperDotsContainerLayer.isHidden = !isWorking
+        for dot in whisperDotLayers {
+            dot.backgroundColor = dotColor
         }
 
-        // Compact tiles display static status dots on the outer tile's top-right corner,
-        // so only expanded rows draw bottom-right corner badges directly on the icon.
+        if isWorking {
+            if window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                startWhisperAnimationIfNeeded()
+            } else {
+                stopWhisperAnimation()
+                let staticOpacities: [Float] = [0.42, 0.72, 0.96]
+                for (idx, dot) in whisperDotLayers.enumerated() {
+                    dot.opacity = staticOpacities[idx]
+                }
+            }
+        } else {
+            stopWhisperAnimation()
+        }
+
+        // Compact tiles display static status dots on the outer tile's corner,
+        // so only expanded rows draw bottom-left corner badges directly on the icon.
         guard case .expandedRow = style else {
             cornerDotLayer.isHidden = true
             cornerBadgeBackdrop.isHidden = true
@@ -242,7 +328,7 @@ final class TabRailIdentityBadgeView: NSView {
             cornerBadgeBackdrop.isHidden = false
             cornerBadgeBackdrop.layer?.backgroundColor = cutoutColor
             cornerBadgeSymbol.image = NSImage(systemSymbolName: "moon.zzz.fill", accessibilityDescription: nil)
-            cornerBadgeSymbol.symbolConfiguration = .init(pointSize: 6.5, weight: .semibold)
+            cornerBadgeSymbol.symbolConfiguration = .init(pointSize: 6.0, weight: .semibold)
             cornerBadgeSymbol.contentTintColor = .systemIndigo
 
         case .restoredDeferred:
@@ -250,7 +336,7 @@ final class TabRailIdentityBadgeView: NSView {
             cornerBadgeBackdrop.isHidden = false
             cornerBadgeBackdrop.layer?.backgroundColor = cutoutColor
             cornerBadgeSymbol.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
-            cornerBadgeSymbol.symbolConfiguration = .init(pointSize: 6.5, weight: .semibold)
+            cornerBadgeSymbol.symbolConfiguration = .init(pointSize: 6.0, weight: .semibold)
             cornerBadgeSymbol.contentTintColor = (tabColor.adaptiveGroupColor ?? .secondaryLabelColor)
                 .withAlphaComponent(0.9)
 
@@ -274,10 +360,10 @@ final class TabRailIdentityBadgeView: NSView {
     private func resolvedIconPointSize(isWorking: Bool) -> CGFloat {
         switch style {
         case .expandedRow:
-            return isWorking ? 11.0 : 14.0
+            return isWorking ? 13.0 : 14.0
         case .compactTile(let isSubGroup):
             if isWorking {
-                return isSubGroup ? 11.5 : 13.5
+                return isSubGroup ? 12.5 : 14.5
             }
             return isSubGroup ? 14.0 : 16.0
         }
@@ -289,29 +375,50 @@ final class TabRailIdentityBadgeView: NSView {
                 ? NSColor(srgbRed: 0.11, green: 0.12, blue: 0.14, alpha: 1)
                 : NSColor(srgbRed: 0.93, green: 0.93, blue: 0.95, alpha: 1))
         if isSelectedVisual {
-            let accent = AdeckHighlight.nsAccent.usingColorSpace(.sRGB) ?? base
-            return (base.blended(withFraction: 0.14, of: accent) ?? base).cgColor
+            let tint: NSColor
+            if case .compactTile = style, let compactTint = compactSelectedTint?.usingColorSpace(.sRGB) {
+                tint = compactTint
+            } else {
+                tint = AdeckHighlight.nsAccent.usingColorSpace(.sRGB) ?? base
+            }
+            return (base.blended(withFraction: 0.16, of: tint) ?? base).cgColor
         }
         return base.cgColor
     }
 
-    private func startOrbitalAnimationIfNeeded() {
-        guard !isOrbitalAnimating else { return }
-        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-        spin.fromValue = 0.0
-        spin.toValue = CGFloat.pi * 2.0
-        spin.duration = 0.9
-        spin.repeatCount = .infinity
-        spin.isRemovedOnCompletion = false
-        orbitalContainerLayer.add(spin, forKey: Self.orbitalAnimationKey)
-        isOrbitalAnimating = true
+    private func startWhisperAnimationIfNeeded() {
+        guard !isWhisperAnimating else { return }
+        let ease = CAMediaTimingFunction(name: .easeInEaseOut)
+        let linear = CAMediaTimingFunction(name: .linear)
+
+        for (idx, dot) in whisperDotLayers.enumerated() {
+            let pulse = CAKeyframeAnimation(keyPath: "opacity")
+            pulse.values = [0.24, 0.96, 0.24, 0.24]
+            pulse.keyTimes = [0.0, 0.35, 0.80, 1.0]
+            pulse.timingFunctions = [ease, ease, linear]
+            pulse.duration = Self.whisperDuration
+            pulse.repeatCount = .infinity
+            pulse.isRemovedOnCompletion = false
+            // Shift each subsequent dot forward in phase so the wave flows left-to-right
+            // immediately on frame 0 without an initial freeze.
+            let phaseDelay = Self.whisperStagger * Double(idx)
+            pulse.timeOffset = phaseDelay == 0 ? 0 : (Self.whisperDuration - phaseDelay)
+            dot.opacity = 0.24
+            dot.add(pulse, forKey: Self.whisperAnimationKey)
+        }
+        isWhisperAnimating = true
     }
 
-    private func stopOrbitalAnimation() {
-        guard isOrbitalAnimating else { return }
-        orbitalContainerLayer.removeAnimation(forKey: Self.orbitalAnimationKey)
-        isOrbitalAnimating = false
+    private func stopWhisperAnimation() {
+        guard isWhisperAnimating else { return }
+        for dot in whisperDotLayers {
+            dot.removeAnimation(forKey: Self.whisperAnimationKey)
+            dot.opacity = 1.0
+        }
+        isWhisperAnimating = false
     }
+
+    // MARK: - Layout
 
     override func layout() {
         super.layout()
@@ -320,64 +427,85 @@ final class TabRailIdentityBadgeView: NSView {
 
         let isWorking = visualStatus == .working
         let iconDim = resolvedIconPointSize(isWorking: isWorking)
-        iconImageView.frame = CGRect(
-            x: floor((b.width - iconDim) * 0.5),
-            y: floor((b.height - iconDim) * 0.5),
-            width: iconDim,
-            height: iconDim
-        )
+        let iconX = floor((b.width - iconDim) * 0.5)
+        let iconY: CGFloat
+        if isWorking {
+            switch style {
+            case .expandedRow:
+                iconY = 1.0
+            case .compactTile(let isSubGroup):
+                iconY = isSubGroup ? 1.5 : 2.5
+            }
+        } else {
+            iconY = floor((b.height - iconDim) * 0.5)
+        }
+        let iconFrame = CGRect(x: iconX, y: iconY, width: iconDim, height: iconDim)
+        iconImageView.frame = iconFrame
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        orbitalContainerLayer.bounds = CGRect(x: 0, y: 0, width: b.width, height: b.height)
-        orbitalContainerLayer.position = CGPoint(x: b.midX, y: b.midY)
-
-        let lineWidth: CGFloat
+        // 1. Bottom-right `>_` micro-stamp (Terminal-mode Agents only)
+        let stampW: CGFloat
+        let stampH: CGFloat
         switch style {
-        case .expandedRow: lineWidth = 1.4
-        case .compactTile: lineWidth = 1.55
+        case .expandedRow:
+            stampW = isWorking ? 9.5 : 10.0
+            stampH = isWorking ? 7.0 : 7.5
+        case .compactTile(let isSubGroup):
+            stampW = isSubGroup ? 9.0 : 10.0
+            stampH = isSubGroup ? 6.5 : 7.5
         }
-        let ringRadius = min(b.width, b.height) * 0.5 - lineWidth * 0.5
-        let center = CGPoint(x: b.width * 0.5, y: b.height * 0.5)
-
-        let trackPath = CGMutablePath()
-        trackPath.addArc(
-            center: center,
-            radius: max(1, ringRadius),
-            startAngle: 0,
-            endAngle: CGFloat.pi * 2.0,
-            clockwise: false
+        let stampFrame = CGRect(
+            x: iconFrame.maxX - stampW + 3.0,
+            y: iconFrame.maxY - stampH + (isWorking ? 1.0 : 1.5),
+            width: stampW,
+            height: stampH
         )
-        orbitalTrackLayer.frame = orbitalContainerLayer.bounds
-        orbitalTrackLayer.lineWidth = lineWidth
-        orbitalTrackLayer.path = trackPath
+        terminalStampLayer.frame = stampFrame
+        terminalStampLayer.cornerRadius = 2.2
+        terminalStampGlyphLayer.frame = terminalStampLayer.bounds
+        terminalStampGlyphLayer.lineWidth = 1.1
+        terminalStampGlyphLayer.path = Self.makeMicroPromptPath(in: terminalStampLayer.bounds)
 
-        let arcPath = CGMutablePath()
-        arcPath.addArc(
-            center: center,
-            radius: max(1, ringRadius),
-            startAngle: -.pi * 0.5,
-            endAngle: -.pi * 0.5 + CGFloat.pi * 0.68,
-            clockwise: false
-        )
-        orbitalArcLayer.frame = orbitalContainerLayer.bounds
-        orbitalArcLayer.lineWidth = lineWidth
-        orbitalArcLayer.path = arcPath
+        // 2. Directly below icon: 3 green whisper dots when `.working`
+        let dotD: CGFloat
+        let dotGap: CGFloat
+        let underGap: CGFloat
+        switch style {
+        case .expandedRow:
+            dotD = 2.5
+            dotGap = 2.1
+            underGap = 3.5
+        case .compactTile(let isSubGroup):
+            dotD = isSubGroup ? 2.3 : 2.6
+            dotGap = isSubGroup ? 2.0 : 2.3
+            underGap = isSubGroup ? 3.0 : 3.5
+        }
+        let dotsTotalW = dotD * 3 + dotGap * 2
+        let dotsX = floor((b.width - dotsTotalW) * 0.5)
+        let dotsY = min(b.height - dotD, iconFrame.maxY + underGap)
+        whisperDotsContainerLayer.frame = CGRect(x: dotsX, y: dotsY, width: dotsTotalW, height: dotD)
+        for (idx, dot) in whisperDotLayers.enumerated() {
+            dot.frame = CGRect(x: CGFloat(idx) * (dotD + dotGap), y: 0, width: dotD, height: dotD)
+            dot.cornerRadius = dotD * 0.5
+        }
 
-        let dotSize: CGFloat = visualStatus == .tabColorAccent ? 5.5 : 6.5
+        // 3. Bottom-left static status dot (expanded rows) — opposite corner from `>_` stamp
+        let cornerDotSize: CGFloat = visualStatus == .tabColorAccent ? 5.5 : 6.5
         cornerDotLayer.frame = CGRect(
-            x: b.width - dotSize + 0.5,
-            y: b.height - dotSize + 0.5,
-            width: dotSize,
-            height: dotSize
+            x: iconFrame.minX - 2.0,
+            y: iconFrame.maxY - cornerDotSize + 1.5,
+            width: cornerDotSize,
+            height: cornerDotSize
         )
-        cornerDotLayer.cornerRadius = dotSize * 0.5
+        cornerDotLayer.cornerRadius = cornerDotSize * 0.5
 
-        let badgeSize: CGFloat = 9.5
+        // 4. Bottom-left reclaimed micro-symbol (moon / clock)
+        let badgeSize: CGFloat = 8.5
         cornerBadgeBackdrop.frame = CGRect(
-            x: b.width - badgeSize + 1.0,
-            y: b.height - badgeSize + 1.0,
+            x: iconFrame.minX - 2.5,
+            y: iconFrame.maxY - badgeSize + 1.5,
             width: badgeSize,
             height: badgeSize
         )
@@ -385,6 +513,59 @@ final class TabRailIdentityBadgeView: NSView {
         cornerBadgeSymbol.frame = cornerBadgeBackdrop.bounds.insetBy(dx: 1.0, dy: 1.0)
 
         CATransaction.commit()
+    }
+
+    private static func makeMicroPromptPath(in bounds: CGRect) -> CGPath {
+        let w = bounds.width
+        let h = bounds.height
+        let path = CGMutablePath()
+        // Crisp `>` chevron
+        path.move(to: CGPoint(x: w * 0.24, y: h * 0.28))
+        path.addLine(to: CGPoint(x: w * 0.45, y: h * 0.50))
+        path.addLine(to: CGPoint(x: w * 0.24, y: h * 0.72))
+        // Crisp `_` underscore
+        path.move(to: CGPoint(x: w * 0.54, y: h * 0.72))
+        path.addLine(to: CGPoint(x: w * 0.78, y: h * 0.72))
+        return path
+    }
+}
+
+/// SwiftUI mirror of the crisp bottom-right `>_` micro-stamp rendered on
+/// Terminal-mode Agent rows in `TabRailIdentityBadgeView`.
+struct TabRailTerminalMicroStampView: View {
+    let isSelected: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let bg = isDark
+            ? Color(red: 0.149, green: 0.165, blue: 0.200)
+            : Color(red: 0.200, green: 0.255, blue: 0.333)
+        let cutout = isSelected
+            ? Color(nsColor: .underPageBackgroundColor).opacity(0.95)
+            : Color(nsColor: .underPageBackgroundColor)
+
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            var path = Path()
+            path.move(to: CGPoint(x: w * 0.24, y: h * 0.28))
+            path.addLine(to: CGPoint(x: w * 0.45, y: h * 0.50))
+            path.addLine(to: CGPoint(x: w * 0.24, y: h * 0.72))
+            path.move(to: CGPoint(x: w * 0.54, y: h * 0.72))
+            path.addLine(to: CGPoint(x: w * 0.78, y: h * 0.72))
+            context.stroke(
+                path,
+                with: .color(.white.opacity(isDark ? 0.90 : 1.0)),
+                style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .frame(width: 10, height: 7.5)
+        .background(bg, in: RoundedRectangle(cornerRadius: 2.2, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 2.2, style: .continuous)
+                .stroke(cutout, lineWidth: 1.1)
+        )
     }
 }
 #endif

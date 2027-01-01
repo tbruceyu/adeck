@@ -27,6 +27,9 @@ final class WindowTabsModel: ObservableObject {
             /// Canonical Agent brand source (e.g. `"claude"`, `"codex"`, `"antigravity"`),
             /// or `nil` when this pane is a plain shell / terminal.
             var agentSource: String?
+            /// True when this pane is currently rendered in Visual Agent mode rather than
+            /// a live terminal canvas.
+            var isVisualAgent: Bool = false
             /// True when any hook-tracked agent session in this tab finished a turn
             /// while the tab was unfocused and has not yet been viewed.
             var hasUnseenAgentCompletion: Bool = false
@@ -104,6 +107,10 @@ final class WindowTabsModel: ObservableObject {
         /// Canonical Agent brand source for this tab's focused/primary pane
         /// (e.g. `"claude"`, `"codex"`, `"antigravity"`), or `nil` for a terminal tab.
         var agentSource: String? = nil
+        /// True when the tab (or its focused split pane) is currently rendered in
+        /// Visual Agent mode (`visualAgentPresentation` / `paneVisualAgentSessions`),
+        /// false when running directly inside a native terminal canvas.
+        var isVisualAgent: Bool = false
 
         var residencyState: ResidencyState {
             if isHibernated { return .hibernated }
@@ -1426,30 +1433,35 @@ private struct VerticalTabRailContent: View {
                     tabColor: tab.tabColor
                 )
                 let compactIconSize: CGFloat = size < 30 ? 14 : 16
-                ZStack {
-                    if let source = tab.agentSource, !source.isEmpty {
-                        AgentBrandIcon(
-                            source: source,
-                            size: compactVisualStatus == .working ? compactIconSize - 2.5 : compactIconSize
-                        )
-                    } else {
-                        Image(systemName: "terminal")
-                            .font(.system(
-                                size: size < 30 ? 11 : TabRailCompactMetrics.iconFontSize,
-                                weight: isEffectivelySelected ? .semibold : .regular))
-                            .foregroundStyle(iconColor)
-                    }
-                    if compactVisualStatus == .working {
-                        Circle()
-                            .stroke(TabRailAdaptiveColor.runningGreenColor.opacity(0.24), lineWidth: 1.5)
-                            .frame(width: size < 30 ? 19 : 22, height: size < 30 ? 19 : 22)
-                        Circle()
-                            .trim(from: 0, to: 0.34)
-                            .stroke(
-                                TabRailAdaptiveColor.runningGreenColor,
-                                style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
+                let isCompactWorking = compactVisualStatus == .working
+                let showCompactTerminalStamp = (tab.agentSource?.isEmpty == false) && !tab.isVisualAgent
+                VStack(spacing: size < 30 ? 2.5 : 3.0) {
+                    ZStack(alignment: .bottomTrailing) {
+                        if let source = tab.agentSource, !source.isEmpty {
+                            AgentBrandIcon(
+                                source: source,
+                                size: isCompactWorking ? compactIconSize - 1.5 : compactIconSize
                             )
-                            .frame(width: size < 30 ? 19 : 22, height: size < 30 ? 19 : 22)
+                        } else {
+                            Image(systemName: "terminal")
+                                .font(.system(
+                                    size: size < 30 ? 11 : TabRailCompactMetrics.iconFontSize,
+                                    weight: isEffectivelySelected ? .semibold : .regular))
+                                .foregroundStyle(iconColor)
+                        }
+                        if showCompactTerminalStamp {
+                            TabRailTerminalMicroStampView(isSelected: isEffectivelySelected)
+                                .offset(x: 2.5, y: 1.5)
+                        }
+                    }
+                    if isCompactWorking {
+                        HStack(spacing: 2) {
+                            ForEach(0..<3, id: \.self) { idx in
+                                Circle()
+                                    .fill(TabRailAdaptiveColor.runningGreenColor.opacity(idx == 1 ? 0.85 : 0.45))
+                                    .frame(width: 2.5, height: 2.5)
+                            }
+                        }
                     }
                 }
                 .opacity((hint == nil ? 1.0 : 0.18) * (tab.isReclaimed ? 0.48 : 1.0))
@@ -2056,6 +2068,7 @@ private struct VerticalTabRailContent: View {
                 text: overrideTitle,
                 isFocused: true,
                 agentSource: tab.agentSource,
+                isVisualAgent: tab.isVisualAgent,
                 synthesizedStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: tab.title,
                     hookExecutionStatus: tab.agentExecutionStatus
@@ -2069,6 +2082,7 @@ private struct VerticalTabRailContent: View {
                 text: TabRailAgentResolver.railRowDisplayTitle(tab.title, agentSessionTitle: tab.agentSessionTitle),
                 isFocused: true,
                 agentSource: surfaceTitles.first?.agentSource ?? tab.agentSource,
+                isVisualAgent: tab.isVisualAgent || surfaceTitles.first?.isVisualAgent == true,
                 synthesizedStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: surfaceTitles.first?.title ?? tab.title,
                     hookExecutionStatus: tab.agentExecutionStatus ?? surfaceTitles.first?.agentExecutionStatus
@@ -2084,6 +2098,7 @@ private struct VerticalTabRailContent: View {
                     agentSessionTitle: surfaceTitle.agentSessionTitle),
                 isFocused: surfaceTitle.id == focusedID,
                 agentSource: surfaceTitle.agentSource,
+                isVisualAgent: surfaceTitle.isVisualAgent,
                 synthesizedStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: surfaceTitle.title,
                     hookExecutionStatus: surfaceTitle.agentExecutionStatus
@@ -4183,6 +4198,7 @@ private struct TabRow: View {
         let text: String
         let isFocused: Bool
         var agentSource: String?
+        var isVisualAgent: Bool = false
         var synthesizedStatus: AgentTabExecutionStatus?
     }
 
@@ -4283,71 +4299,91 @@ private struct TabRow: View {
             : (tab.agentSource ?? displayTitles.first?.agentSource)
     }
 
+    private var leadingIsVisualAgent: Bool {
+        displayTitles.count > 1
+            ? (displayTitles.first?.isVisualAgent ?? tab.isVisualAgent)
+            : (tab.isVisualAgent || displayTitles.first?.isVisualAgent == true)
+    }
+
     @ViewBuilder
     private var leadingIndicator: some View {
         let status = resolvedVisualStatus
         let isWorking = status == .working
         let isReclaimed = status == .hibernated || status == .restoredDeferred
-        ZStack {
-            if isWorking {
-                Circle()
-                    .stroke(TabRailAdaptiveColor.runningGreenColor.opacity(0.24), lineWidth: 1.4)
-                    .frame(width: 17, height: 17)
-                Circle()
-                    .trim(from: 0, to: 0.34)
-                    .stroke(
-                        TabRailAdaptiveColor.runningGreenColor,
-                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
-                    )
-                    .frame(width: 17, height: 17)
+        let showsTerminalStamp = (leadingAgentSource?.isEmpty == false) && !leadingIsVisualAgent
+
+        VStack(spacing: 2.5) {
+            ZStack {
+                if let source = leadingAgentSource, !source.isEmpty {
+                    AgentBrandIcon(source: source, size: isWorking ? 13 : 14)
+                        .opacity(isReclaimed ? 0.48 : 1.0)
+                } else {
+                    Image(systemName: "terminal")
+                        .font(.system(size: isWorking ? 10.5 : 11.5, weight: isEffectivelySelected ? .medium : .regular))
+                        .foregroundStyle(isEffectivelySelected ? AdeckHighlight.foreground : Color.secondary.opacity(0.82))
+                        .opacity(isReclaimed ? 0.48 : 1.0)
+                }
+            }
+            .frame(width: isWorking ? 13 : 14, height: isWorking ? 13 : 14)
+            .overlay(alignment: .bottomTrailing) {
+                if showsTerminalStamp {
+                    TabRailTerminalMicroStampView(isSelected: isEffectivelySelected)
+                        .opacity(isReclaimed ? 0.55 : 1.0)
+                        .offset(x: 3, y: 1.5)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                switch status {
+                case .attention:
+                    Circle()
+                        .fill(TabRailAdaptiveColor.attentionRedColor)
+                        .frame(width: 6.5, height: 6.5)
+                        .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.2))
+                        .offset(x: -2, y: 1.5)
+                case .unseenOrBell:
+                    Circle()
+                        .fill(TabRailAdaptiveColor.bellColor)
+                        .frame(width: 6.5, height: 6.5)
+                        .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.2))
+                        .offset(x: -2, y: 1.5)
+                case .hibernated:
+                    Image(systemName: "moon.zzz.fill")
+                        .font(.system(size: 6.0, weight: .semibold))
+                        .foregroundStyle(Color.indigo)
+                        .frame(width: 8.5, height: 8.5)
+                        .background(Color(nsColor: .underPageBackgroundColor), in: Circle())
+                        .offset(x: -2.5, y: 1.5)
+                case .restoredDeferred:
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 6.0, weight: .semibold))
+                        .foregroundStyle(reclaimedSymbolColor)
+                        .frame(width: 8.5, height: 8.5)
+                        .background(Color(nsColor: .underPageBackgroundColor), in: Circle())
+                        .offset(x: -2.5, y: 1.5)
+                case .tabColorAccent:
+                    if let color = tab.tabColor.adaptiveGroupColor {
+                        Circle()
+                            .fill(Color(nsColor: color))
+                            .frame(width: 5.5, height: 5.5)
+                            .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.1))
+                            .offset(x: -2, y: 1.5)
+                    }
+                case .working, .idle:
+                    EmptyView()
+                }
             }
 
-            if let source = leadingAgentSource, !source.isEmpty {
-                AgentBrandIcon(source: source, size: isWorking ? 11 : 14)
-                    .opacity(isReclaimed ? 0.48 : 1.0)
-            } else {
-                Image(systemName: "terminal")
-                    .font(.system(size: isWorking ? 9.5 : 11.5, weight: isEffectivelySelected ? .medium : .regular))
-                    .foregroundStyle(isEffectivelySelected ? AdeckHighlight.foreground : Color.secondary.opacity(0.82))
-                    .opacity(isReclaimed ? 0.48 : 1.0)
-            }
-        }
-        .frame(width: 18, height: 18)
-        .overlay(alignment: .bottomTrailing) {
-            switch status {
-            case .attention:
-                Circle()
-                    .fill(TabRailAdaptiveColor.attentionRedColor)
-                    .frame(width: 6.5, height: 6.5)
-                    .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.2))
-            case .unseenOrBell:
-                Circle()
-                    .fill(TabRailAdaptiveColor.bellColor)
-                    .frame(width: 6.5, height: 6.5)
-                    .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.2))
-            case .hibernated:
-                Image(systemName: "moon.zzz.fill")
-                    .font(.system(size: 6.5, weight: .semibold))
-                    .foregroundStyle(Color.indigo)
-                    .frame(width: 9.5, height: 9.5)
-                    .background(Color(nsColor: .underPageBackgroundColor), in: Circle())
-            case .restoredDeferred:
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 6.5, weight: .semibold))
-                    .foregroundStyle(reclaimedSymbolColor)
-                    .frame(width: 9.5, height: 9.5)
-                    .background(Color(nsColor: .underPageBackgroundColor), in: Circle())
-            case .tabColorAccent:
-                if let color = tab.tabColor.adaptiveGroupColor {
-                    Circle()
-                        .fill(Color(nsColor: color))
-                        .frame(width: 5.5, height: 5.5)
-                        .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.1))
+            if isWorking {
+                HStack(spacing: 2.1) {
+                    ForEach(0..<3, id: \.self) { idx in
+                        Circle()
+                            .fill(TabRailAdaptiveColor.runningGreenColor.opacity(idx == 1 ? 0.85 : 0.45))
+                            .frame(width: 2.5, height: 2.5)
+                    }
                 }
-            case .working, .idle:
-                EmptyView()
             }
         }
+        .frame(width: 18, height: 22)
     }
 
     private func reclaimedBadge(title: String) -> some View {

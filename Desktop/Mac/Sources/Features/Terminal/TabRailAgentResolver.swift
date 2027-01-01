@@ -9,17 +9,17 @@ import Foundation
 /// Enforces mutual exclusion so a row never shows competing badges or duplicate
 /// spinners (e.g. a corner dot AND a title spinner for the same state).
 enum TabRailVisualStatus: Equatable, Sendable {
-    /// Waiting for user approval or input (red corner dot).
+    /// Waiting for user approval or input (bottom-left red corner dot).
     case attention
-    /// Unseen background Agent completion or terminal BEL (yellow/amber corner dot).
+    /// Unseen background Agent completion or terminal BEL (bottom-left yellow/amber corner dot).
     case unseenOrBell
-    /// Actively thinking or running tools (green orbital ring around icon).
+    /// Actively thinking or running tools (calm 3-dot whisper wave directly below icon).
     case working
-    /// Idle Agent tab sleeping with reclaimed PTY resources (dimmed icon + indigo moon corner badge).
+    /// Idle Agent tab sleeping with reclaimed PTY resources (dimmed icon + bottom-left indigo moon badge).
     case hibernated
-    /// Deferred session-restore tab whose PTY has not materialized yet (dimmed icon + muted clock corner badge).
+    /// Deferred session-restore tab whose PTY has not materialized yet (dimmed icon + bottom-left muted clock badge).
     case restoredDeferred
-    /// Live idle tab with a user-assigned tab color (subtle colored corner dot).
+    /// Live idle tab with a user-assigned tab color (subtle bottom-left colored corner dot).
     case tabColorAccent
     /// Live idle tab with no active alerts (pure identity icon only).
     case idle
@@ -248,7 +248,7 @@ enum TabRailAgentResolver {
 
     /// Infers `.working` or `.waiting` from native CLI OSC title indicators
     /// (Claude braille spinners, Codex quarter-circles, Cursor trailing statuses)
-    /// so tabs still show the green orbital working ring even with Hooks disabled.
+    /// so tabs still show the under-icon 3-dot working wave even with Hooks disabled.
     nonisolated static func inferredNativeExecutionStatus(from rawTitle: String) -> AgentTabExecutionStatus? {
         let stripped = rawTitle.strippingNotificationBellPrefix
         let parsed = parseHostTitle(stripped)
@@ -280,7 +280,7 @@ enum TabRailAgentResolver {
     /// Formats a clean left-rail row title with leading/trailing native CLI
     /// status glyphs stripped (braille spinners, `◐◓◑◒`, `✳`, `●`, Cursor
     /// `" - ⏳ Working ..."`, `" - ✅ Ready"`, `"🔔 "`) so the row relies on
-    /// the leading icon's orbital ring / corner dot as its single status signal.
+    /// the leading icon's under-icon dots / bottom-left corner dot as its single status signal.
     nonisolated static func railRowDisplayTitle(
         _ rawTitle: String,
         agentSessionTitle: String? = nil
