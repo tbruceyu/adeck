@@ -220,20 +220,61 @@ pub fn build_agent_detail_json(params: &AgentDetailBuildParams<'_>) -> Value {
         obj.insert("working_directory".to_string(), json!(cwd));
     }
 
-    if let Some(usage) = params.token_usage {
+    if let Some(usage) = params.token_usage
+        && usage.has_data()
+    {
         let total = usage.input_tokens.saturating_add(usage.output_tokens);
-        if total > 0 {
-            let mut usage_obj = serde_json::Map::new();
-            usage_obj.insert("input_tokens".to_string(), json!(usage.input_tokens));
-            usage_obj.insert("output_tokens".to_string(), json!(usage.output_tokens));
-            usage_obj.insert("total_tokens".to_string(), json!(total));
-            if let Some(ref model) = usage.model
-                && !model.is_empty()
-            {
-                usage_obj.insert("model".to_string(), json!(model));
-            }
-            obj.insert("token_usage".to_string(), Value::Object(usage_obj));
+        let mut usage_obj = serde_json::Map::new();
+        usage_obj.insert("input_tokens".to_string(), json!(usage.input_tokens));
+        usage_obj.insert("output_tokens".to_string(), json!(usage.output_tokens));
+        usage_obj.insert("total_tokens".to_string(), json!(total));
+        if usage.cached_input_tokens > 0 {
+            usage_obj.insert(
+                "cached_input_tokens".to_string(),
+                json!(usage.cached_input_tokens),
+            );
         }
+        if usage.cache_write_tokens > 0 {
+            usage_obj.insert(
+                "cache_write_tokens".to_string(),
+                json!(usage.cache_write_tokens),
+            );
+        }
+        if usage.reasoning_tokens > 0 {
+            usage_obj.insert(
+                "reasoning_tokens".to_string(),
+                json!(usage.reasoning_tokens),
+            );
+        }
+        if usage.last_turn_input_tokens > 0 {
+            usage_obj.insert(
+                "last_turn_input_tokens".to_string(),
+                json!(usage.last_turn_input_tokens),
+            );
+        }
+        if usage.last_turn_cached_input_tokens > 0 {
+            usage_obj.insert(
+                "last_turn_cached_input_tokens".to_string(),
+                json!(usage.last_turn_cached_input_tokens),
+            );
+        }
+        if let Some(window) = usage.context_window
+            && window > 0
+        {
+            usage_obj.insert("context_window".to_string(), json!(window));
+        }
+        if usage.call_count > 0 {
+            usage_obj.insert("call_count".to_string(), json!(usage.call_count));
+        }
+        if usage.reports_cache {
+            usage_obj.insert("reports_cache".to_string(), json!(true));
+        }
+        if let Some(ref model) = usage.model
+            && !model.is_empty()
+        {
+            usage_obj.insert("model".to_string(), json!(model));
+        }
+        obj.insert("token_usage".to_string(), Value::Object(usage_obj));
     }
 
     if let Some(ref cl) = resolved_checklist
@@ -1790,5 +1831,51 @@ mod tests {
             detail_open["content_signature"],
             detail_closed["content_signature"]
         );
+    }
+
+    #[test]
+    fn serializes_context_window_and_cache_fields_in_token_usage() {
+        let usage = TokenUsage {
+            input_tokens: 36_315_200,
+            output_tokens: 412_408,
+            cached_input_tokens: 30_500_000,
+            cache_write_tokens: 240_000,
+            reasoning_tokens: 18_500,
+            last_turn_input_tokens: 128_430,
+            last_turn_cached_input_tokens: 108_200,
+            context_window: Some(200_000),
+            model: Some("claude-sonnet-4-6".to_string()),
+            call_count: 14,
+            reports_cache: true,
+        };
+        let detail = build_agent_detail_json(&AgentDetailBuildParams {
+            session_id: "sess-usage",
+            working_directory: Some("/tmp/repo"),
+            messages: &[],
+            tools: &[],
+            diffs: &[],
+            token_usage: Some(&usage),
+            checklist: None,
+            live_tail: &[],
+            is_live_running: false,
+            max_turns: 5,
+            before_turn_index: None,
+            max_payload_bytes: ENCRYPTED_CHANNEL_MAX_PAYLOAD_BYTES,
+            snapshot_revision: 1,
+        });
+
+        let tu = &detail["token_usage"];
+        assert_eq!(tu["input_tokens"], 36_315_200);
+        assert_eq!(tu["output_tokens"], 412_408);
+        assert_eq!(tu["total_tokens"], 36_727_608);
+        assert_eq!(tu["cached_input_tokens"], 30_500_000);
+        assert_eq!(tu["cache_write_tokens"], 240_000);
+        assert_eq!(tu["reasoning_tokens"], 18_500);
+        assert_eq!(tu["last_turn_input_tokens"], 128_430);
+        assert_eq!(tu["last_turn_cached_input_tokens"], 108_200);
+        assert_eq!(tu["context_window"], 200_000);
+        assert_eq!(tu["call_count"], 14);
+        assert_eq!(tu["reports_cache"], true);
+        assert_eq!(tu["model"], "claude-sonnet-4-6");
     }
 }

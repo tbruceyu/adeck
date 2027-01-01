@@ -39,6 +39,7 @@
 		5EA23D2BE0BF07B5E76DB089 /* TerminalCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBCCE01E4EE87CDA4720D6AF /* TerminalCanvas.swift */; };
 		63F1366B74ED2C896EB1D269 /* MobileBotObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DFE1913B55EABF30F8462F0 /* MobileBotObserver.swift */; };
 		690431096960BF826E2A4C90 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F83146C4DC6DF559B6107CDD /* SettingsView.swift */; };
+		6B8F7346FCFDFB45A9E84FDC /* TokenCountFormatterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82DA0DB0C5552823934B4886 /* TokenCountFormatterTests.swift */; };
 		7267B0FB77576B8DEB3F1614 /* ImagePinAnnotatorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 573B2EB9327674FF2B38B588 /* ImagePinAnnotatorView.swift */; };
 		77E29C825082754BC3E399F7 /* BotIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 744D1BD484DF851C88034AD8 /* BotIcon.swift */; };
 		77E6FE8C03CC4090BFC5B21D /* Nuke in Frameworks */ = {isa = PBXBuildFile; productRef = 04D98ED9C42545874B84CCBE /* Nuke */; };
@@ -67,6 +68,7 @@
 		BAC48985C9C46DE2E7255C02 /* MobileTerminalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D2C17C2E546A9BCBA83E983 /* MobileTerminalConnection.swift */; };
 		BC9D05337230443732303DC5 /* OpenSourceLicensesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB7BF94D346C7DE65C0D7AA4 /* OpenSourceLicensesView.swift */; };
 		BCC5161BFE6FBA7C7DF5F9BB /* AgentThreadTimelineReconciler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62FC5D4F99279B691343D240 /* AgentThreadTimelineReconciler.swift */; };
+		BF9B479DCF6C9FB3837DB4B6 /* AgentSessionOverflowSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8338F73172D9F5E818B5DB9 /* AgentSessionOverflowSheet.swift */; };
 		C02282B5240C7651E90264C1 /* AdeckMobileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B47627689976A4E414B4027 /* AdeckMobileTests.swift */; };
 		C0BF2B69B2259749D741B47A /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0284A4865371B20DF717C9CA /* Theme.swift */; };
 		C2812C3B80E51DDA72C9BBD7 /* BotModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EA1702EF898739B61014FE7 /* BotModels.swift */; };
@@ -77,6 +79,7 @@
 		DAC245E745810306C10550CE /* MachinesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB46219145AE00DF7C53D75 /* MachinesView.swift */; };
 		DB40903D4A5B7659A6200919 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 8006E18CEA828D997E7E6367 /* Localizable.xcstrings */; };
 		DC637DE3FF6A5692607537F3 /* AdeckMobileCloudBridge in Frameworks */ = {isa = PBXBuildFile; productRef = A9415F14F397DE4989E9F7BE /* AdeckMobileCloudBridge */; };
+		E48AA21DA258DC996F868580 /* TokenCountFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA618906676B1215B0876C31 /* TokenCountFormatter.swift */; };
 		E7244A9880A3A0900C0C98D4 /* MobileImagePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83413DE66DCF787739B09094 /* MobileImagePipeline.swift */; };
 		E8CB25F9715E26A05F05EC0F /* AdeckMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78CBB4E1C0487C34FFF46637 /* AdeckMobileApp.swift */; };
 		EE5A9C367333A5DAC6BBA178 /* RemoteFileModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D894F0340778680A7316ACF8 /* RemoteFileModels.swift */; };
@@ -141,6 +144,7 @@
 		7FC7889A20A8C81B89E1AF0A /* AdeckMobileTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = AdeckMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8006E18CEA828D997E7E6367 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		80F5A07649F336F790BFECB8 /* CodexUnifiedDirectoryGrouper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexUnifiedDirectoryGrouper.swift; sourceTree = "<group>"; };
+		82DA0DB0C5552823934B4886 /* TokenCountFormatterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenCountFormatterTests.swift; sourceTree = "<group>"; };
 		83413DE66DCF787739B09094 /* MobileImagePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileImagePipeline.swift; sourceTree = "<group>"; };
 		85E0073E8782016605DA36C9 /* TerminalToolbarViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalToolbarViews.swift; sourceTree = "<group>"; };
 		86CD928F6DA34C0841E9C1D1 /* OrcaTerminalLiveInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaTerminalLiveInputView.swift; sourceTree = "<group>"; };
@@ -158,6 +162,7 @@
 		B31421DC19D9E7DFDD9DA407 /* RemoteMediaResourceLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteMediaResourceLoader.swift; sourceTree = "<group>"; };
 		B66EB18C10F8226163EDADA3 /* CodexInteractiveDrawerHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexInteractiveDrawerHost.swift; sourceTree = "<group>"; };
 		B79B9AFD37C3D7C4CEC97F90 /* MobileNetworkPermissionMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileNetworkPermissionMonitor.swift; sourceTree = "<group>"; };
+		B8338F73172D9F5E818B5DB9 /* AgentSessionOverflowSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSessionOverflowSheet.swift; sourceTree = "<group>"; };
 		BA448425701EB7BF06C4F9A5 /* RemotePeer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePeer.swift; sourceTree = "<group>"; };
 		C134EED87F5AA34E66715332 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		CA6DB1289D6E71F5A9FBA910 /* CodexComposerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexComposerEngine.swift; sourceTree = "<group>"; };
@@ -175,6 +180,7 @@
 		E74DBC8D50EBB11A54100888 /* MobileDevicePeerSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileDevicePeerSession.swift; sourceTree = "<group>"; };
 		E7F55F23E1D4B1BF63423C0C /* AdeckMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = AdeckMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E9D5B120F61223FD553B0A43 /* MobileExperienceStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileExperienceStores.swift; sourceTree = "<group>"; };
+		EA618906676B1215B0876C31 /* TokenCountFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenCountFormatter.swift; sourceTree = "<group>"; };
 		EE41FB1805C8134E4ACD43A8 /* RemoteE2EEClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteE2EEClient.swift; sourceTree = "<group>"; };
 		F6F10AFE7563186B8E4B6300 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		F83146C4DC6DF559B6107CDD /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -235,6 +241,7 @@
 				A3DBDA7010AC82DA4333638C /* AgentDirectoryBrowserView.swift */,
 				38BB6E122E3261347B5974EB /* AgentExecutionViews.swift */,
 				639FE3F6E479C9E0E3668882 /* AgentRootView.swift */,
+				B8338F73172D9F5E818B5DB9 /* AgentSessionOverflowSheet.swift */,
 				5FFDBC19780FE66C59E02063 /* BotChatSheet.swift */,
 				E47E67F7A4919C6539FBB5B4 /* BotComposerChips.swift */,
 				0DE3DA1DA9A925CB315AA50E /* BotHistoryView.swift */,
@@ -326,6 +333,7 @@
 				CE277729A36C164668393D29 /* MobileSessionCache.swift */,
 				7DBB04183E53B1265E5C799F /* MobileStore.swift */,
 				D894F0340778680A7316ACF8 /* RemoteFileModels.swift */,
+				EA618906676B1215B0876C31 /* TokenCountFormatter.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -374,6 +382,7 @@
 				DB9486FC50B3389F0A58DAA9 /* BotComposerAlignmentTests.swift */,
 				21F55D726C64A1D4F4E877FE /* CloudAccountExtensionSPITests.swift */,
 				926FF03A0DCCE43F2671843A /* MobileDeviceIdentityTests.swift */,
+				82DA0DB0C5552823934B4886 /* TokenCountFormatterTests.swift */,
 			);
 			path = AdeckMobileTests;
 			sourceTree = "<group>";
@@ -531,6 +540,7 @@
 				A48433E4AC143813247279F0 /* BotComposerAlignmentTests.swift in Sources */,
 				81071C4FA38AFAF2C880AF00 /* CloudAccountExtensionSPITests.swift in Sources */,
 				B37A34E4495495C166CE0370 /* MobileDeviceIdentityTests.swift in Sources */,
+				6B8F7346FCFDFB45A9E84FDC /* TokenCountFormatterTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -546,6 +556,7 @@
 				2E6A286D575D71D009B55FF8 /* AgentExecutionViews.swift in Sources */,
 				B2ADE865E0DECC777920CDD9 /* AgentModels.swift in Sources */,
 				F160C3D5741EF0E7314FA595 /* AgentRootView.swift in Sources */,
+				BF9B479DCF6C9FB3837DB4B6 /* AgentSessionOverflowSheet.swift in Sources */,
 				BCC5161BFE6FBA7C7DF5F9BB /* AgentThreadTimelineReconciler.swift in Sources */,
 				1F264B1AD6B256B0892C2C18 /* BotChatSheet.swift in Sources */,
 				225B537000C02D548AAD45E6 /* BotComposerChips.swift in Sources */,
@@ -601,6 +612,7 @@
 				7C43CAA11106710E3B3D3515 /* TerminalScreen.swift in Sources */,
 				36F9E0F066C053379281376D /* TerminalToolbarViews.swift in Sources */,
 				C0BF2B69B2259749D741B47A /* Theme.swift in Sources */,
+				E48AA21DA258DC996F868580 /* TokenCountFormatter.swift in Sources */,
 				7D666BF297E44341884BA1E5 /* VirtualizedTranscriptCollectionView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -1875,7 +1875,7 @@ struct AgentTokenUsagePill: View {
         HStack(spacing: 4) {
             Image(systemName: "chart.bar.fill")
                 .font(.system(size: 9))
-            Text(formattedTokens(usage.total_tokens))
+            Text(TokenCountFormatter.abbreviate(usage.total_tokens))
         }
         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
         .foregroundStyle(Theme.textSecondary)
@@ -1884,16 +1884,6 @@ struct AgentTokenUsagePill: View {
         .background(Theme.surface)
         .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
         .clipShape(Capsule())
-    }
-
-    private func formattedTokens(_ count: UInt64) -> String {
-        if count >= 1_000_000 {
-            return String(format: "%.1fM", Double(count) / 1_000_000.0)
-        }
-        if count >= 1_000 {
-            return String(format: "%.1fk", Double(count) / 1_000.0)
-        }
-        return "\(count)"
     }
 }
 

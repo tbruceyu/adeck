@@ -268,6 +268,7 @@ enum CodexShellRoute: Hashable {
     case botHistory(deviceID: String, initialBotID: String?)
     case inbox
     case files
+    case filesDirectory(deviceID: String, path: String?)
     case account
     case settings
     case terminal(deviceID: String, terminalID: String?)
@@ -395,6 +396,16 @@ struct CodexWorkspaceShellView: View {
                                 store: store,
                                 selectedDeviceID: $store.selectedDeviceID,
                                 embeddedInNavigationStack: true
+                            )
+                        case .filesDirectory(let deviceID, let path):
+                            RemoteFilesView(
+                                store: store,
+                                selectedDeviceID: Binding(
+                                    get: { deviceID },
+                                    set: { store.selectedDeviceID = $0 }
+                                ),
+                                embeddedInNavigationStack: true,
+                                initialPath: path
                             )
                         case .account:
                             AccountSettingsView(store: store)
@@ -808,6 +819,10 @@ struct CodexWorkspaceShellView: View {
                     onOpenTerminal: { deviceID, terminalID in
                         navPath.append(CodexShellRoute.terminal(deviceID: deviceID, terminalID: terminalID))
                     },
+                    onOpenFiles: { deviceID, path in
+                        store.selectedDeviceID = deviceID
+                        navPath.append(CodexShellRoute.filesDirectory(deviceID: deviceID, path: path))
+                    },
                     onClosed: {
                         mainSelection = .newThread
                     },
@@ -1029,6 +1044,7 @@ private struct CodexThreadDetailView: View {
     let onOpenDrawer: () -> Void
     let onNewThread: () -> Void
     let onOpenTerminal: (String, String) -> Void
+    let onOpenFiles: (String, String?) -> Void
     let onClosed: () -> Void
     let onResumeStarted: (RemoteAgent, String?) -> Void
     let onResumeFailed: () -> Void
@@ -1091,6 +1107,8 @@ private struct CodexThreadDetailView: View {
     @State private var followUpHandlerSessionID: String?
     @State private var selectedEffortOverride: CodexMobileEffortOption?
     @State private var selectedModeOverride: CodexMobilePermissionMode?
+    @State private var showingMoreActions = false
+    @State private var markdownSharePayload: MobileMarkdownSharePayload?
     @State private var showingRename = false
     @State private var renameDraft = ""
     @State private var renaming = false
@@ -1117,6 +1135,7 @@ private struct CodexThreadDetailView: View {
         onOpenDrawer: @escaping () -> Void,
         onNewThread: @escaping () -> Void,
         onOpenTerminal: @escaping (String, String) -> Void,
+        onOpenFiles: @escaping (String, String?) -> Void,
         onClosed: @escaping () -> Void,
         onResumeStarted: @escaping (RemoteAgent, String?) -> Void,
         onResumeFailed: @escaping () -> Void,
@@ -1130,6 +1149,7 @@ private struct CodexThreadDetailView: View {
         self.onOpenDrawer = onOpenDrawer
         self.onNewThread = onNewThread
         self.onOpenTerminal = onOpenTerminal
+        self.onOpenFiles = onOpenFiles
         self.onClosed = onClosed
         self.onResumeStarted = onResumeStarted
         self.onResumeFailed = onResumeFailed
@@ -1438,6 +1458,56 @@ private struct CodexThreadDetailView: View {
                 .presentationDetents([.medium, .large])
             }
         }
+        .sheet(isPresented: $showingMoreActions) {
+            if let agent {
+                AgentSessionOverflowSheet(
+                    agent: agent,
+                    detail: timelineState.committedDetail,
+                    usage: timelineState.tokenUsage,
+                    workingDirectory: timelineState.workingDirectory ?? agent.cwd,
+                    isRefreshing: isLoadingDetail,
+                    isClosing: closing,
+                    onOpenFiles: { path in
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(180))
+                            onOpenFiles(agent.device_id, path)
+                        }
+                    },
+                    onRefresh: {
+                        scheduleExecutionDetailLoad(forceImmediate: true)
+                        showNotice(String(localized: "Refreshing session…"))
+                    },
+                    onRename: {
+                        renameDraft = agent.title
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(260))
+                            showingRename = true
+                        }
+                    },
+                    onExportMarkdown: { payload in
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(260))
+                            markdownSharePayload = payload
+                        }
+                    },
+                    onRequestClose: {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(260))
+                            confirmClose = true
+                        }
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+            }
+        }
+        .sheet(item: $markdownSharePayload) { payload in
+            MobileMarkdownActivityView(payload: payload) {
+                markdownSharePayload = nil
+            }
+            .ignoresSafeArea()
+        }
         .alert("Close Agent?", isPresented: $confirmClose) {
             Button("Cancel", role: .cancel) {}
             Button("Close Agent", role: .destructive) {
@@ -1701,6 +1771,8 @@ private struct CodexThreadDetailView: View {
             composerFocused = false
             showingSkills = false
             showingCommands = false
+            showingMoreActions = false
+            markdownSharePayload = nil
             showingRename = false
             confirmClose = false
             activeTrigger = nil
@@ -2156,26 +2228,9 @@ private struct CodexThreadDetailView: View {
                     .accessibilityLabel(Text("Terminal"))
                 }
 
-                Menu {
-                    if let usage = timelineState.tokenUsage {
-                        Label(
-                            String(format: String(localized: "%lld tokens"), Int64(usage.total_tokens)),
-                            systemImage: "chart.bar.fill"
-                        )
-                    }
-                    Button {
-                        renameDraft = agent.title
-                        showingRename = true
-                    } label: {
-                        Label("Rename", systemImage: "pencil")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        confirmClose = true
-                    } label: {
-                        Label("Close Agent", systemImage: "xmark.circle")
-                    }
-                    .disabled(closing)
+                Button {
+                    MobileHaptics.light()
+                    showingMoreActions = true
                 } label: {
                     if closing {
                         ProgressView().controlSize(.small)
@@ -2187,6 +2242,7 @@ private struct CodexThreadDetailView: View {
                             .frame(width: 32, height: 32)
                     }
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel(Text("More Agent actions"))
             }
 

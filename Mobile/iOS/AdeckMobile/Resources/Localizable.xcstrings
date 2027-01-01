@@ -29,6 +29,40 @@
         }
       }
     },
+    "%@ context tokens": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ context tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上下文 Token"
+          }
+        }
+      }
+    },
+    "%@ tokens": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ Tokens"
+          }
+        }
+      }
+    },
     "%@%%": {},
     "%@.": {},
     "%lld accounts": {
@@ -2409,6 +2443,57 @@
         }
       }
     },
+    "Cache Hit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache Hit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存命中"
+          }
+        }
+      }
+    },
+    "Cache Hits": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache Hits"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存命中"
+          }
+        }
+      }
+    },
+    "Cache Write": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache Write"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存写入"
+          }
+        }
+      }
+    },
     "Cached on this iPhone": {
       "localizations": {
         "en": {
@@ -3815,6 +3900,23 @@
         }
       }
     },
+    "Context Window": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Context Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文窗口"
+          }
+        }
+      }
+    },
     "Continue to Verification Code": {
       "localizations": {
         "en": {
@@ -4064,6 +4166,40 @@
         }
       }
     },
+    "Copy Usage Summary": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Usage Summary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制用量摘要"
+          }
+        }
+      }
+    },
+    "Copy Working Directory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Working Directory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制工作目录"
+          }
+        }
+      }
+    },
     "Copy command": {
       "localizations": {
         "en": {
@@ -4192,6 +4328,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ctrl"
+          }
+        }
+      }
+    },
+    "Current Context": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Context"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前上下文"
           }
         }
       }
@@ -5582,6 +5735,23 @@
         }
       }
     },
+    "Estimated Context": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated Context"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "估算上下文"
+          }
+        }
+      }
+    },
     "Even when traffic goes through a relay server, the server only forwards locked data and cannot read it.": {
       "extractionState": "manual",
       "localizations": {
@@ -5645,6 +5815,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "执行权限"
+          }
+        }
+      }
+    },
+    "Export as Markdown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export as Markdown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出为 Markdown"
           }
         }
       }
@@ -6389,6 +6576,23 @@
         }
       }
     },
+    "In / Out": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In / Out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入 / 输出"
+          }
+        }
+      }
+    },
     "Inbox": {
       "extractionState": "stale",
       "localizations": {
@@ -6519,6 +6723,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入与布局"
+          }
+        }
+      }
+    },
+    "Input Tokens": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Input Tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入 Token"
           }
         }
       }
@@ -7915,6 +8136,23 @@
         }
       }
     },
+    "Model Calls": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Calls"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型调用"
+          }
+        }
+      }
+    },
     "Model ID (e.g. gpt-5.4, sonnet)": {
       "localizations": {
         "en": {
@@ -7927,6 +8165,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "模型 ID（如 gpt-5.4、sonnet）"
+          }
+        }
+      }
+    },
+    "More": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多"
           }
         }
       }
@@ -8713,6 +8968,23 @@
         }
       }
     },
+    "No usage data yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No usage data yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无用量数据"
+          }
+        }
+      }
+    },
     "Not Bound": {
       "localizations": {
         "en": {
@@ -9010,6 +9282,23 @@
         }
       }
     },
+    "Open Project Files": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Project Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开项目文件"
+          }
+        }
+      }
+    },
     "Open Settings": {
       "localizations": {
         "en": {
@@ -9136,6 +9425,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "输出"
+          }
+        }
+      }
+    },
+    "Output Tokens": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output Tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输出 Token"
           }
         }
       }
@@ -10106,6 +10412,23 @@
         }
       }
     },
+    "Reasoning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reasoning"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推理 Token"
+          }
+        }
+      }
+    },
     "Recent Agents": {
       "extractionState": "stale",
       "localizations": {
@@ -10264,6 +10587,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "刷新远端服务"
+          }
+        }
+      }
+    },
+    "Refresh Session": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新会话"
+          }
+        }
+      }
+    },
+    "Refreshing session…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refreshing session…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在刷新会话…"
           }
         }
       }
@@ -15456,6 +15813,23 @@
         }
       }
     },
+    "Total Tokens": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total Tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "累计 Token"
+          }
+        }
+      }
+    },
     "Trust New Key": {
       "localizations": {
         "en": {
@@ -15550,6 +15924,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "请尝试其他项目或对话名称。"
+          }
+        }
+      }
+    },
+    "Turns": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turns"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话轮数"
           }
         }
       }

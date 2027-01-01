@@ -10,6 +10,19 @@ struct RemoteFilesView: View {
     var embeddedInNavigationStack: Bool = false
 
     @State private var currentPath: String?
+
+    init(
+        store: MobileStore,
+        selectedDeviceID: Binding<String?>,
+        embeddedInNavigationStack: Bool = false,
+        initialPath: String? = nil
+    ) {
+        self.store = store
+        self._selectedDeviceID = selectedDeviceID
+        self.embeddedInNavigationStack = embeddedInNavigationStack
+        let trimmed = initialPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self._currentPath = State(initialValue: (trimmed?.isEmpty == false) ? trimmed : nil)
+    }
     @State private var includeHidden = false
     @State private var searchText = ""
     @State private var listing: RemoteFileListing?

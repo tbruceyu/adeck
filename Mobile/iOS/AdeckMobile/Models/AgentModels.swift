@@ -1448,6 +1448,136 @@ struct RemoteAgentTokenUsage: Codable, Equatable, Sendable {
     let output_tokens: UInt64
     let total_tokens: UInt64
     let model: String?
+    let cached_input_tokens: UInt64
+    let cache_write_tokens: UInt64
+    let reasoning_tokens: UInt64
+    let last_turn_input_tokens: UInt64
+    let last_turn_cached_input_tokens: UInt64
+    let context_window: UInt64?
+    let call_count: UInt64
+    let reports_cache: Bool
+
+    init(
+        input_tokens: UInt64,
+        output_tokens: UInt64,
+        total_tokens: UInt64,
+        model: String? = nil,
+        cached_input_tokens: UInt64 = 0,
+        cache_write_tokens: UInt64 = 0,
+        reasoning_tokens: UInt64 = 0,
+        last_turn_input_tokens: UInt64 = 0,
+        last_turn_cached_input_tokens: UInt64 = 0,
+        context_window: UInt64? = nil,
+        call_count: UInt64 = 0,
+        reports_cache: Bool = false
+    ) {
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.total_tokens = total_tokens
+        self.model = model
+        self.cached_input_tokens = cached_input_tokens
+        self.cache_write_tokens = cache_write_tokens
+        self.reasoning_tokens = reasoning_tokens
+        self.last_turn_input_tokens = last_turn_input_tokens
+        self.last_turn_cached_input_tokens = last_turn_cached_input_tokens
+        self.context_window = context_window
+        self.call_count = call_count
+        self.reports_cache = reports_cache
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case input_tokens
+        case output_tokens
+        case total_tokens
+        case model
+        case cached_input_tokens
+        case cache_write_tokens
+        case reasoning_tokens
+        case last_turn_input_tokens
+        case last_turn_cached_input_tokens
+        case context_window
+        case call_count
+        case reports_cache
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let input = try c.decodeIfPresent(UInt64.self, forKey: .input_tokens) ?? 0
+        let output = try c.decodeIfPresent(UInt64.self, forKey: .output_tokens) ?? 0
+        self.input_tokens = input
+        self.output_tokens = output
+        self.total_tokens = try c.decodeIfPresent(UInt64.self, forKey: .total_tokens) ?? (input + output)
+        self.model = try c.decodeIfPresent(String.self, forKey: .model)
+        self.cached_input_tokens = try c.decodeIfPresent(UInt64.self, forKey: .cached_input_tokens) ?? 0
+        self.cache_write_tokens = try c.decodeIfPresent(UInt64.self, forKey: .cache_write_tokens) ?? 0
+        self.reasoning_tokens = try c.decodeIfPresent(UInt64.self, forKey: .reasoning_tokens) ?? 0
+        self.last_turn_input_tokens = try c.decodeIfPresent(UInt64.self, forKey: .last_turn_input_tokens) ?? 0
+        self.last_turn_cached_input_tokens = try c.decodeIfPresent(UInt64.self, forKey: .last_turn_cached_input_tokens) ?? 0
+        self.context_window = try c.decodeIfPresent(UInt64.self, forKey: .context_window)
+        self.call_count = try c.decodeIfPresent(UInt64.self, forKey: .call_count) ?? 0
+        self.reports_cache = try c.decodeIfPresent(Bool.self, forKey: .reports_cache)
+            ?? (self.cached_input_tokens > 0 || self.last_turn_cached_input_tokens > 0)
+    }
+
+    var hasData: Bool {
+        total_tokens > 0 || input_tokens > 0 || output_tokens > 0 || last_turn_input_tokens > 0
+    }
+
+    /// Prefers the latest single-step prompt size when available, representing
+    /// live context-window occupancy rather than cumulative multi-turn input.
+    var effectiveContextTokens: UInt64 {
+        if last_turn_input_tokens > 0 { return last_turn_input_tokens }
+        return input_tokens
+    }
+
+    var hasContextOccupancy: Bool {
+        effectiveContextTokens > 0
+    }
+
+    var isLiveSingleTurnContext: Bool {
+        last_turn_input_tokens > 0
+    }
+
+    var effectiveCacheHitTokens: UInt64 {
+        if last_turn_input_tokens > 0 && last_turn_cached_input_tokens > 0 {
+            return last_turn_cached_input_tokens
+        }
+        return cached_input_tokens
+    }
+
+    var cacheHitPercent: Int? {
+        guard reports_cache || cached_input_tokens > 0 || last_turn_cached_input_tokens > 0 else {
+            return nil
+        }
+        let useLastTurn = last_turn_input_tokens > 0 && last_turn_cached_input_tokens > 0
+        let denom = useLastTurn ? last_turn_input_tokens : input_tokens
+        let numer = useLastTurn ? last_turn_cached_input_tokens : cached_input_tokens
+        guard denom > 0 else { return nil }
+        return min(100, Int((Double(numer) / Double(denom) * 100.0).rounded()))
+    }
+
+    func resolvedContextWindowLimit(fallbackModel: String? = nil) -> UInt64? {
+        if let context_window, context_window > 0 {
+            return context_window
+        }
+        return TokenCountFormatter.contextWindowLimit(for: model ?? fallbackModel)
+    }
+
+    func contextUsageFraction(fallbackModel: String? = nil) -> Double? {
+        guard hasContextOccupancy,
+              let limit = resolvedContextWindowLimit(fallbackModel: fallbackModel),
+              limit > 0 else {
+            return nil
+        }
+        return min(1.0, max(0.0, Double(effectiveContextTokens) / Double(limit)))
+    }
+
+    func contextUsagePercent(fallbackModel: String? = nil) -> Int? {
+        guard let fraction = contextUsageFraction(fallbackModel: fallbackModel) else {
+            return nil
+        }
+        return min(100, max(0, Int((fraction * 100.0).rounded())))
+    }
 }
 
 struct RemoteAgentChecklistStep: Codable, Equatable, Hashable, Sendable {
