@@ -145,11 +145,13 @@
         "AdeckTests/TerminalRestorationPreparationTests",
         "AdeckTests/TerminalRestorationLifecycleTests",
         "AdeckTests/TerminalBotMentionPickerTests",
+        "AdeckTests/FloatingBubbleCoordinatorTests",
         "AdeckTests/UpdateHandoverCoordinatorTests"
       ],
       "agents": ["claude", "codex", "cursor", "traecli", "agy", "gemini", "opencode"],
       "feature_globs": [
         "Desktop/Mac/Sources/Features/AgentControl/**",
+        "Desktop/Mac/Sources/Features/Onboarding/**",
         "Desktop/Mac/Sources/Features/Terminal/AgentDrawerComposerView.swift",
         "Desktop/Mac/Sources/Features/Terminal/TerminalBotMentionPicker.swift",
         "Desktop/Mac/Sources/Features/Terminal/AgentAutoResumeScheduler.swift",

@@ -208,101 +208,47 @@ struct TerminalAtMentionTracker: Equatable, Sendable {
 
 // MARK: - Bottom-Right Onboarding Hint Pill
 
-/// Non-intrusive bottom-right capsule hint displayed when the user types a
-/// standalone `@` in a terminal before they have used `⌘@` or dismissed the tip.
+/// Non-intrusive bottom-right capsule hint displayed ONLY inside raw Ghostty
+/// terminal surfaces when the user types a standalone `@` before they have used
+/// `⌘@` or dismissed the tip. Shares `FloatingBubbleCapsuleView` with the
+/// unified floating guidance bubble system.
 struct TerminalBotMentionHintOverlay: View {
     let onOpenPicker: () -> Void
+    let onDismissTemporarily: () -> Void
     let onDismissPermanently: () -> Void
+    var onHoverChanged: ((Bool) -> Void)? = nil
 
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isOpenHovered = false
-    @State private var isDismissHovered = false
+    init(
+        onOpenPicker: @escaping () -> Void,
+        onDismissTemporarily: @escaping () -> Void = {},
+        onDismissPermanently: @escaping () -> Void,
+        onHoverChanged: ((Bool) -> Void)? = nil
+    ) {
+        self.onOpenPicker = onOpenPicker
+        self.onDismissTemporarily = onDismissTemporarily
+        self.onDismissPermanently = onDismissPermanently
+        self.onHoverChanged = onHoverChanged
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button(action: onOpenPicker) {
-                HStack(spacing: 5) {
-                    Image(systemName: "at.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AdeckHighlight.accent(for: colorScheme))
-
-                    Text(String(localized: "Press"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-
-                    Text(TerminalBotMentionShortcut.displayLabel)
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(AdeckHighlight.foreground(for: colorScheme))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(AdeckHighlight.softFill(for: colorScheme))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(AdeckHighlight.softBorder(for: colorScheme), lineWidth: 0.6)
-                        )
-
-                    Text(String(localized: "to @mention a Bot"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .padding(.vertical, 2)
-                .padding(.horizontal, 2)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isOpenHovered ? Color.primary.opacity(0.06) : Color.clear)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isOpenHovered = $0 }
-            .help(
-                ShortcutTooltipFormatter.tooltip(
-                    String(localized: "Mention Bot"),
-                    shortcut: TerminalBotMentionShortcut.displayLabel
-                )
-            )
-
-            Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12))
-                .frame(width: 1, height: 12)
-
-            Button(action: onDismissPermanently) {
-                Text(String(localized: "Don't show again"))
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(isDismissHovered ? .primary : .secondary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(isDismissHovered ? Color.primary.opacity(0.07) : Color.clear)
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isDismissHovered = $0 }
-            .help(String(localized: "Permanently hide this @mention hint"))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(
-            Capsule()
-                .fill(.regularMaterial)
+        FloatingBubbleCapsuleView(
+            icon: "at.circle.fill",
+            prefixText: String(localized: "Press"),
+            shortcutBadge: TerminalBotMentionShortcut.displayLabel,
+            bodyText: String(localized: "to @mention a Bot"),
+            primaryHelp: ShortcutTooltipFormatter.tooltip(
+                String(localized: "Mention Bot"),
+                shortcut: TerminalBotMentionShortcut.displayLabel
+            ),
+            accessibilityLabel: String(localized: "Bot mention shortcut hint"),
+            onTriggerEntry: onOpenPicker,
+            onDismiss: onDismissTemporarily,
+            onNeverShowAgain: onDismissPermanently,
+            onMuteAll: {
+                FloatingBubbleCoordinator.shared.muteAllBubbles()
+            },
+            onHoverChanged: onHoverChanged
         )
-        .overlay(
-            Capsule()
-                .strokeBorder(
-                    AdeckHighlight.softBorder(for: colorScheme),
-                    lineWidth: 0.8
-                )
-        )
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.14), radius: 7, y: 2)
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(String(localized: "Bot mention shortcut hint"))
     }
 }
 

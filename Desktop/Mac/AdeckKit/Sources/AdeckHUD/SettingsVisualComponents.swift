@@ -2228,6 +2228,14 @@ enum SettingsSearchCatalog {
             keywords: ["login", "startup", "boot", "开机", "自启动"]
         ),
         SettingsSearchEntry(
+            id: "general.onboardingBubbles",
+            page: .general,
+            qpTab: nil,
+            titleKey: "onboarding_bubbles_enabled",
+            subtitleKey: "onboarding_bubbles_enabled_desc",
+            keywords: ["onboarding", "bubble", "tips", "guide", "hints", "引导", "气泡", "提示"]
+        ),
+        SettingsSearchEntry(
             id: "general.keepAwake",
             page: .general,
             qpTab: nil,

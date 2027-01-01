@@ -306,6 +306,10 @@ public final class AdeckHUDManager {
         SettingsWindowController.shared.show(initialPage: .account)
     }
 
+    public func showRemoteHostsSettings() {
+        SettingsWindowController.shared.show(initialPage: .remoteHosts)
+    }
+
     public func showFilePreviewSettings(format: String) {
         let controller = SettingsWindowController.shared
         controller.navigation.filePreviewFormat = format
@@ -1157,6 +1161,16 @@ public final class AdeckHUDManager {
 
     public func hasEnhancedHooksInstalled(matchingIdentifiers identifiers: [String?]) -> Bool {
         RemoteManager.shared.hasHooksInstalled(matchingIdentifiers: identifiers)
+    }
+
+    public var hasAnyRemoteHooksInstalled: Bool {
+        !RemoteManager.shared.hooksInstalled.isEmpty
+    }
+
+    /// Runs off the main thread to count hook-capable CLI Agents currently installed
+    /// on this Mac without blocking UI interaction.
+    public nonisolated static func detectedInstalledHookCLICount() -> Int {
+        ConfigInstaller.manageableCLIs().filter(\.isInstalledOnMachine).count
     }
 
     @discardableResult

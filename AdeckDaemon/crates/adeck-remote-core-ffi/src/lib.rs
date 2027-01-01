@@ -959,10 +959,220 @@ pub extern "C" fn adeck_rc_evaluate_socket_heartbeat(
     ) as i32
 }
 
+// ---------------------------------------------------------------------------
+// Cross-Platform Floating Guidance Bubble Engine
+// ---------------------------------------------------------------------------
+
+pub struct AdeckRcBubbleEngine(std::sync::Mutex<adeck_protocol::floating_bubble::BubbleEngine>);
+
+/// Creates a new floating bubble engine for `platform` (`"ios"`, `"macos"`, etc.).
+///
+/// # Safety
+/// `platform` and `state_json_or_null` (if non-null) must be valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adeck_rc_bubble_engine_new(
+    platform: *const c_char,
+    state_json_or_null: *const c_char,
+    wall_clock_epoch_ms: i64,
+) -> *mut AdeckRcBubbleEngine {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let parsed_platform = cstr_to_str(platform)
+            .and_then(adeck_protocol::floating_bubble::BubblePlatform::parse)
+            .unwrap_or(adeck_protocol::floating_bubble::BubblePlatform::Ios);
+        let engine = adeck_protocol::floating_bubble::BubbleEngine::new(
+            parsed_platform,
+            cstr_to_str(state_json_or_null),
+            wall_clock_epoch_ms,
+        );
+        Box::into_raw(Box::new(AdeckRcBubbleEngine(std::sync::Mutex::new(engine))))
+    }));
+    result.unwrap_or(ptr::null_mut())
+}
+
+/// Frees an `AdeckRcBubbleEngine` returned by `adeck_rc_bubble_engine_new`.
+///
+/// # Safety
+/// `engine` must be null or a live pointer returned by `adeck_rc_bubble_engine_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adeck_rc_bubble_engine_free(engine: *mut AdeckRcBubbleEngine) {
+    if engine.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: Non-null pointer allocated via `Box::into_raw` in `adeck_rc_bubble_engine_new`.
+        drop(unsafe { Box::from_raw(engine) });
+    }));
+}
+
+/// Returns the JSON array of registered bubble descriptors for this engine's platform.
+///
+/// # Safety
+/// `engine` must be a valid pointer returned by `adeck_rc_bubble_engine_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adeck_rc_bubble_engine_catalog_json(
+    engine: *const AdeckRcBubbleEngine,
+) -> *mut c_char {
+    if engine.is_null() {
+        return ptr::null_mut();
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: Checked non-null; mutex synchronizes access.
+        let guard = unsafe { &*engine }
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        serde_json::to_string(guard.catalog())
+            .map(into_c_string)
+            .unwrap_or(ptr::null_mut())
+    }));
+    result.unwrap_or(ptr::null_mut())
+}
+
+/// Evaluates `context_json` and returns a JSON-encoded `BubbleEvalOutcome`.
+///
+/// # Safety
+/// `engine` must be a valid pointer and `context_json` a valid NUL-terminated UTF-8 JSON string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adeck_rc_bubble_engine_evaluate_json(
+    engine: *const AdeckRcBubbleEngine,
+    context_json: *const c_char,
+    now_ms: u64,
+    wall_clock_epoch_ms: i64,
+) -> *mut c_char {
+    if engine.is_null() {
+        return ptr::null_mut();
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(raw) = cstr_to_str(context_json) else {
+            return ptr::null_mut();
+        };
+        let Ok(ctx) = serde_json::from_str::<adeck_protocol::floating_bubble::BubbleContext>(raw)
+        else {
+            return ptr::null_mut();
+        };
+        // SAFETY: Checked non-null; mutex synchronizes mutable access.
+        let mut guard = unsafe { &*engine }
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let outcome = guard.evaluate(&ctx, now_ms, wall_clock_epoch_ms);
+        serde_json::to_string(&outcome)
+            .map(into_c_string)
+            .unwrap_or(ptr::null_mut())
+    }));
+    result.unwrap_or(ptr::null_mut())
+}
+
+/// Checks whether an immediate P0 bubble can be shown on `active_surface`.
+///
+/// # Safety
+/// `engine` must be valid; `bubble_id` and `active_surface` must be NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adeck_rc_bubble_engine_can_show_immediate_p0(
+    engine: *const AdeckRcBubbleEngine,
+    bubble_id: *const c_char,
+    active_surface: *const c_char,
+    now_ms: u64,
+) -> bool {
+    if engine.is_null() {
+        return false;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(id) = cstr_to_str(bubble_id) else {
+            return false;
+        };
+        let Some(surface) = cstr_to_str(active_surface)
+            .and_then(adeck_protocol::floating_bubble::BubbleActiveSurface::parse)
+        else {
+            return false;
+        };
+        // SAFETY: Checked non-null; mutex synchronizes access.
+        let guard = unsafe { &*engine }
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.can_show_immediate_p0(id, surface, now_ms)
+    }));
+    result.unwrap_or(false)
+}
+
+/// Applies a JSON-encoded `BubbleAction` and returns a JSON-encoded `BubbleActionOutcome`.
+///
+/// # Safety
+/// `engine` must be valid; `action_json` must be a valid NUL-terminated UTF-8 JSON string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adeck_rc_bubble_engine_apply_action_json(
+    engine: *const AdeckRcBubbleEngine,
+    action_json: *const c_char,
+    now_ms: u64,
+) -> *mut c_char {
+    if engine.is_null() {
+        return ptr::null_mut();
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(raw) = cstr_to_str(action_json) else {
+            return ptr::null_mut();
+        };
+        let Ok(action) = serde_json::from_str::<adeck_protocol::floating_bubble::BubbleAction>(raw)
+        else {
+            return ptr::null_mut();
+        };
+        // SAFETY: Checked non-null; mutex synchronizes mutable access.
+        let mut guard = unsafe { &*engine }
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let outcome = guard.apply_action(action, now_ms);
+        serde_json::to_string(&outcome)
+            .map(into_c_string)
+            .unwrap_or(ptr::null_mut())
+    }));
+    result.unwrap_or(ptr::null_mut())
+}
+
+/// Exports the engine's current `BubblePersistentState` JSON snapshot.
+///
+/// # Safety
+/// `engine` must be a valid pointer returned by `adeck_rc_bubble_engine_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adeck_rc_bubble_engine_export_state_json(
+    engine: *const AdeckRcBubbleEngine,
+) -> *mut c_char {
+    if engine.is_null() {
+        return ptr::null_mut();
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: Checked non-null; mutex synchronizes access.
+        let guard = unsafe { &*engine }
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        into_c_string(guard.export_state_json())
+    }));
+    result.unwrap_or(ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use adeck_protocol::e2ee::HostE2eeV2Session;
+
+    #[test]
+    fn ffi_ios_bubble_engine_round_trip() {
+        let platform = CString::new("ios").unwrap();
+        let engine = unsafe {
+            adeck_rc_bubble_engine_new(platform.as_ptr(), ptr::null(), 1_700_000_000_000)
+        };
+        assert!(!engine.is_null());
+        let catalog_ptr = unsafe { adeck_rc_bubble_engine_catalog_json(engine) };
+        assert!(!catalog_ptr.is_null());
+        let catalog = unsafe { CStr::from_ptr(catalog_ptr) }.to_str().unwrap();
+        assert!(catalog.contains("account_sign_in"));
+        unsafe {
+            adeck_rc_string_free(catalog_ptr);
+            adeck_rc_bubble_engine_free(engine);
+        }
+    }
 
     #[test]
     fn ffi_client_session_and_reassembler_round_trip() {

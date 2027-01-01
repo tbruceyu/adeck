@@ -2032,6 +2032,20 @@ struct WincWorkspaceView: View {
         .background(palette.surfaceBg)
         .ignoresSafeArea(.container, edges: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .floatingBubbleHost(
+            scope: .codeOrDiffPreview,
+            isEligible: workspace.activeTab?.supportsReviewAnnotations == true,
+            onTriggerEntry: { bubbleID in
+                if bubbleID == FloatingBubbleID.inlineReviewAnnotation {
+                    workspace.isReviewInspectorVisible = true
+                }
+            }
+        )
+        .onChange(of: workspace.isReviewInspectorVisible) { _, visible in
+            if visible {
+                FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.inlineReviewAnnotation)
+            }
+        }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard !providers.isEmpty else { return false }
             let group = DispatchGroup()

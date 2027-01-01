@@ -1059,6 +1059,11 @@ class AppDelegate: NSObject,
             guard self.ghostty.config.sessionRestore else { return "never" }
             return self.ghostty.config.windowSaveState
         })
+
+        // Start the cross-platform floating guidance bubble coordinator once
+        // foreground terminal mode is active (skipped in silent login-item
+        // background launches and unit-test hosts).
+        FloatingBubbleCoordinator.shared.start()
     }
 
     /// Whether app-managed session restoration is enabled by the current
@@ -3119,6 +3124,26 @@ extension AppDelegate {
             let insertIndex = viewMenu.index(of: paletteItem) + 1
             viewMenu.insertItem(item, at: insertIndex)
         }
+
+        let replayTipsID = NSUserInterfaceItemIdentifier("dev.adeck.mac.menuReplayOnboardingTips")
+        if let helpMenu = NSApp.helpMenu,
+           !helpMenu.items.contains(where: { $0.identifier == replayTipsID }) {
+            let item = NSMenuItem(
+                title: String(localized: "Replay Onboarding Tips"),
+                action: #selector(replayOnboardingTips(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.identifier = replayTipsID
+            item.setImageIfDesired(systemSymbolName: "sparkles")
+            helpMenu.addItem(.separator())
+            helpMenu.addItem(item)
+        }
+    }
+
+    @MainActor
+    @objc func replayOnboardingTips(_ sender: Any?) {
+        FloatingBubbleCoordinator.shared.replayFromHelpMenu()
     }
 
     /// Sync all of our menu item keyboard shortcuts with the Ghostty configuration.

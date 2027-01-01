@@ -12,6 +12,7 @@ extern "C" {
 typedef struct AdeckRcClientE2eeSession AdeckRcClientE2eeSession;
 typedef struct AdeckRcP2pClientCodec AdeckRcP2pClientCodec;
 typedef struct AdeckRcFrameReassembler AdeckRcFrameReassembler;
+typedef struct AdeckRcBubbleEngine AdeckRcBubbleEngine;
 
 /* Status codes returned by AdeckRemoteCore C FFI functions. */
 enum AdeckRcStatus {
@@ -222,6 +223,33 @@ int32_t adeck_rc_evaluate_socket_heartbeat(
     bool has_pong,
     int64_t tick_index
 );
+
+/* Cross-platform floating guidance bubble state machine (`adeck-protocol::floating_bubble`). */
+AdeckRcBubbleEngine *adeck_rc_bubble_engine_new(
+    const char *platform,
+    const char *state_json_or_null,
+    int64_t wall_clock_epoch_ms
+);
+void adeck_rc_bubble_engine_free(AdeckRcBubbleEngine *engine);
+char *adeck_rc_bubble_engine_catalog_json(const AdeckRcBubbleEngine *engine);
+char *adeck_rc_bubble_engine_evaluate_json(
+    const AdeckRcBubbleEngine *engine,
+    const char *context_json,
+    uint64_t now_ms,
+    int64_t wall_clock_epoch_ms
+);
+bool adeck_rc_bubble_engine_can_show_immediate_p0(
+    const AdeckRcBubbleEngine *engine,
+    const char *bubble_id,
+    const char *active_surface,
+    uint64_t now_ms
+);
+char *adeck_rc_bubble_engine_apply_action_json(
+    const AdeckRcBubbleEngine *engine,
+    const char *action_json,
+    uint64_t now_ms
+);
+char *adeck_rc_bubble_engine_export_state_json(const AdeckRcBubbleEngine *engine);
 
 #ifdef __cplusplus
 }

@@ -1981,6 +1981,20 @@ struct DiffReviewWindow: View {
                 lastEffectiveLayout = newLayout
                 editorController.setLayout(newLayout)
             }
+            .floatingBubbleHost(
+                scope: .codeOrDiffPreview,
+                isEligible: !isShowingImagePreview && viewModel.selectedEntry != nil,
+                onTriggerEntry: { bubbleID in
+                    if bubbleID == FloatingBubbleID.inlineReviewAnnotation {
+                        isReviewInspectorVisible = true
+                    }
+                }
+            )
+            .onChange(of: isReviewInspectorVisible) { _, visible in
+                if visible {
+                    FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.inlineReviewAnnotation)
+                }
+            }
             .onAppear {
                 lastEffectiveLayout = effectiveLayout
                 viewModel.activeEditorController = editorController

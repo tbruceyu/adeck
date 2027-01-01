@@ -151,8 +151,8 @@ extension Ghostty {
                     // Show a highlight effect when this surface needs attention
                     HighlightOverlay(highlighted: surfaceView.highlighted)
 
-                    // Non-blocking bottom-right hint pills (restored resume command / `@` Bot mention onboarding).
-                    if surfaceView.isResumeQuickRecallStaged || surfaceView.isBotMentionHintVisible {
+                    // Non-blocking bottom-right P0 terminal-only hint pills (restored resume command / `@` Bot mention).
+                    if surfaceView.isResumeQuickRecallHintVisible || surfaceView.isBotMentionHintVisible {
                         VStack {
                             Spacer()
                             HStack {
@@ -163,19 +163,39 @@ extension Ghostty {
                                             onOpenPicker: {
                                                 surfaceView.openBotMentionPickerFromSurface()
                                             },
+                                            onDismissTemporarily: {
+                                                surfaceView.dismissBotMentionHintTemporarily()
+                                            },
                                             onDismissPermanently: {
                                                 surfaceView.dismissBotMentionHintPermanently()
+                                            },
+                                            onHoverChanged: { hovering in
+                                                surfaceView.setBotMentionHintHovering(hovering)
                                             }
                                         )
                                     }
-                                    if surfaceView.isResumeQuickRecallStaged {
-                                        ResumeQuickRecallHintOverlay()
+                                    if surfaceView.isResumeQuickRecallHintVisible {
+                                        ResumeQuickRecallHintOverlay(
+                                            onRunNow: {
+                                                surfaceView.runStagedResumeQuickRecallFromBubble()
+                                            },
+                                            onDismissTemporarily: {
+                                                surfaceView.dismissResumeQuickRecallHintTemporarily()
+                                            },
+                                            onDismissPermanently: {
+                                                surfaceView.dismissResumeQuickRecallHintPermanently()
+                                            },
+                                            onHoverChanged: { hovering in
+                                                surfaceView.setResumeQuickRecallHintHovering(hovering)
+                                            }
+                                        )
                                     }
                                 }
                             }
                             .padding(10)
                         }
                         .animation(.easeOut(duration: 0.16), value: surfaceView.isBotMentionHintVisible)
+                        .animation(.easeOut(duration: 0.16), value: surfaceView.isResumeQuickRecallHintVisible)
                     }
 
                     // Non-blocking status pill for SSH remote image upload (with Use Local Path / Cancel).
@@ -1090,37 +1110,31 @@ extension Ghostty {
         }
     }
 
-    /// Subtle non-interactive hint pill displayed while `Control+P` has staged a
-    /// restored agent resume command into the shell prompt.
+    /// Interactive P0 terminal-only hint bubble displayed when `Control+P` stages
+    /// a restored agent resume command into the empty prompt. Permanently retires
+    /// as soon as the user presses `Enter`, a second `^P`, or `^N`, clicks the
+    /// bubble, or selects "Don't show again".
     struct ResumeQuickRecallHintOverlay: View {
-        @Environment(\.colorScheme) private var colorScheme
+        let onRunNow: () -> Void
+        let onDismissTemporarily: () -> Void
+        let onDismissPermanently: () -> Void
+        var onHoverChanged: ((Bool) -> Void)? = nil
 
         var body: some View {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.uturn.forward.circle.fill")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color.green)
-                Text("Enter to run · ^P for last command · ^N to clear")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(.regularMaterial)
+            FloatingBubbleCapsuleView(
+                icon: "arrow.uturn.forward.circle.fill",
+                iconTint: .green,
+                bodyText: String(localized: "Enter to run · ^P for last command · ^N to clear"),
+                primaryHelp: String(localized: "Run staged resume command"),
+                accessibilityLabel: String(localized: "Restored resume command shortcut hint"),
+                onTriggerEntry: onRunNow,
+                onDismiss: onDismissTemporarily,
+                onNeverShowAgain: onDismissPermanently,
+                onMuteAll: {
+                    FloatingBubbleCoordinator.shared.muteAllBubbles()
+                },
+                onHoverChanged: onHoverChanged
             )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12),
-                        lineWidth: 0.75
-                    )
-            )
-            .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
-            .allowsHitTesting(false)
-            .transition(.opacity)
         }
     }
 

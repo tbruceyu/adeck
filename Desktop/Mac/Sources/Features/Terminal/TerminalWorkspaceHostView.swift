@@ -70,6 +70,7 @@ final class TerminalWorkspaceHostView: NSView {
 
     private var commandPaletteHostingView: NSHostingView<TerminalCommandPaletteOverlayRootView>?
     private var updateOverlayHostingView: NSHostingView<UpdateOverlay>?
+    private var floatingBubbleHostView: FloatingBubbleOverlayHostView?
     private var commandShortcutBarHostingView: CommandShortcutPassthroughHostingView<MainWindowCommandShortcutBarView>?
     private let commandShortcutBarState = MainWindowCommandShortcutBarState()
     private var hasCommandKeyMonitorLease = false
@@ -199,6 +200,8 @@ final class TerminalWorkspaceHostView: NSView {
         }
         needsLayout = true
         scheduleCommandShortcutBarRefreshIfVisible()
+        syncFloatingBubbleOverlay(FloatingBubbleCoordinator.shared.activePresentation)
+        FloatingBubbleCoordinator.shared.evaluate(for: window)
     }
 
     var isShowingVisualAgentCanvas: Bool {
@@ -242,6 +245,8 @@ final class TerminalWorkspaceHostView: NSView {
         commandPaletteHostingView = nil
         updateOverlayHostingView?.removeFromSuperview()
         updateOverlayHostingView = nil
+        floatingBubbleHostView?.removeFromSuperview()
+        floatingBubbleHostView = nil
         teardownPureCenterFastPath()
         centerHostingView?.removeFromSuperview()
         centerHostingView = nil
@@ -389,6 +394,8 @@ final class TerminalWorkspaceHostView: NSView {
         }
         needsLayout = true
         scheduleCommandShortcutBarRefreshIfVisible()
+        syncFloatingBubbleOverlay(FloatingBubbleCoordinator.shared.activePresentation)
+        FloatingBubbleCoordinator.shared.evaluate(for: window)
     }
 
     private func mountPureCenterFastPath(controller: TerminalController) {
@@ -565,8 +572,22 @@ final class TerminalWorkspaceHostView: NSView {
                     rootURLOverride: url,
                     useRootURLOverride: true
                 )
+                if let surface {
+                    self.refreshFloatingBubbleSurfaceSignals(for: surface)
+                }
             }
             .store(in: &surfacePropertyCancellables)
+
+        surface.$title
+            .dropFirst()
+            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
+            .sink { [weak self, weak surface] _ in
+                guard let self, let surface else { return }
+                self.refreshFloatingBubbleSurfaceSignals(for: surface)
+            }
+            .store(in: &surfacePropertyCancellables)
+
+        refreshFloatingBubbleSurfaceSignals(for: surface)
 
         surface.$cellSize
             .dropFirst()
@@ -640,6 +661,8 @@ final class TerminalWorkspaceHostView: NSView {
                 self.syncCenterWorkspaceMode(controller: controller, groupsOverride: newGroups)
                 self.updateVisualAgentSlotVisibility(groupsOverride: newGroups)
                 self.scheduleCommandShortcutBarRefreshIfVisible()
+                self.syncFloatingBubbleOverlay(FloatingBubbleCoordinator.shared.activePresentation)
+                FloatingBubbleCoordinator.shared.evaluate(for: self.window)
             }
             .store(in: &cancellables)
 
@@ -655,6 +678,8 @@ final class TerminalWorkspaceHostView: NSView {
             .sink { [weak self] presentation in
                 self?.syncVisualAgentOverlay(presentation)
                 self?.scheduleCommandShortcutBarRefreshIfVisible()
+                self?.syncFloatingBubbleOverlay(FloatingBubbleCoordinator.shared.activePresentation)
+                FloatingBubbleCoordinator.shared.evaluate(for: self?.window)
             }
             .store(in: &cancellables)
 
@@ -686,6 +711,8 @@ final class TerminalWorkspaceHostView: NSView {
             .sink { [weak self] presentation in
                 self?.syncDrawerOverlay(presentation)
                 self?.scheduleCommandShortcutBarRefreshIfVisible()
+                self?.syncFloatingBubbleOverlay(FloatingBubbleCoordinator.shared.activePresentation)
+                FloatingBubbleCoordinator.shared.evaluate(for: self?.window)
             }
             .store(in: &cancellables)
 
@@ -694,6 +721,8 @@ final class TerminalWorkspaceHostView: NSView {
             .sink { [weak self] showing in
                 self?.syncCommandPaletteOverlay(showing)
                 self?.scheduleCommandShortcutBarRefreshIfVisible()
+                self?.syncFloatingBubbleOverlay(FloatingBubbleCoordinator.shared.activePresentation)
+                FloatingBubbleCoordinator.shared.evaluate(for: self?.window)
             }
             .store(in: &cancellables)
 
@@ -702,6 +731,13 @@ final class TerminalWorkspaceHostView: NSView {
             .sink { [weak self] visible in
                 self?.syncUpdateOverlay(visible)
                 self?.scheduleCommandShortcutBarRefreshIfVisible()
+                self?.syncFloatingBubbleOverlay(FloatingBubbleCoordinator.shared.activePresentation)
+            }
+            .store(in: &cancellables)
+
+        FloatingBubbleCoordinator.shared.$activePresentation
+            .sink { [weak self] presentation in
+                self?.syncFloatingBubbleOverlay(presentation)
             }
             .store(in: &cancellables)
 
@@ -709,6 +745,7 @@ final class TerminalWorkspaceHostView: NSView {
             .removeDuplicates()
             .sink { [weak self] visible in
                 self?.syncCommandShortcutBar(isHintBarVisibleOverride: visible)
+                self?.syncFloatingBubbleOverlay(FloatingBubbleCoordinator.shared.activePresentation)
             }
             .store(in: &cancellables)
 
@@ -936,6 +973,14 @@ final class TerminalWorkspaceHostView: NSView {
             if abs(commandShortcutBarState.availableWidth - centerWorkspaceSlot.frame.width) > 0.5 {
                 commandShortcutBarState.availableWidth = centerWorkspaceSlot.frame.width
             }
+        }
+        if let bubble = floatingBubbleHostView {
+            let margin: CGFloat = 12
+            let maxWidth = max(220, min(500, centerFrame.width - margin * 2))
+            let size = bubble.preferredSize(maxWidth: maxWidth)
+            let bubbleX = max(centerFrame.minX + margin, centerFrame.maxX - size.width - margin)
+            let bubbleY = max(centerFrame.minY + margin, centerFrame.maxY - size.height - margin)
+            bubble.frame = CGRect(x: bubbleX, y: bubbleY, width: size.width, height: size.height)
         }
     }
 
@@ -1219,6 +1264,95 @@ final class TerminalWorkspaceHostView: NSView {
             updateOverlayHostingView = hosting
             needsLayout = true
         }
+    }
+
+    private func syncFloatingBubbleOverlay(_ presentation: FloatingBubblePresentation?) {
+        guard let presentation,
+              let window = self.window,
+              let controller = self.controller,
+              presentation.targetWindowID == ObjectIdentifier(window),
+              presentation.surfaceScope == .terminalOnly || presentation.surfaceScope == .workspace,
+              !isAdeckDaemonVisible,
+              !controller.isTerminalCoveredByToolTab,
+              commandPaletteHostingView == nil,
+              updateOverlayHostingView == nil,
+              (drawerContainerView == nil || drawerContainerView?.isHidden == true),
+              !commandShortcutBarState.isVisible else {
+            floatingBubbleHostView?.removeFromSuperview()
+            floatingBubbleHostView = nil
+            return
+        }
+
+        let maxWidth = max(220, min(500, centerWorkspaceSlot.frame.width - 24))
+        let bubbleView = FloatingBubbleCapsuleView(
+            icon: presentation.icon,
+            iconTint: presentation.iconTint,
+            prefixText: presentation.prefixText,
+            shortcutBadge: presentation.shortcutBadge,
+            bodyText: presentation.bodyText,
+            primaryHelp: presentation.primaryHelp,
+            accessibilityLabel: presentation.accessibilityLabel,
+            maxContentWidth: maxWidth,
+            onTriggerEntry: { [weak controller] in
+                FloatingBubbleCoordinator.shared.triggerPrimaryEntry(
+                    for: presentation,
+                    in: controller
+                )
+            },
+            onDismiss: {
+                FloatingBubbleCoordinator.shared.dismissActiveTemporarily()
+            },
+            onNeverShowAgain: {
+                FloatingBubbleCoordinator.shared.neverShowActiveAgain()
+            },
+            onMuteAll: {
+                FloatingBubbleCoordinator.shared.muteAllBubbles()
+            },
+            onHoverChanged: { hovering in
+                FloatingBubbleCoordinator.shared.setHovering(hovering)
+            }
+        )
+
+        if let existing = floatingBubbleHostView {
+            existing.update(rootView: bubbleView)
+        } else {
+            let host = FloatingBubbleOverlayHostView(rootView: bubbleView)
+            addSubview(host)
+            floatingBubbleHostView = host
+        }
+        needsLayout = true
+    }
+
+    private func refreshFloatingBubbleSurfaceSignals(for surface: Ghostty.SurfaceView) {
+        guard let controller = self.controller else { return }
+        let agentID = Self.detectForegroundAgentID(for: surface)
+        FloatingBubbleCoordinator.shared.noteForegroundAgentObserved(agentID, in: controller)
+
+        let remoteHostNeedingHooks: String? = {
+            guard case .remote(let endpoint) = surface.sshConnectionState else { return nil }
+            let identifiers: [String?] = [endpoint.host, endpoint.groupLabel, surface.remoteHostName]
+            if AdeckHUDManager.shared.hasEnhancedHooksInstalled(matchingIdentifiers: identifiers) {
+                return nil
+            }
+            return surface.remoteHostName ?? endpoint.groupLabel
+        }()
+        FloatingBubbleCoordinator.shared.noteRemoteSSHStateObserved(
+            hostNeedingHooks: remoteHostNeedingHooks,
+            in: controller
+        )
+    }
+
+    private static func detectForegroundAgentID(for surface: Ghostty.SurfaceView) -> String? {
+        if let hudSession = AdeckHUDManager.shared.session(forSurfaceId: surface.id.uuidString) {
+            return hudSession.session.source
+        }
+        if let path = surface.surfaceModel?.foregroundExecutablePath {
+            let binary = (path as NSString).lastPathComponent.lowercased()
+            for agent in ALAgentCatalog.all where agent.binaryNames.contains(where: { $0.lowercased() == binary }) {
+                return agent.id
+            }
+        }
+        return nil
     }
 
     private func scheduleCommandShortcutBarRefreshIfVisible() {

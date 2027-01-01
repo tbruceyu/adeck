@@ -165,6 +165,7 @@ final class DiffReviewAnnotationStore: ObservableObject {
         )
         annotations.append(annotation)
         persist()
+        FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.inlineReviewAnnotation)
         return annotation
     }
 

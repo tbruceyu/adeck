@@ -640,6 +640,8 @@ private struct GeneralPage: View {
     @State private var keepAwakeNeverSleep: Bool = false
     @State private var isUpdatingKeepAwakeNeverSleep: Bool = false
     @State private var keepAwakeNeverSleepError: String?
+    @State private var onboardingBubblesEnabled: Bool = FloatingBubbleSettings.isEnabled()
+    @State private var didResetOnboardingBubbles: Bool = false
 
     private static let checkForUpdatesNotification =
         Notification.Name("dev.adeck.mac.checkForUpdates")
@@ -747,6 +749,38 @@ private struct GeneralPage: View {
                             }
                             .controlSize(.small)
                         }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Toggle(isOn: $onboardingBubblesEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n["onboarding_bubbles_enabled"])
+                                Text(l10n["onboarding_bubbles_enabled_desc"])
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .onChange(of: onboardingBubblesEnabled) { _, enabled in
+                            if FloatingBubbleSettings.shared.isEnabled != enabled {
+                                FloatingBubbleSettings.shared.isEnabled = enabled
+                            }
+                        }
+
+                        Button {
+                            FloatingBubbleSettings.shared.requestReset(replayImmediately: false)
+                            onboardingBubblesEnabled = FloatingBubbleSettings.shared.isEnabled
+                            didResetOnboardingBubbles = true
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(2))
+                                didResetOnboardingBubbles = false
+                            }
+                        } label: {
+                            Text(didResetOnboardingBubbles ? l10n["onboarding_bubbles_reset_done"] : l10n["onboarding_bubbles_reset"])
+                                .frame(minWidth: 72)
+                        }
+                        .controlSize(.small)
                     }
                 }
             }
@@ -903,10 +937,20 @@ private struct GeneralPage: View {
         .onReceive(NotificationCenter.default.publisher(for: KeepAwakeSettings.didChangeNotification)) { _ in
             refreshKeepAwakeSettings()
         }
+        .onReceive(NotificationCenter.default.publisher(for: FloatingBubbleSettings.didChangeNotification)) { _ in
+            let latest = FloatingBubbleSettings.isEnabled()
+            if onboardingBubblesEnabled != latest {
+                onboardingBubblesEnabled = latest
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: AdeckSettingsRegistry.didChangeNotification)) { _ in
             let latestLanguage = AdeckAppLanguage.loadAndMigrate().rawValue
             if appLanguage != latestLanguage {
                 appLanguage = latestLanguage
+            }
+            let latestBubbles = FloatingBubbleSettings.isEnabled()
+            if onboardingBubblesEnabled != latestBubbles {
+                onboardingBubblesEnabled = latestBubbles
             }
             refreshLaunchAtLoginStatus()
             refreshKeepAwakeSettings()

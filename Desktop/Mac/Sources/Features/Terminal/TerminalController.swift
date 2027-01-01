@@ -2281,6 +2281,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     @IBAction func newVisualAgentSession(_ sender: Any?) {
+        FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.visualAgent)
         _ = VisualAgentSessionLauncher.openCreationCanvas(
             ghostty: ghostty,
             anchorWindow: window
@@ -2288,6 +2289,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     @IBAction func toggleVisualAgentView(_ sender: Any?) {
+        FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.visualAgent)
         _ = toggleVisualAgentAndTerminal()
     }
 

@@ -436,6 +436,7 @@ final class ALController: BaseTerminalController, TerminalTabNavigationHandling 
         if let panel, panel.isVisible {
             hide()
         } else {
+            FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.quickPaletteSearch)
             show()
         }
     }

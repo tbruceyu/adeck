@@ -4,6 +4,7 @@
 
 pub mod client_policy;
 pub mod e2ee;
+pub mod floating_bubble;
 pub mod remote_title;
 pub mod stream_buffer;
 

@@ -311,7 +311,11 @@ extension Ghostty {
 
         /// Active or recent local-to-remote SSH image upload status displayed as a
         /// lightweight non-focus-stealing pill on top of this terminal surface.
-        @Published var remoteImageUploadState: RemoteSSHImageUploadState?
+        @Published var remoteImageUploadState: RemoteSSHImageUploadState? {
+            didSet {
+                syncSurfacePillSuppressionWithCoordinator()
+            }
+        }
         private var remoteImageUploadTask: Task<Void, Never>?
         private var remoteImageUploadDismissTask: Task<Void, Never>?
         private var pendingEnterAfterRemoteImageUpload: Bool = false
@@ -441,22 +445,53 @@ extension Ghostty {
         /// the prompt and a second `Control+P` will switch back to the shell's last command.
         @Published private(set) var isResumeQuickRecallStaged: Bool = false
 
+        /// True while the interactive P0 `^P` resume quick-recall floating bubble is
+        /// currently visible on this surface (retires permanently once the user acts on it).
+        @Published private(set) var isResumeQuickRecallHintVisible: Bool = false {
+            didSet {
+                if isResumeQuickRecallHintVisible != oldValue {
+                    syncSurfacePillSuppressionWithCoordinator()
+                }
+            }
+        }
+        private var resumeQuickRecallHintDismissTimer: Timer?
+        private var isHoveringResumeQuickRecallHint = false
+
         /// True while the bottom-right `⌘@` Bot-mention onboarding hint pill is visible.
-        @Published private(set) var isBotMentionHintVisible: Bool = false
+        @Published private(set) var isBotMentionHintVisible: Bool = false {
+            didSet {
+                if isBotMentionHintVisible != oldValue {
+                    syncSurfacePillSuppressionWithCoordinator()
+                }
+            }
+        }
         /// Non-nil while the compact cursor-anchored Bot mention popover (`⌘@`) is open.
         @Published private(set) var botMentionPickerState: TerminalBotMentionPickerState?
         private var atMentionTracker = TerminalAtMentionTracker()
         private var botMentionHintDismissTimer: Timer?
+        private var isHoveringBotMentionHint = false
         private var botMentionHintDismissedObserver: NSObjectProtocol?
+        private var pendingTableDragStartPoint: NSPoint?
 
         var isBotMentionPickerVisible: Bool {
             botMentionPickerState != nil
         }
 
+        private func syncSurfacePillSuppressionWithCoordinator() {
+            let suppressed = isBotMentionHintVisible
+                || isResumeQuickRecallHintVisible
+                || remoteImageUploadState != nil
+            FloatingBubbleCoordinator.shared.setSurfacePillSuppression(suppressed, for: window)
+        }
+
         private var canShowBotMentionOnboardingHint: Bool {
             guard ExperimentalFeaturesSettings.shared.adeckDaemonEnabled else { return false }
             guard !TerminalBotMentionHintPreferences.isPermanentlyDismissed() else { return false }
-            guard !isResumeQuickRecallStaged else { return false }
+            guard !isResumeQuickRecallHintVisible else { return false }
+            guard FloatingBubbleCoordinator.shared.canShowImmediateP0(
+                FloatingBubbleID.botMention,
+                activeSurface: .rawTerminal
+            ) else { return false }
             let bots = AdeckDaemonStore.shared.bots
             if bots.isEmpty {
                 AdeckDaemonStore.shared.refreshBots()
@@ -514,6 +549,7 @@ extension Ghostty {
             let cursorRect = currentCursorRectInSurfaceCoordinates()
             dismissBotMentionHint()
             TerminalBotMentionHintPreferences.markUsedShortcut()
+            FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.botMention)
             if let controller = window?.windowController as? BaseTerminalController {
                 controller.commandPaletteIsShowing = false
             }
@@ -538,16 +574,63 @@ extension Ghostty {
         func dismissBotMentionHint() {
             botMentionHintDismissTimer?.invalidate()
             botMentionHintDismissTimer = nil
+            isHoveringBotMentionHint = false
             if isBotMentionHintVisible {
                 isBotMentionHintVisible = false
             }
         }
 
+        func dismissBotMentionHintTemporarily() {
+            dismissBotMentionHint()
+            FloatingBubbleCoordinator.shared.noteImmediateP0Dismissed(
+                FloatingBubbleID.botMention,
+                in: window
+            )
+            if let window, window.firstResponder !== self {
+                window.makeFirstResponder(self)
+            }
+        }
+
         func dismissBotMentionHintPermanently() {
             TerminalBotMentionHintPreferences.dismissPermanently()
+            FloatingBubbleCoordinator.shared.noteImmediateP0NeverShowAgain(
+                FloatingBubbleID.botMention,
+                in: window
+            )
             dismissBotMentionHint()
             if let window, window.firstResponder !== self {
                 window.makeFirstResponder(self)
+            }
+        }
+
+        func setBotMentionHintHovering(_ hovering: Bool) {
+            guard isHoveringBotMentionHint != hovering else { return }
+            isHoveringBotMentionHint = hovering
+            guard isBotMentionHintVisible else { return }
+            if hovering {
+                botMentionHintDismissTimer?.invalidate()
+                botMentionHintDismissTimer = nil
+            } else {
+                scheduleBotMentionHintAutoDismiss(delay: 3.0)
+            }
+        }
+
+        private func scheduleBotMentionHintAutoDismiss(delay: TimeInterval) {
+            botMentionHintDismissTimer?.invalidate()
+            botMentionHintDismissTimer = Timer.scheduledTimer(
+                withTimeInterval: delay,
+                repeats: false
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isHoveringBotMentionHint, self.isBotMentionHintVisible else {
+                        return
+                    }
+                    self.dismissBotMentionHint()
+                    FloatingBubbleCoordinator.shared.noteImmediateP0AutoDismissed(
+                        FloatingBubbleID.botMention,
+                        in: self.window
+                    )
+                }
             }
         }
 
@@ -573,22 +656,22 @@ extension Ghostty {
             case .none:
                 break
             case .showHint:
+                isHoveringBotMentionHint = false
                 isBotMentionHintVisible = true
-                botMentionHintDismissTimer?.invalidate()
-                botMentionHintDismissTimer = Timer.scheduledTimer(
-                    withTimeInterval: TerminalAtMentionTracker.hintAutoDismissDelay,
-                    repeats: false
-                ) { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        self?.dismissBotMentionHint()
-                    }
-                }
+                FloatingBubbleCoordinator.shared.noteImmediateP0Shown(
+                    FloatingBubbleID.botMention,
+                    in: window
+                )
+                scheduleBotMentionHintAutoDismiss(delay: TerminalAtMentionTracker.hintAutoDismissDelay)
             case .dismissHint:
                 dismissBotMentionHint()
             }
         }
 
         private func noteTerminalCommittedTextForBotMention(_ text: String) {
+            FloatingBubbleCoordinator.shared.noteTerminalInteraction(
+                in: window?.windowController as? TerminalController
+            )
             let action = atMentionTracker.noteCommittedText(
                 text,
                 now: ProcessInfo.processInfo.systemUptime,
@@ -597,11 +680,106 @@ extension Ghostty {
             applyBotMentionHintAction(action)
         }
 
+        func hideResumeQuickRecallHint() {
+            resumeQuickRecallHintDismissTimer?.invalidate()
+            resumeQuickRecallHintDismissTimer = nil
+            isHoveringResumeQuickRecallHint = false
+            if isResumeQuickRecallHintVisible {
+                isResumeQuickRecallHintVisible = false
+            }
+        }
+
+        func showResumeQuickRecallHintIfEligible() {
+            guard FloatingBubbleCoordinator.shared.canShowImmediateP0(
+                FloatingBubbleID.resumeQuickRecall,
+                activeSurface: .rawTerminal
+            ) else {
+                hideResumeQuickRecallHint()
+                return
+            }
+            isHoveringResumeQuickRecallHint = false
+            isResumeQuickRecallHintVisible = true
+            FloatingBubbleCoordinator.shared.noteImmediateP0Shown(
+                FloatingBubbleID.resumeQuickRecall,
+                in: window
+            )
+            scheduleResumeQuickRecallHintAutoDismiss(delay: 8.0)
+        }
+
+        func runStagedResumeQuickRecallFromBubble() {
+            guard resumeQuickRecall.isStagedInPrompt, let model = surfaceModel else {
+                hideResumeQuickRecallHint()
+                return
+            }
+            FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.resumeQuickRecall)
+            disarmRestoredResumeQuickRecall()
+            model.sendKeyEvent(.init(key: .enter))
+            if let window, window.firstResponder !== self {
+                window.makeFirstResponder(self)
+            }
+        }
+
+        func dismissResumeQuickRecallHintTemporarily() {
+            hideResumeQuickRecallHint()
+            FloatingBubbleCoordinator.shared.noteImmediateP0Dismissed(
+                FloatingBubbleID.resumeQuickRecall,
+                in: window
+            )
+            if let window, window.firstResponder !== self {
+                window.makeFirstResponder(self)
+            }
+        }
+
+        func dismissResumeQuickRecallHintPermanently() {
+            hideResumeQuickRecallHint()
+            FloatingBubbleCoordinator.shared.noteImmediateP0NeverShowAgain(
+                FloatingBubbleID.resumeQuickRecall,
+                in: window
+            )
+            if let window, window.firstResponder !== self {
+                window.makeFirstResponder(self)
+            }
+        }
+
+        func setResumeQuickRecallHintHovering(_ hovering: Bool) {
+            guard isHoveringResumeQuickRecallHint != hovering else { return }
+            isHoveringResumeQuickRecallHint = hovering
+            guard isResumeQuickRecallHintVisible else { return }
+            if hovering {
+                resumeQuickRecallHintDismissTimer?.invalidate()
+                resumeQuickRecallHintDismissTimer = nil
+            } else {
+                scheduleResumeQuickRecallHintAutoDismiss(delay: 3.0)
+            }
+        }
+
+        private func scheduleResumeQuickRecallHintAutoDismiss(delay: TimeInterval) {
+            resumeQuickRecallHintDismissTimer?.invalidate()
+            resumeQuickRecallHintDismissTimer = Timer.scheduledTimer(
+                withTimeInterval: delay,
+                repeats: false
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          !self.isHoveringResumeQuickRecallHint,
+                          self.isResumeQuickRecallHintVisible else {
+                        return
+                    }
+                    self.hideResumeQuickRecallHint()
+                    FloatingBubbleCoordinator.shared.noteImmediateP0AutoDismissed(
+                        FloatingBubbleID.resumeQuickRecall,
+                        in: self.window
+                    )
+                }
+            }
+        }
+
         func disarmRestoredResumeQuickRecall() {
             resumeQuickRecall.disarm()
             if isResumeQuickRecallStaged {
                 isResumeQuickRecallStaged = false
             }
+            hideResumeQuickRecallHint()
         }
 
         func restoreAgentSessionIfNeeded(from saved: RestoredAgentSession) {
@@ -1619,12 +1797,18 @@ extension Ghostty {
                 pendingAttachmentClickDownPoint = nil
             }
             let tableClickCycle = event.clickCount >= 1 ? ((event.clickCount - 1) % 3) + 1 : 0
+            if event.clickCount == 1 {
+                pendingTableDragStartPoint = location
+            } else {
+                pendingTableDragStartPoint = nil
+            }
             if tableClickCycle == 2 {
                 if ghostty_surface_select_cell(
                     surface,
                     location.x,
                     frame.height - location.y
                 ) {
+                    FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.terminalTableCopy)
                     suppressNextLeftMouseUp = true
                     return
                 }
@@ -1634,6 +1818,7 @@ extension Ghostty {
                     location.x,
                     frame.height - location.y
                 ) {
+                    FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.terminalTableCopy)
                     suppressNextLeftMouseUp = true
                     return
                 }
@@ -1646,6 +1831,8 @@ extension Ghostty {
         override func mouseUp(with event: NSEvent) {
             let downPoint = pendingAttachmentClickDownPoint
             pendingAttachmentClickDownPoint = nil
+            let tableDragStart = pendingTableDragStartPoint
+            pendingTableDragStartPoint = nil
 
             // If this mouse-up corresponds to a focus-only click transfer,
             // suppress it so we don't emit a release without a press.
@@ -1674,6 +1861,16 @@ extension Ghostty {
                 let distance = hypot(upPoint.x - downPoint.x, upPoint.y - downPoint.y)
                 if distance <= 4.0 {
                     _ = openAntigravityAttachmentIfHit(at: upPoint)
+                }
+            } else if let tableDragStart,
+                      event.clickCount == 1,
+                      hypot(upPoint.x - tableDragStart.x, upPoint.y - tableDragStart.y) > 6.0 {
+                let topLeft = NSPoint(x: upPoint.x, y: frame.height - upPoint.y)
+                if ghostty_surface_has_table(surface, topLeft.x, topLeft.y) {
+                    FloatingBubbleCoordinator.shared.noteTerminalTableSelected(
+                        in: self,
+                        topLeftPoint: topLeft
+                    )
                 }
             }
             updateAttachmentHoverCursor(at: upPoint, modifierFlags: event.modifierFlags)
@@ -2591,12 +2788,31 @@ extension Ghostty {
             let value = String(cString: ptr)
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(value, forType: .string)
+            FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.terminalTableCopy)
+        }
+
+        @discardableResult
+        func copyTableAsMarkdown(atTopLeftPoint pt: NSPoint) -> Bool {
+            guard let surface = self.surface else { return false }
+            _ = ghostty_surface_select_table(surface, pt.x, pt.y)
+            var text = ghostty_text_s()
+            guard ghostty_surface_read_table(surface, pt.x, pt.y, GHOSTTY_TABLE_FORMAT_MARKDOWN, &text) else {
+                return false
+            }
+            defer { ghostty_surface_free_text(surface, &text) }
+            guard text.text_len > 0, let ptr = text.text else { return false }
+            let value = String(cString: ptr)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+            FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.terminalTableCopy)
+            return true
         }
 
         @objc private func selectTableFromMenu(_ sender: NSMenuItem) {
             guard let surface = self.surface,
                   let pt = (sender.representedObject as? NSValue)?.pointValue else { return }
             _ = ghostty_surface_select_table(surface, pt.x, pt.y)
+            FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.terminalTableCopy)
         }
 
         @objc private func copyWorkingDirectoryFromMenu(_ sender: Any?) {
@@ -3138,6 +3354,7 @@ extension Ghostty {
                 let name = (path as NSString).lastPathComponent.lowercased()
                 return AgentAutoResumeScheduler.knownShellNames.contains(name)
             }()
+            let wasStaged = resumeQuickRecall.isStagedInPrompt
             let hasExecutedCommand = !model.commandBlocks().isEmpty
             let action = resumeQuickRecall.handle(
                 intent: intent,
@@ -3147,6 +3364,25 @@ extension Ghostty {
                 hasExecutedCommand: hasExecutedCommand
             )
             isResumeQuickRecallStaged = resumeQuickRecall.isStagedInPrompt
+
+            if wasStaged {
+                // Once the user acts on the staged resume command (`Enter`, second `^P`,
+                // `^N`, or interrupt), permanently retire the onboarding bubble so it
+                // never appears again while `^P` quick-recall itself keeps working silently.
+                switch intent {
+                case .submitOrInterrupt, .controlP, .controlN:
+                    FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.resumeQuickRecall)
+                    hideResumeQuickRecallHint()
+                case .otherInput:
+                    if !isResumeQuickRecallStaged {
+                        hideResumeQuickRecallHint()
+                    }
+                }
+            } else if isResumeQuickRecallStaged {
+                showResumeQuickRecallHintIfEligible()
+            } else {
+                hideResumeQuickRecallHint()
+            }
 
             switch action {
             case .passThrough:

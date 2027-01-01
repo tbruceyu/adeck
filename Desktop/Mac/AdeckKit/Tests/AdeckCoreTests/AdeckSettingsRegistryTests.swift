@@ -471,4 +471,20 @@ final class AdeckSettingsRegistryTests: XCTestCase {
             """
         )
     }
+
+    func testOnboardingBubblesSettingRoundTripAndAlias() async throws {
+        let initial = try registry.get(key: "onboarding.bubbles-enabled")
+        XCTAssertEqual(initial["key"] as? String, "onboarding.bubbles-enabled")
+        XCTAssertEqual(initial["value"] as? Bool, true)
+        XCTAssertEqual(initial["effect"] as? String, "instant")
+
+        let disabled = try await registry.set(key: "floating-bubbles", rawValue: "false")
+        XCTAssertEqual(disabled["key"] as? String, "onboarding.bubbles-enabled")
+        XCTAssertEqual(disabled["value"] as? Bool, false)
+        XCTAssertFalse(FloatingBubbleSettings.isEnabled(defaults: defaults))
+
+        let reset = try await registry.reset(key: "onboarding.bubbles-enabled")
+        XCTAssertEqual(reset["value"] as? Bool, true)
+        XCTAssertTrue(FloatingBubbleSettings.isEnabled(defaults: defaults))
+    }
 }

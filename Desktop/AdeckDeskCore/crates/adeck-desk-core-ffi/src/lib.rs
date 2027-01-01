@@ -1,6 +1,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod daemon_ffi;
+mod floating_bubble_ffi;
 mod ssh_ffi;
 
 use std::ffi::{CStr, CString, c_char, c_void};

@@ -179,6 +179,7 @@ enum AdeckBuiltInSettingID: CaseIterable {
     // General
     case generalLanguage
     case generalLaunchAtLogin
+    case generalOnboardingBubblesEnabled
     case generalKeepAwake
     case generalKeepAwakePreventDisplaySleep
 
@@ -1156,6 +1157,31 @@ public final class AdeckSettingsRegistry {
                     case .failed(let error):
                         throw AdeckSettingsError.applyFailed(error.localizedDescription)
                     }
+                }
+            )
+
+        case .generalOnboardingBubblesEnabled:
+            return AdeckSettingDescriptor(
+                key: "onboarding.bubbles-enabled",
+                aliases: ["floating-bubbles", "onboarding-tips", FloatingBubbleSettings.enabledKey],
+                category: .general,
+                valueType: .bool,
+                effect: .instant,
+                defaultValue: .bool(true),
+                backing: .userDefaults(FloatingBubbleSettings.enabledKey),
+                description: "Show non-blocking contextual floating guidance bubbles.",
+                getter: { [defaults] in
+                    .bool(FloatingBubbleSettings.isEnabled(defaults: defaults))
+                },
+                setter: { [defaults] value in
+                    guard case .bool(let enabled) = value else {
+                        throw AdeckSettingsError.invalidValue(
+                            key: "onboarding.bubbles-enabled",
+                            message: "expected bool"
+                        )
+                    }
+                    FloatingBubbleSettings.setEnabled(enabled, defaults: defaults)
+                    return AdeckSettingApplyOutcome()
                 }
             )
 

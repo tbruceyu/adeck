@@ -12,6 +12,7 @@ extern "C" {
 typedef struct AdeckDeskBroker AdeckDeskBroker;
 typedef struct AdeckDeskCancelToken AdeckDeskCancelToken;
 typedef struct AdeckDeskDaemonClient AdeckDeskDaemonClient;
+typedef struct AdeckDeskBubbleEngine AdeckDeskBubbleEngine;
 
 /* Status codes returned by broker & daemon RPC functions. */
 enum AdeckDeskStatus {
@@ -251,6 +252,33 @@ int32_t adeck_desk_daemon_client_stream_sse(
     int32_t *out_http_status,
     char **out_error
 );
+
+/* Cross-platform floating guidance bubble state machine (`adeck-protocol::floating_bubble`). */
+AdeckDeskBubbleEngine *adeck_desk_bubble_engine_new(
+    const char *platform,
+    const char *state_json_or_null,
+    int64_t wall_clock_epoch_ms
+);
+void adeck_desk_bubble_engine_free(AdeckDeskBubbleEngine *engine);
+char *adeck_desk_bubble_engine_catalog_json(const AdeckDeskBubbleEngine *engine);
+char *adeck_desk_bubble_engine_evaluate_json(
+    const AdeckDeskBubbleEngine *engine,
+    const char *context_json,
+    uint64_t now_ms,
+    int64_t wall_clock_epoch_ms
+);
+bool adeck_desk_bubble_engine_can_show_immediate_p0(
+    const AdeckDeskBubbleEngine *engine,
+    const char *bubble_id,
+    const char *active_surface,
+    uint64_t now_ms
+);
+char *adeck_desk_bubble_engine_apply_action_json(
+    const AdeckDeskBubbleEngine *engine,
+    const char *action_json,
+    uint64_t now_ms
+);
+char *adeck_desk_bubble_engine_export_state_json(const AdeckDeskBubbleEngine *engine);
 
 #ifdef __cplusplus
 }

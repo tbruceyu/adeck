@@ -2755,6 +2755,7 @@ class BaseTerminalController: NSWindowController,
     @IBAction func toggleCommandPalette(_ sender: Any?) {
         commandPaletteIsShowing.toggle()
         if commandPaletteIsShowing {
+            FloatingBubbleCoordinator.shared.noteFeatureUsed(FloatingBubbleID.commandPaletteSearch)
             focusedSurface?.dismissBotMentionPicker(restoreFocus: false)
             // Fix the incorrect focus when toggling from InlineTitleEditor
             // When toggling the command palette from the inline title editor,

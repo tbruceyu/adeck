@@ -533,6 +533,81 @@ public final class AgentHooksSettings: ObservableObject {
     }
 }
 
+/// Canonical settings gate for the cross-platform floating guidance bubble
+/// system (`adeck-protocol::floating_bubble`). Defaults to `true`.
+@MainActor
+public final class FloatingBubbleSettings: ObservableObject {
+    public static let shared = FloatingBubbleSettings()
+
+    nonisolated public static let enabledKey = "FloatingBubbles.enabled"
+    nonisolated public static let stateJSONKey = "FloatingBubbles.stateJSON"
+    nonisolated public static let didChangeNotification = Notification.Name("FloatingBubbles.didChange")
+    nonisolated public static let resetRequestedNotification = Notification.Name("FloatingBubbles.resetRequested")
+    nonisolated public static let replayRequestedNotification = Notification.Name("FloatingBubbles.replayRequested")
+
+    private let defaults: UserDefaults
+
+    @Published public var isEnabled: Bool {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            defaults.set(isEnabled, forKey: Self.enabledKey)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.isEnabled = Self.isEnabled(defaults: defaults)
+    }
+
+    nonisolated public static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: enabledKey) != nil else { return true }
+        return defaults.bool(forKey: enabledKey)
+    }
+
+    nonisolated public static func setEnabled(
+        _ enabled: Bool,
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(enabled, forKey: enabledKey)
+        if defaults === UserDefaults.standard {
+            Task { @MainActor in
+                if FloatingBubbleSettings.shared.isEnabled != enabled {
+                    FloatingBubbleSettings.shared.isEnabled = enabled
+                } else {
+                    NotificationCenter.default.post(name: didChangeNotification, object: nil)
+                }
+            }
+        }
+    }
+
+    /// Returns true when automatic floating bubbles should run in this process.
+    /// Unit test hosts and explicit opt-out environments suppress automatic bubbles
+    /// unless `ADECK_FORCE_ONBOARDING_BUBBLES=1` is set.
+    nonisolated public static func shouldRunAutomatically(
+        defaults: UserDefaults = .standard,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if environment["ADECK_FORCE_ONBOARDING_BUBBLES"] == "1" {
+            return isEnabled(defaults: defaults)
+        }
+        if environment["XCTestConfigurationFilePath"] != nil { return false }
+        if environment["ADECK_SKIP_ONBOARDING_BUBBLES"] == "1" { return false }
+        if environment["ADECK_SKIP_HOOK_ONBOARDING"] == "1" { return false }
+        return isEnabled(defaults: defaults)
+    }
+
+    public func requestReset(replayImmediately: Bool = false) {
+        if !isEnabled {
+            isEnabled = true
+        }
+        NotificationCenter.default.post(
+            name: replayImmediately ? Self.replayRequestedNotification : Self.resetRequestedNotification,
+            object: self
+        )
+    }
+}
+
 /// Computes unified linear navigation across tabs in a tab group and split panes
 /// inside each terminal tab so `Cmd+[` and `Cmd+]` cycle through every split in
 /// order before advancing to the adjacent tab (wrapping around the tab group).
