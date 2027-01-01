@@ -24,9 +24,12 @@ final class WindowTabsModel: ObservableObject {
             let isFocused: Bool
             var agentSessionTitle: String?
             var agentExecutionStatus: AgentTabExecutionStatus?
-        /// True when any hook-tracked agent session in this tab finished a turn
-        /// while the tab was unfocused and has not yet been viewed.
-        var hasUnseenAgentCompletion: Bool = false
+            /// Canonical Agent brand source (e.g. `"claude"`, `"codex"`, `"antigravity"`),
+            /// or `nil` when this pane is a plain shell / terminal.
+            var agentSource: String?
+            /// True when any hook-tracked agent session in this tab finished a turn
+            /// while the tab was unfocused and has not yet been viewed.
+            var hasUnseenAgentCompletion: Bool = false
         }
 
         let id: ObjectIdentifier
@@ -98,6 +101,9 @@ final class WindowTabsModel: ObservableObject {
         /// True when any hook-tracked agent session in this tab finished a turn
         /// while the tab was unfocused and has not yet been viewed.
         var hasUnseenAgentCompletion: Bool = false
+        /// Canonical Agent brand source for this tab's focused/primary pane
+        /// (e.g. `"claude"`, `"codex"`, `"antigravity"`), or `nil` for a terminal tab.
+        var agentSource: String? = nil
 
         var residencyState: ResidencyState {
             if isHibernated { return .hibernated }
@@ -291,9 +297,12 @@ final class WindowTabsModel: ObservableObject {
 
     static func agentPresentation(
         for surface: Ghostty.SurfaceView
-    ) -> (title: String?, executionStatus: AgentTabExecutionStatus?) {
-        guard !surface.processExited else { return (nil, nil) }
-        guard let context = AdeckHUDManager.shared.currentAgentTitleContext(
+    ) -> (title: String?, executionStatus: AgentTabExecutionStatus?, source: String?) {
+        guard !surface.processExited else {
+            TabRailAgentResolver.invalidateCache(forSurfaceID: surface.id)
+            return (nil, nil, nil)
+        }
+        let context = AdeckHUDManager.shared.currentAgentTitleContext(
             forSurfaceId: surface.id.uuidString,
             foregroundProcess: {
                 (
@@ -301,11 +310,15 @@ final class WindowTabsModel: ObservableObject {
                     executablePath: surface.surfaceModel?.foregroundExecutablePath
                 )
             }
-        ) else { return (nil, nil) }
-        let candidate = context.renamedTitle ?? context.sessionTitle
+        )
+        let candidate = context?.renamedTitle ?? context?.sessionTitle
         let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmed?.isEmpty == false ? trimmed : nil
-        return (title, AgentTabExecutionStatus(agentStatus: context.status))
+        let resolvedSource = TabRailAgentResolver.resolveAgentSource(
+            for: surface,
+            hookSource: context?.source
+        )
+        return (title, AgentTabExecutionStatus(agentStatus: context?.status), resolvedSource)
     }
 
     static func combinedExecutionStatus(
@@ -1400,20 +1413,54 @@ private struct VerticalTabRailContent: View {
                     }
 
                 let hint = shortcutHint(tab)
-                Image(systemName: state.compactSymbolName)
-                    .font(.system(
-                        size: size < 30 ? 11.5 : TabRailCompactMetrics.iconFontSize,
-                        weight: isEffectivelySelected ? .semibold : .regular))
-                    .foregroundStyle(iconColor)
-                    .opacity(hint == nil ? 1 : 0.18)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                let compactExecStatus = TabRailAgentResolver.effectiveExecutionStatus(
+                    for: tab.title,
+                    hookExecutionStatus: tab.agentExecutionStatus
+                )
+                let compactVisualStatus = TabRailVisualStatus.resolve(
+                    hasAgentAttention: tab.hasAgentAttention,
+                    hasBell: tab.hasBell,
+                    hasUnseenAgentCompletion: tab.hasUnseenAgentCompletion,
+                    executionStatus: compactExecStatus,
+                    residencyState: state,
+                    tabColor: tab.tabColor
+                )
+                let compactIconSize: CGFloat = size < 30 ? 14 : 16
+                ZStack {
+                    if let source = tab.agentSource, !source.isEmpty {
+                        AgentBrandIcon(
+                            source: source,
+                            size: compactVisualStatus == .working ? compactIconSize - 2.5 : compactIconSize
+                        )
+                    } else {
+                        Image(systemName: "terminal")
+                            .font(.system(
+                                size: size < 30 ? 11 : TabRailCompactMetrics.iconFontSize,
+                                weight: isEffectivelySelected ? .semibold : .regular))
+                            .foregroundStyle(iconColor)
+                    }
+                    if compactVisualStatus == .working {
+                        Circle()
+                            .stroke(TabRailAdaptiveColor.runningGreenColor.opacity(0.24), lineWidth: 1.5)
+                            .frame(width: size < 30 ? 19 : 22, height: size < 30 ? 19 : 22)
+                        Circle()
+                            .trim(from: 0, to: 0.34)
+                            .stroke(
+                                TabRailAdaptiveColor.runningGreenColor,
+                                style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
+                            )
+                            .frame(width: size < 30 ? 19 : 22, height: size < 30 ? 19 : 22)
+                    }
+                }
+                .opacity((hint == nil ? 1.0 : 0.18) * (tab.isReclaimed ? 0.48 : 1.0))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if let hint {
                     CommandShortcutKeycapBadge(shortcut: hint, style: .overlay, compact: true)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if let statusColor = compactStatusColor(tab) {
+                if compactVisualStatus != .working, let statusColor = compactStatusColor(tab) {
                     Circle()
                         .fill(statusColor)
                         .frame(
@@ -2008,9 +2055,10 @@ private struct VerticalTabRailContent: View {
                 id: "override",
                 text: overrideTitle,
                 isFocused: true,
-                synthesizedStatus: VerticalTabRail.synthesizedExecutionStatus(
+                agentSource: tab.agentSource,
+                synthesizedStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: tab.title,
-                    agentExecutionStatus: tab.agentExecutionStatus
+                    hookExecutionStatus: tab.agentExecutionStatus
                 ))]
         }
 
@@ -2018,11 +2066,12 @@ private struct VerticalTabRailContent: View {
         guard surfaceTitles.count > 1 else {
             return [.init(
                 id: "window",
-                text: VerticalTabRail.displayTitle(tab.title, agentSessionTitle: tab.agentSessionTitle),
+                text: TabRailAgentResolver.railRowDisplayTitle(tab.title, agentSessionTitle: tab.agentSessionTitle),
                 isFocused: true,
-                synthesizedStatus: VerticalTabRail.synthesizedExecutionStatus(
-                    for: tab.title,
-                    agentExecutionStatus: tab.agentExecutionStatus
+                agentSource: surfaceTitles.first?.agentSource ?? tab.agentSource,
+                synthesizedStatus: TabRailAgentResolver.effectiveExecutionStatus(
+                    for: surfaceTitles.first?.title ?? tab.title,
+                    hookExecutionStatus: tab.agentExecutionStatus ?? surfaceTitles.first?.agentExecutionStatus
                 ))]
         }
 
@@ -2030,13 +2079,14 @@ private struct VerticalTabRailContent: View {
         return surfaceTitles.map { surfaceTitle in
             .init(
                 id: surfaceTitle.id.uuidString,
-                text: VerticalTabRail.displayTitle(
+                text: TabRailAgentResolver.railRowDisplayTitle(
                     surfaceTitle.title,
                     agentSessionTitle: surfaceTitle.agentSessionTitle),
                 isFocused: surfaceTitle.id == focusedID,
-                synthesizedStatus: VerticalTabRail.synthesizedExecutionStatus(
+                agentSource: surfaceTitle.agentSource,
+                synthesizedStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: surfaceTitle.title,
-                    agentExecutionStatus: surfaceTitle.agentExecutionStatus
+                    hookExecutionStatus: surfaceTitle.agentExecutionStatus
                 ))
         }
     }
@@ -4132,6 +4182,7 @@ private struct TabRow: View {
         let id: String
         let text: String
         let isFocused: Bool
+        var agentSource: String?
         var synthesizedStatus: AgentTabExecutionStatus?
     }
 
@@ -4208,17 +4259,94 @@ private struct TabRow: View {
         .accessibilityAction(.default, onSelect)
     }
 
+    private var resolvedVisualStatus: TabRailVisualStatus {
+        let combined = WindowTabsModel.combinedExecutionStatus(
+            displayTitles.map(\.synthesizedStatus)
+                + [TabRailAgentResolver.effectiveExecutionStatus(
+                    for: tab.title,
+                    hookExecutionStatus: tab.agentExecutionStatus
+                )]
+        )
+        return TabRailVisualStatus.resolve(
+            hasAgentAttention: tab.hasAgentAttention,
+            hasBell: tab.hasBell,
+            hasUnseenAgentCompletion: tab.hasUnseenAgentCompletion,
+            executionStatus: combined,
+            residencyState: tab.residencyState,
+            tabColor: tab.tabColor
+        )
+    }
+
+    private var leadingAgentSource: String? {
+        displayTitles.count > 1
+            ? (displayTitles.first?.agentSource ?? tab.agentSource)
+            : (tab.agentSource ?? displayTitles.first?.agentSource)
+    }
+
     @ViewBuilder
     private var leadingIndicator: some View {
-        if let dotColor = priorityAttentionDotColor {
-            Circle().fill(dotColor).frame(width: 7, height: 7)
-        } else if let symbolName = tab.residencyState.leadingSymbolName {
-            Image(systemName: symbolName)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(reclaimedSymbolColor)
-                .frame(width: 11, alignment: .center)
-        } else if let color = tab.tabColor.adaptiveGroupColor {
-            Circle().fill(Color(nsColor: color)).frame(width: 7, height: 7)
+        let status = resolvedVisualStatus
+        let isWorking = status == .working
+        let isReclaimed = status == .hibernated || status == .restoredDeferred
+        ZStack {
+            if isWorking {
+                Circle()
+                    .stroke(TabRailAdaptiveColor.runningGreenColor.opacity(0.24), lineWidth: 1.4)
+                    .frame(width: 17, height: 17)
+                Circle()
+                    .trim(from: 0, to: 0.34)
+                    .stroke(
+                        TabRailAdaptiveColor.runningGreenColor,
+                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
+                    )
+                    .frame(width: 17, height: 17)
+            }
+
+            if let source = leadingAgentSource, !source.isEmpty {
+                AgentBrandIcon(source: source, size: isWorking ? 11 : 14)
+                    .opacity(isReclaimed ? 0.48 : 1.0)
+            } else {
+                Image(systemName: "terminal")
+                    .font(.system(size: isWorking ? 9.5 : 11.5, weight: isEffectivelySelected ? .medium : .regular))
+                    .foregroundStyle(isEffectivelySelected ? AdeckHighlight.foreground : Color.secondary.opacity(0.82))
+                    .opacity(isReclaimed ? 0.48 : 1.0)
+            }
+        }
+        .frame(width: 18, height: 18)
+        .overlay(alignment: .bottomTrailing) {
+            switch status {
+            case .attention:
+                Circle()
+                    .fill(TabRailAdaptiveColor.attentionRedColor)
+                    .frame(width: 6.5, height: 6.5)
+                    .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.2))
+            case .unseenOrBell:
+                Circle()
+                    .fill(TabRailAdaptiveColor.bellColor)
+                    .frame(width: 6.5, height: 6.5)
+                    .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.2))
+            case .hibernated:
+                Image(systemName: "moon.zzz.fill")
+                    .font(.system(size: 6.5, weight: .semibold))
+                    .foregroundStyle(Color.indigo)
+                    .frame(width: 9.5, height: 9.5)
+                    .background(Color(nsColor: .underPageBackgroundColor), in: Circle())
+            case .restoredDeferred:
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 6.5, weight: .semibold))
+                    .foregroundStyle(reclaimedSymbolColor)
+                    .frame(width: 9.5, height: 9.5)
+                    .background(Color(nsColor: .underPageBackgroundColor), in: Circle())
+            case .tabColorAccent:
+                if let color = tab.tabColor.adaptiveGroupColor {
+                    Circle()
+                        .fill(Color(nsColor: color))
+                        .frame(width: 5.5, height: 5.5)
+                        .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.1))
+                }
+            case .working, .idle:
+                EmptyView()
+            }
         }
     }
 
@@ -4239,13 +4367,14 @@ private struct TabRow: View {
     private var titleSegments: some View {
         Group {
             if displayTitles.count <= 1, let only = displayTitles.first {
-                segmentText(only, priority: 1, maxWidth: .infinity)
+                segmentText(only, segmentIndex: 0, priority: 1, maxWidth: .infinity)
             } else {
                 HStack(spacing: 3) {
                     ForEach(Array(displayTitles.enumerated()), id: \.element.id) { item in
                         if item.offset > 0 { separator }
                         segmentText(
                             item.element,
+                            segmentIndex: item.offset,
                             priority: item.element.isFocused ? 10 : 1,
                             minWidth: item.element.isFocused ? 36 : nonFocusedMinWidth,
                             maxWidth: item.element.isFocused ? .infinity : nonFocusedMaxWidth)
@@ -4259,15 +4388,22 @@ private struct TabRow: View {
 
     private func segmentText(
         _ segment: TitleSegment,
+        segmentIndex: Int,
         priority: Double,
         minWidth: CGFloat? = nil,
         maxWidth: CGFloat?
     ) -> some View {
         HStack(spacing: 4) {
-            if let status = segment.synthesizedStatus {
-                AgentTabStatusGlyphView(status: status)
-                    .foregroundStyle(titleColor(focused: segment.isFocused))
-                    .opacity(tab.titleOpacity)
+            if displayTitles.count > 1 && segmentIndex > 0 {
+                if let source = segment.agentSource, !source.isEmpty {
+                    AgentBrandIcon(source: source, size: 11)
+                        .opacity(tab.titleOpacity)
+                } else {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 9.5, weight: segment.isFocused ? .medium : .regular))
+                        .foregroundStyle(titleColor(focused: segment.isFocused))
+                        .opacity(tab.titleOpacity * 0.8)
+                }
             }
             titleText(segment.text, focused: segment.isFocused)
         }

@@ -373,6 +373,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         let remotePromptDirectory: String?
         let agentSessionTitle: String?
         let agentExecutionStatus: AgentTabExecutionStatus?
+        let agentSource: String?
 
         init(_ tab: WindowTabsModel.Tab) {
             self.id = tab.id
@@ -389,6 +390,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
             self.remotePromptDirectory = tab.remotePromptDirectory
             self.agentSessionTitle = tab.agentSessionTitle
             self.agentExecutionStatus = tab.agentExecutionStatus
+            self.agentSource = tab.agentSource
         }
     }
 
@@ -2355,24 +2357,10 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
     }
 
     private func updateSpinnerClockSubscription(for tabSnapshot: [WindowTabsModel.Tab]) {
-        let hasWorking = tabSnapshot.contains { tab in
-            if VerticalTabRail.synthesizedExecutionStatus(
-                for: tab.title,
-                agentExecutionStatus: tab.agentExecutionStatus
-            ) == .working {
-                return true
-            }
-            return tab.surfaceTitles.contains { st in
-                VerticalTabRail.synthesizedExecutionStatus(
-                    for: st.title,
-                    agentExecutionStatus: st.agentExecutionStatus
-                ) == .working
-            }
-        }
-        if hasWorking && !isConsumingSpinnerClock {
-            isConsumingSpinnerClock = true
-            AgentStatusSpinnerClock.shared.addConsumer(spinnerConsumerID)
-        } else if !hasWorking && isConsumingSpinnerClock {
+        // Working indicators in the AppKit rail are driven by GPU-composited
+        // CoreAnimation orbital rings on `TabRailIdentityBadgeView`, avoiding
+        // 4Hz main-thread text timer wakeups.
+        if isConsumingSpinnerClock {
             isConsumingSpinnerClock = false
             AgentStatusSpinnerClock.shared.removeConsumer(spinnerConsumerID)
         }
@@ -4271,8 +4259,19 @@ private final class VerticalGroupHeaderCellView: NSTableCellView {
 
         let allTabs = group.allTabs
         self.tabCount = allTabs.count
-        self.hasCollapsedAttention = allTabs.contains { $0.hasAgentAttention || $0.agentExecutionStatus == .waiting }
-        self.hasCollapsedWorking = allTabs.contains { $0.agentExecutionStatus == .working }
+        self.hasCollapsedAttention = allTabs.contains { tab in
+            tab.hasAgentAttention
+                || TabRailAgentResolver.effectiveExecutionStatus(
+                    for: tab.title,
+                    hookExecutionStatus: tab.agentExecutionStatus
+                ) == .waiting
+        }
+        self.hasCollapsedWorking = allTabs.contains { tab in
+            TabRailAgentResolver.effectiveExecutionStatus(
+                for: tab.title,
+                hookExecutionStatus: tab.agentExecutionStatus
+            ) == .working
+        }
 
         titleLabel.stringValue = group.label
         countLabel.stringValue = tabCount > 0 ? "\(tabCount)" : ""
@@ -4632,13 +4631,13 @@ final class VerticalTabRowCellView: NSTableCellView {
     private struct DisplaySegment {
         let text: String
         let isFocused: Bool
-        let synthesizedStatus: AgentTabExecutionStatus?
+        let agentSource: String?
+        let effectiveStatus: AgentTabExecutionStatus?
     }
 
     private let pillBackground = NSView(frame: .zero)
     private let dashedBorderLayer = CAShapeLayer()
-    private let leadingDot = NSView(frame: .zero)
-    private let leadingSymbol = NSImageView(frame: .zero)
+    private let identityBadge = TabRailIdentityBadgeView(style: .expandedRow)
     private let titleLabel = NSTextField(labelWithString: "")
     private var splitSegmentLabels: [NSTextField] = []
     private var splitSeparatorLabels: [NSTextField] = []
@@ -4650,6 +4649,9 @@ final class VerticalTabRowCellView: NSTableCellView {
     }
     var splitSegmentFramesForTesting: [CGRect] {
         splitSegmentLabels.prefix(segments.count).map(\.frame)
+    }
+    var identityBadgeForTesting: TabRailIdentityBadgeView {
+        identityBadge
     }
     private let shortcutBadge = AppKitShortcutKeycapView(style: .inline)
     private let reclaimedPill = NSView(frame: .zero)
@@ -4664,6 +4666,8 @@ final class VerticalTabRowCellView: NSTableCellView {
     private var hasAgentAttention = false
     private var hasBell = false
     private var hasUnseenAgentCompletion = false
+    private var leadingAgentSource: String?
+    private var visualStatus: TabRailVisualStatus = .idle
     private var titleOpacity: Double = 1
     private var segments: [DisplaySegment] = []
     private var hasWorkingSegment = false
@@ -4686,14 +4690,7 @@ final class VerticalTabRowCellView: NSTableCellView {
         dashedBorderLayer.isHidden = true
         pillBackground.layer?.addSublayer(dashedBorderLayer)
 
-        leadingDot.wantsLayer = true
-        leadingDot.layer?.cornerRadius = 3.5
-        leadingDot.isHidden = true
-        pillBackground.addSubview(leadingDot)
-
-        leadingSymbol.imageScaling = .scaleProportionallyDown
-        leadingSymbol.isHidden = true
-        pillBackground.addSubview(leadingSymbol)
+        pillBackground.addSubview(identityBadge)
 
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.allowsDefaultTighteningForTruncation = false
@@ -4752,7 +4749,25 @@ final class VerticalTabRowCellView: NSTableCellView {
         self.onClose = onClose
 
         self.segments = Self.resolveDisplaySegments(for: tab)
-        self.hasWorkingSegment = segments.contains { $0.synthesizedStatus == .working }
+        let combinedExecutionStatus = WindowTabsModel.combinedExecutionStatus(
+            segments.map(\.effectiveStatus)
+                + [TabRailAgentResolver.effectiveExecutionStatus(
+                    for: tab.title,
+                    hookExecutionStatus: tab.agentExecutionStatus
+                )]
+        )
+        self.hasWorkingSegment = combinedExecutionStatus == .working
+        self.leadingAgentSource = segments.count > 1
+            ? (segments.first?.agentSource ?? tab.agentSource)
+            : (tab.agentSource ?? segments.first?.agentSource)
+        self.visualStatus = TabRailVisualStatus.resolve(
+            hasAgentAttention: tab.hasAgentAttention,
+            hasBell: tab.hasBell,
+            hasUnseenAgentCompletion: tab.hasUnseenAgentCompletion,
+            executionStatus: combinedExecutionStatus,
+            residencyState: tab.residencyState,
+            tabColor: tab.tabColor
+        )
 
         if let badgeTitle = tab.residencyState.badgeTitle {
             reclaimedPillLabel.stringValue = badgeTitle
@@ -4775,33 +4790,45 @@ final class VerticalTabRowCellView: NSTableCellView {
             return [DisplaySegment(
                 text: overrideTitle,
                 isFocused: true,
-                synthesizedStatus: VerticalTabRail.synthesizedExecutionStatus(
+                agentSource: tab.agentSource,
+                effectiveStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: tab.title,
-                    agentExecutionStatus: tab.agentExecutionStatus
+                    hookExecutionStatus: tab.agentExecutionStatus
                 )
             )]
         }
 
         let surfaceTitles = tab.surfaceTitles
         guard surfaceTitles.count > 1 else {
+            let singleSource = surfaceTitles.first?.agentSource ?? tab.agentSource
+            let singleRawTitle = surfaceTitles.first?.title ?? tab.title
+            let singleStatus = TabRailAgentResolver.effectiveExecutionStatus(
+                for: singleRawTitle,
+                hookExecutionStatus: tab.agentExecutionStatus ?? surfaceTitles.first?.agentExecutionStatus
+            )
             return [DisplaySegment(
-                text: VerticalTabRail.displayTitle(tab.title, agentSessionTitle: tab.agentSessionTitle),
+                text: TabRailAgentResolver.railRowDisplayTitle(
+                    tab.title,
+                    agentSessionTitle: tab.agentSessionTitle
+                ),
                 isFocused: true,
-                synthesizedStatus: VerticalTabRail.synthesizedExecutionStatus(
-                    for: tab.title,
-                    agentExecutionStatus: tab.agentExecutionStatus
-                )
+                agentSource: singleSource,
+                effectiveStatus: singleStatus
             )]
         }
 
         let focusedID = surfaceTitles.first(where: \.isFocused)?.id ?? surfaceTitles.first?.id
         return surfaceTitles.map { st in
             DisplaySegment(
-                text: VerticalTabRail.displayTitle(st.title, agentSessionTitle: st.agentSessionTitle),
+                text: TabRailAgentResolver.railRowDisplayTitle(
+                    st.title,
+                    agentSessionTitle: st.agentSessionTitle
+                ),
                 isFocused: st.id == focusedID,
-                synthesizedStatus: VerticalTabRail.synthesizedExecutionStatus(
+                agentSource: st.agentSource,
+                effectiveStatus: TabRailAgentResolver.effectiveExecutionStatus(
                     for: st.title,
-                    agentExecutionStatus: st.agentExecutionStatus
+                    hookExecutionStatus: st.agentExecutionStatus
                 )
             )
         }
@@ -4875,36 +4902,13 @@ final class VerticalTabRowCellView: NSTableCellView {
                 dashedBorderLayer.strokeColor = color.cgColor
             }
 
-            // Exact SwiftUI TabRow leadingIndicator
-            if hasAgentAttention {
-                leadingDot.isHidden = false
-                leadingDot.layer?.backgroundColor = TabRailAdaptiveColor.attentionRedNSColor.cgColor
-                leadingSymbol.isHidden = true
-            } else if hasBell || hasUnseenAgentCompletion {
-                leadingDot.isHidden = false
-                leadingDot.layer?.backgroundColor = TabRailAdaptiveColor.bellNSColor.cgColor
-                leadingSymbol.isHidden = true
-            } else if let symbolName = residencyState.leadingSymbolName {
-                leadingDot.isHidden = true
-                leadingSymbol.isHidden = false
-                leadingSymbol.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
-                leadingSymbol.symbolConfiguration = .init(pointSize: 10, weight: .medium)
-                switch residencyState {
-                case .hibernated:
-                    leadingSymbol.contentTintColor = .systemIndigo
-                case .restoredDeferred:
-                    leadingSymbol.contentTintColor = (tabColor.adaptiveGroupColor ?? .secondaryLabelColor).withAlphaComponent(0.85)
-                case .live:
-                    leadingSymbol.contentTintColor = .secondaryLabelColor
-                }
-            } else if let color = tabColor.adaptiveGroupColor {
-                leadingDot.isHidden = false
-                leadingDot.layer?.backgroundColor = color.cgColor
-                leadingSymbol.isHidden = true
-            } else {
-                leadingDot.isHidden = true
-                leadingSymbol.isHidden = true
-            }
+            identityBadge.configure(
+                style: .expandedRow,
+                agentSource: leadingAgentSource,
+                visualStatus: visualStatus,
+                isSelected: isSelectedVisual,
+                tabColor: tabColor
+            )
 
             // Reclaimed "Sleeping" pill styling
             if !reclaimedPillLabel.stringValue.isEmpty {
@@ -4944,27 +4948,56 @@ final class VerticalTabRowCellView: NSTableCellView {
         }
     }
 
+    private func inlineSplitIconAttachment(
+        for agentSource: String?,
+        isFocused: Bool,
+        isDark: Bool
+    ) -> NSAttributedString {
+        let iconSize: CGFloat = 11
+        let image: NSImage
+        if let agentSource, !agentSource.isEmpty {
+            image = AgentBrandIconImage.nsImage(for: agentSource, pointSize: iconSize, isDark: isDark)
+        } else {
+            let tint = (isSelectedVisual && isFocused)
+                ? AdeckHighlight.nsForeground
+                : NSColor.secondaryLabelColor.withAlphaComponent(0.75)
+            image = AgentBrandIconImage.terminalWireframeImage(
+                pointSize: 9.5,
+                weight: isFocused ? .medium : .regular,
+                tintColor: tint
+            )
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: -1.5, width: iconSize, height: iconSize)
+        let result = NSMutableAttributedString(attachment: attachment)
+        result.append(NSAttributedString(
+            string: " ",
+            attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .regular)]
+        ))
+        return result
+    }
+
     private func attributedSegmentText(
         _ seg: DisplaySegment,
+        segmentIndex: Int,
         isSplit: Bool,
+        isDark: Bool,
         paragraph: NSParagraphStyle
     ) -> NSAttributedString {
         // Keep semantic dynamic catalog colors (`NSColor.labelColor` / `.secondaryLabelColor`)
         // untouched instead of calling `.withAlphaComponent(...)`, which strips dynamism
-        // and bakes Light Mode black when invoked outside a Dark Mode drawing pass (such as
-        // during initial unattached cell creation or timer-driven spinner ticks).
+        // and bakes Light Mode black when invoked outside a Dark Mode drawing pass.
         let fgColor: NSColor = (isSelectedVisual && seg.isFocused) ? .labelColor : .secondaryLabelColor
         let result = NSMutableAttributedString()
 
-        if let status = seg.synthesizedStatus,
-           let glyph = AgentExecutionStatusGlyph.glyph(for: status, frameIndex: lastSpinnerFrameIndex) {
-            result.append(NSAttributedString(
-                string: "\(glyph) ",
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 12, weight: .regular),
-                    .foregroundColor: fgColor,
-                    .paragraphStyle: paragraph,
-                ]
+        // Secondary split panes show their own compact brand/terminal glyph inline
+        // while segment 0 owns the leading identity badge.
+        if isSplit && segmentIndex > 0 {
+            result.append(inlineSplitIconAttachment(
+                for: seg.agentSource,
+                isFocused: seg.isFocused,
+                isDark: isDark
             ))
         }
 
@@ -4983,6 +5016,7 @@ final class VerticalTabRowCellView: NSTableCellView {
 
     private func rebuildTitleAttributedString() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = TabRailAdaptiveColor.isDarkAppearance(effectiveAppearance)
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail
 
@@ -4994,7 +5028,9 @@ final class VerticalTabRowCellView: NSTableCellView {
                 if let only = segments.first {
                     titleLabel.attributedStringValue = attributedSegmentText(
                         only,
+                        segmentIndex: 0,
                         isSplit: false,
+                        isDark: isDark,
                         paragraph: paragraph
                     )
                 } else {
@@ -5012,7 +5048,9 @@ final class VerticalTabRowCellView: NSTableCellView {
                     label.alphaValue = titleOpacity
                     label.attributedStringValue = attributedSegmentText(
                         segments[idx],
+                        segmentIndex: idx,
                         isSplit: true,
+                        isDark: isDark,
                         paragraph: paragraph
                     )
                 } else {
@@ -5056,14 +5094,14 @@ final class VerticalTabRowCellView: NSTableCellView {
         }
         CATransaction.commit()
 
-        var textX: CGFloat = 6
-        if !leadingDot.isHidden {
-            leadingDot.frame = CGRect(x: textX, y: floor((pb.height - 7) * 0.5), width: 7, height: 7)
-            textX = leadingDot.frame.maxX + 6
-        } else if !leadingSymbol.isHidden {
-            leadingSymbol.frame = CGRect(x: textX, y: floor((pb.height - 11) * 0.5), width: 11, height: 11)
-            textX = leadingSymbol.frame.maxX + 6
-        }
+        let badgeDim: CGFloat = 18
+        identityBadge.frame = CGRect(
+            x: 5,
+            y: floor((pb.height - badgeDim) * 0.5),
+            width: badgeDim,
+            height: badgeDim
+        )
+        let textX = identityBadge.frame.maxX + 5
 
         var trailingX = pb.width - 6
         if !closeButton.isHidden {
@@ -5147,13 +5185,17 @@ final class VerticalTabRowCellView: NSTableCellView {
 }
 
 @MainActor
-private final class VerticalCompactTabCellView: NSTableCellView {
+final class VerticalCompactTabCellView: NSTableCellView {
     private let tileView = NSView(frame: .zero)
     private let dashedBorderLayer = CAShapeLayer()
-    private let iconView = NSImageView(frame: .zero)
+    private let identityBadge = TabRailIdentityBadgeView(style: .compactTile(isSubGroup: false))
     private let statusDot = NSView(frame: .zero)
     private let shortcutBadge = AppKitShortcutKeycapView(style: .compactOverlay)
     private var baseToolTip: String = ""
+
+    var identityBadgeForTesting: TabRailIdentityBadgeView {
+        identityBadge
+    }
 
     private var isSelectedVisual = false
     private var isHovered = false
@@ -5162,6 +5204,8 @@ private final class VerticalCompactTabCellView: NSTableCellView {
     private var groupColor: NSColor = AppKitTabRailMetrics.accent
     private var tabColor: TerminalTabColor = .none
     private var residencyState: WindowTabsModel.Tab.ResidencyState = .live
+    private var agentSource: String?
+    private var visualStatus: TabRailVisualStatus = .idle
     private var hasAgentAttention = false
     private var agentExecutionStatus: AgentTabExecutionStatus?
     private var hasBell = false
@@ -5182,8 +5226,7 @@ private final class VerticalCompactTabCellView: NSTableCellView {
         dashedBorderLayer.isHidden = true
         tileView.layer?.addSublayer(dashedBorderLayer)
 
-        iconView.imageScaling = .scaleProportionallyDown
-        tileView.addSubview(iconView)
+        tileView.addSubview(identityBadge)
 
         statusDot.wantsLayer = true
         statusDot.layer?.cornerRadius = TabRailCompactMetrics.statusDotSize * 0.5
@@ -5211,18 +5254,36 @@ private final class VerticalCompactTabCellView: NSTableCellView {
         self.groupColor = groupColor ?? AppKitTabRailMetrics.accent
         self.tabColor = tab.tabColor
         self.residencyState = tab.residencyState
+        self.agentSource = tab.agentSource
         self.hasAgentAttention = tab.hasAgentAttention
-        self.agentExecutionStatus = tab.agentExecutionStatus
+        self.agentExecutionStatus = TabRailAgentResolver.effectiveExecutionStatus(
+            for: tab.title,
+            hookExecutionStatus: tab.agentExecutionStatus
+        )
         self.hasBell = tab.hasBell
         self.hasUnseenAgentCompletion = tab.hasUnseenAgentCompletion
         self.isSubGroup = isSubGroup
         self.isSelectedVisual = isSelected
         self.isHovered = isHovered
         self.topGap = topGap
+        self.visualStatus = TabRailVisualStatus.resolve(
+            hasAgentAttention: tab.hasAgentAttention,
+            hasBell: tab.hasBell,
+            hasUnseenAgentCompletion: tab.hasUnseenAgentCompletion,
+            executionStatus: self.agentExecutionStatus,
+            residencyState: tab.residencyState,
+            tabColor: tab.tabColor
+        )
 
-        let symbol = tab.residencyState.compactSymbolName
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tab.title)
-        baseToolTip = VerticalTabRail.displayTitle(tab.title, agentSessionTitle: tab.agentSessionTitle)
+        let cleanTitle = TabRailAgentResolver.railRowDisplayTitle(
+            tab.title,
+            agentSessionTitle: tab.agentSessionTitle
+        )
+        if let statusLabel = tab.residencyState.accessibilityStatusLabel {
+            baseToolTip = "\(cleanTitle) — \(statusLabel)"
+        } else {
+            baseToolTip = cleanTitle
+        }
         toolTip = baseToolTip
 
         updateShortcutHint(shortcutHint)
@@ -5245,7 +5306,7 @@ private final class VerticalCompactTabCellView: NSTableCellView {
     func updateShortcutHint(_ hint: String?) {
         let trimmed = hint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         shortcutBadge.shortcut = trimmed
-        iconView.alphaValue = trimmed.isEmpty ? 1.0 : 0.18
+        identityBadge.alphaValue = trimmed.isEmpty ? 1.0 : 0.18
         toolTip = trimmed.isEmpty
             ? baseToolTip
             : ShortcutTooltipFormatter.tooltip(baseToolTip, shortcut: trimmed)
@@ -5304,31 +5365,35 @@ private final class VerticalCompactTabCellView: NSTableCellView {
                     : NSColor.labelColor.withAlphaComponent(0.22).cgColor
             }
 
-            let iconSize: CGFloat = isSubGroup ? 11.5 : TabRailCompactMetrics.iconFontSize
-            iconView.symbolConfiguration = .init(pointSize: iconSize, weight: isSelectedVisual ? .semibold : .regular)
-            if isSelectedVisual {
-                iconView.contentTintColor = groupColor
-            } else {
-                switch residencyState {
-                case .hibernated:
-                    iconView.contentTintColor = NSColor.systemIndigo.withAlphaComponent(0.88)
-                case .restoredDeferred:
-                    iconView.contentTintColor = NSColor.secondaryLabelColor.withAlphaComponent(0.75)
-                case .live:
-                    iconView.contentTintColor = .secondaryLabelColor
-                }
-            }
+            identityBadge.configure(
+                style: .compactTile(isSubGroup: isSubGroup),
+                agentSource: agentSource,
+                visualStatus: visualStatus,
+                isSelected: isSelectedVisual,
+                tabColor: tabColor,
+                compactSelectedTint: groupColor
+            )
 
-            if let statusNSColor = TabRailCompactMetrics.statusNSColor(
-                hasAgentAttention: hasAgentAttention,
-                agentExecutionStatus: agentExecutionStatus,
-                hasBell: hasBell,
-                hasUnseenAgentCompletion: hasUnseenAgentCompletion,
-                tabDisplayColor: tabColor.adaptiveGroupColor
-            ) {
+            // When working, the orbital ring around `identityBadge` is the sole
+            // running indicator so we avoid duplicating a green status dot.
+            switch visualStatus {
+            case .attention:
                 statusDot.isHidden = false
-                statusDot.layer?.backgroundColor = statusNSColor.cgColor
-            } else {
+                statusDot.layer?.backgroundColor = TabRailAdaptiveColor.attentionRedNSColor.cgColor
+            case .unseenOrBell:
+                statusDot.isHidden = false
+                statusDot.layer?.backgroundColor = TabRailAdaptiveColor.bellNSColor.cgColor
+            case .hibernated:
+                statusDot.isHidden = false
+                statusDot.layer?.backgroundColor = NSColor.systemIndigo.cgColor
+            case .tabColorAccent:
+                if let color = tabColor.adaptiveGroupColor {
+                    statusDot.isHidden = false
+                    statusDot.layer?.backgroundColor = color.cgColor
+                } else {
+                    statusDot.isHidden = true
+                }
+            case .working, .restoredDeferred, .idle:
                 statusDot.isHidden = true
             }
 
@@ -5360,7 +5425,13 @@ private final class VerticalCompactTabCellView: NSTableCellView {
         }
         CATransaction.commit()
 
-        iconView.frame = CGRect(x: 5, y: 5, width: tile - 10, height: tile - 10)
+        let badgeDim: CGFloat = isSubGroup ? 19 : 22
+        identityBadge.frame = CGRect(
+            x: floor((tile - badgeDim) * 0.5),
+            y: floor((tile - badgeDim) * 0.5),
+            width: badgeDim,
+            height: badgeDim
+        )
         let dotSize = TabRailCompactMetrics.statusDotSize
         let dotPad: CGFloat = isSubGroup ? 3 : TabRailCompactMetrics.statusDotPadding
         statusDot.frame = CGRect(x: tile - dotSize - dotPad, y: dotPad, width: dotSize, height: dotSize)

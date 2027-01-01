@@ -26,7 +26,7 @@ public struct AgentBrandIcon: View {
         self.isRunning = isRunning
     }
 
-    public static func canonicalSource(for source: String) -> String {
+    public nonisolated static func canonicalSource(for source: String) -> String {
         switch source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "claude", "claude-code":
             return "claude"

@@ -299,6 +299,7 @@ enum SessionPersistence {
             let title: String?
             let workingDirectory: String?
             let isFocused: Bool
+            let resumeAgentID: String?
         }
 
         /// Presentation data is available before a tab creates any terminal surfaces.
@@ -316,7 +317,8 @@ enum SessionPersistence {
                     id: id,
                     title: record["title"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
                     workingDirectory: record["pwd"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
-                    isFocused: id == selectedID)
+                    isFocused: id == selectedID,
+                    resumeAgentID: record["resumeAgentID"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 })
             }
         }
 

@@ -305,7 +305,8 @@ final class TabGroupTabsStore: ObservableObject {
                         remotePromptDirectory: old.remotePromptDirectory,
                         agentSessionTitle: old.agentSessionTitle,
                         agentExecutionStatus: old.agentExecutionStatus,
-                        hasUnseenAgentCompletion: old.hasUnseenAgentCompletion
+                        hasUnseenAgentCompletion: old.hasUnseenAgentCompletion,
+                        agentSource: old.agentSource
                     )
                     changed = true
                 }
@@ -437,6 +438,7 @@ final class TabGroupTabsStore: ObservableObject {
             let hasManualOverride = controller?.titleOverride?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty == false
+            let visualAgentSource = TabRailAgentResolver.visualAgentSource(for: visualPresentation)
             let liveSurfaceTitles: [WindowTabsModel.Tab.SurfaceTitle] = controller?.surfaceTree.map { surface in
                 let presentation = WindowTabsModel.agentPresentation(for: surface)
                 let fallbackSurfaceTitle = visualCreationTitle
@@ -444,12 +446,14 @@ final class TabGroupTabsStore: ObservableObject {
                 let effectiveAgentTitle = visualCreationTitle == nil
                     ? (presentation.title ?? visualPendingAgentTitle)
                     : nil
+                let resolvedSurfaceSource = visualAgentSource ?? presentation.source
                 return WindowTabsModel.Tab.SurfaceTitle(
                     id: surface.id,
                     title: fallbackSurfaceTitle,
                     isFocused: surface.id == focusedID,
                     agentSessionTitle: effectiveAgentTitle,
-                    agentExecutionStatus: presentation.executionStatus
+                    agentExecutionStatus: presentation.executionStatus,
+                    agentSource: resolvedSurfaceSource
                 )
             } ?? []
             let deferredSurfaces = (controller as? TerminalController)?.deferredSurfaceMetadata ?? []
@@ -457,7 +461,9 @@ final class TabGroupTabsStore: ObservableObject {
                 WindowTabsModel.Tab.SurfaceTitle(
                     id: surface.id,
                     title: visualCreationTitle ?? surface.title ?? String(localized: "Terminal"),
-                    isFocused: surface.isFocused
+                    isFocused: surface.isFocused,
+                    agentSource: visualAgentSource
+                        ?? TabRailAgentResolver.normalizedCanonicalSource(surface.resumeAgentID)
                 )
             } : liveSurfaceTitles
             let activeSurface = controller?.focusedSurface ?? controller?.surfaceTree.first
@@ -466,12 +472,20 @@ final class TabGroupTabsStore: ObservableObject {
             let focusedSurfaceEntry = surfaceTitles.first(where: \.isFocused) ?? surfaceTitles.first
             let focusedSurfaceTitle = focusedSurfaceEntry?.title
             let resolvedAgentTitle = hasManualOverride ? nil : focusedSurfaceEntry?.agentSessionTitle
+            let resolvedAgentSource = visualAgentSource
+                ?? focusedSurfaceEntry?.agentSource
+                ?? surfaceTitles.compactMap(\.agentSource).first
             let resolvedExecutionStatus: AgentTabExecutionStatus? = {
                 if case .streamingSession = visualPresentation {
                     return visualStreamingStatus
                 }
                 return WindowTabsModel.combinedExecutionStatus(
-                    surfaceTitles.map(\.agentExecutionStatus)
+                    surfaceTitles.map { st in
+                        TabRailAgentResolver.effectiveExecutionStatus(
+                            for: st.title,
+                            hookExecutionStatus: st.agentExecutionStatus
+                        )
+                    }
                 )
             }()
             let titleCandidates = [focusedSurfaceTitle, resolvedTitle].compactMap { $0 }
@@ -515,7 +529,8 @@ final class TabGroupTabsStore: ObservableObject {
                 remotePromptDirectory: remotePromptDirectory,
                 agentSessionTitle: resolvedAgentTitle,
                 agentExecutionStatus: resolvedExecutionStatus,
-                hasUnseenAgentCompletion: resolvedHasUnseenCompletion
+                hasUnseenAgentCompletion: resolvedHasUnseenCompletion,
+                agentSource: resolvedAgentSource
             )
         }
 
@@ -602,15 +617,26 @@ final class TabGroupTabsStore: ObservableObject {
             let focusedID = controller.focusedSurface?.id ?? liveSurfaces.first?.id
             let focusedPresentation = presentations.first(where: { $0.id == focusedID })?.presentation
                 ?? presentations.first?.presentation
+            let visualAgentSource = TabRailAgentResolver.visualAgentSource(for: controller.visualAgentPresentation)
             let resolvedTabAgentTitle = (hasManualOverride || isVisualCreation) ? nil : focusedPresentation?.title
+            let resolvedTabAgentSource = visualAgentSource
+                ?? focusedPresentation?.source
+                ?? presentations.compactMap(\.presentation.source).first
             let resolvedTabExecutionStatus = WindowTabsModel.combinedExecutionStatus(
-                presentations.map(\.presentation.executionStatus)
+                presentations.enumerated().map { idx, entry in
+                    let rawTitle = idx < liveSurfaces.count ? liveSurfaces[idx].title : ""
+                    return TabRailAgentResolver.effectiveExecutionStatus(
+                        for: rawTitle,
+                        hookExecutionStatus: entry.presentation.executionStatus
+                    )
+                }
             )
             let resolvedHasUnseenCompletion = liveSurfaces.contains { surface in
                 !surface.processExited
                     && AdeckHUDManager.shared.hasUnseenCompletion(forSurfaceId: surface.id.uuidString)
             }
             if resolvedTabAgentTitle != tab.agentSessionTitle
+                || resolvedTabAgentSource != tab.agentSource
                 || resolvedTabExecutionStatus != tab.agentExecutionStatus
                 || resolvedHasUnseenCompletion != tab.hasUnseenAgentCompletion {
                 scheduleRebuild()
@@ -619,13 +645,14 @@ final class TabGroupTabsStore: ObservableObject {
             if liveSurfaces.count > 1 {
                 let existingByID = Dictionary(
                     uniqueKeysWithValues: tab.surfaceTitles.map {
-                        ($0.id, (title: $0.agentSessionTitle, status: $0.agentExecutionStatus))
+                        ($0.id, (title: $0.agentSessionTitle, status: $0.agentExecutionStatus, source: $0.agentSource))
                     }
                 )
                 for entry in presentations {
                     let existing = existingByID[entry.id]
                     if entry.presentation.title != existing?.title
-                        || entry.presentation.executionStatus != existing?.status {
+                        || entry.presentation.executionStatus != existing?.status
+                        || (visualAgentSource ?? entry.presentation.source) != existing?.source {
                         scheduleRebuild()
                         return
                     }
@@ -658,6 +685,34 @@ final class TabGroupTabsStore: ObservableObject {
             if remoteDir != tab.remotePromptDirectory {
                 scheduleRebuild()
                 return
+            }
+            // Hook-free foreground process transition detection (O(1) per-PID cache hit
+            // while steady; triggers an incremental row update when a user launches or
+            // exits a Coding Agent CLI inside a local terminal with Hooks disabled).
+            if let controller, !controller.surfaceTree.isEmpty {
+                let visualSource = TabRailAgentResolver.visualAgentSource(for: controller.visualAgentPresentation)
+                if visualSource == nil {
+                    let existingByID = Dictionary(uniqueKeysWithValues: tab.surfaceTitles.map { ($0.id, $0.agentSource) })
+                    for liveSurface in controller.surfaceTree where !liveSurface.processExited {
+                        let hookSource = AdeckHUDManager.shared.currentAgentTitleContext(
+                            forSurfaceId: liveSurface.id.uuidString,
+                            foregroundProcess: {
+                                (
+                                    pid: liveSurface.surfaceModel?.foregroundPID,
+                                    executablePath: liveSurface.surfaceModel?.foregroundExecutablePath
+                                )
+                            }
+                        )?.source
+                        let currentSource = TabRailAgentResolver.resolveAgentSource(
+                            for: liveSurface,
+                            hookSource: hookSource
+                        )
+                        if currentSource != existingByID[liveSurface.id] {
+                            scheduleRebuild()
+                            return
+                        }
+                    }
+                }
             }
         }
     }
