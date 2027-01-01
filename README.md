@@ -15,11 +15,13 @@
 <p align="center">
   <a href="https://adeck.dev"><img alt="Website" src="https://img.shields.io/badge/Website-adeck.dev-111111" /></a>
   <a href="https://github.com/tbruceyu/adeck/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/tbruceyu/adeck?color=2485A8&label=Release" /></a>
+  <a href="https://github.com/tbruceyu/adeck/releases/latest"><img alt="macOS DMG Size" src="https://img.shields.io/badge/macOS%20DMG-23.7%20MB-2485A8" /></a>
+  <img alt="No Electron" src="https://img.shields.io/badge/Runtime-No%20Electron%20%C2%B7%20No%20Chromium-16a34a" />
   <a href="https://github.com/tbruceyu/adeck/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/tbruceyu/adeck/ci.yml?label=CI" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache%202.0-2485A8" /></a>
-  <img alt="Stack" src="https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20Rust%202024%20%C2%B7%20Zig-b7410e" />
   <br />
-  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%2014%2B%20%7C%20iOS%2018%2B%20%7C%20Linux%20Daemon-555555" />
+  <img alt="Stack" src="https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20Rust%202024%20%C2%B7%20Zig-b7410e" />
+  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%2014%2B%20%7C%20iOS%2018%2B%20%7C%20Linux%20Daemon%20(6.0%20MB)-555555" />
 </p>
 
 <p align="center">
@@ -28,7 +30,9 @@
 
 ## Overview
 
-Adeck is a native, GPU-accelerated workspace designed for running, inspecting, and orchestrating parallel CLI AI Coding Agents without Electron bloat or vendor lock-in. It brings together a **Ghostty + Metal terminal**, an embedded **Winc** code/diff/merge engine, a single-binary Rust **`AdeckDaemon`** protocol and Bot engine, a cross-platform **`AdeckDeskCore`** SSH/RPC core, and a native **iOS 18+ companion** over end-to-end encrypted remote access.
+Adeck is a pure native, GPU-accelerated workspace designed for running, inspecting, and orchestrating parallel CLI AI Coding Agents — **with zero Electron, zero Chromium, and zero Node.js runtime bloat**, and zero vendor lock-in. Built natively in **Swift 6, Rust 2024, and Zig**, the complete signed and Apple-notarized macOS desktop app ships in just a **23.7 MB DMG** (Official) / **23.3 MB DMG** (Standalone) — a fraction of typical 150–400 MB Electron-based AI IDEs and terminals — delivering instant cold startup and a low memory footprint.
+
+Inside that compact native bundle, Adeck brings together a **Ghostty + Metal terminal**, an embedded **Winc** code/diff/merge engine, a single-binary Rust **`AdeckDaemon`** protocol and Bot engine (also available as a **6.0 MB** static Linux musl archive), a cross-platform **`AdeckDeskCore`** SSH/RPC core, and a native **iOS 18+ companion** over end-to-end encrypted remote access.
 
 ## Features
 
@@ -79,16 +83,16 @@ See the full feature-by-feature matrix in [`docs/agent-capabilities.md`](docs/ag
 
 | Target | Requirements | Distribution |
 | --- | --- | --- |
-| **macOS Desktop** | macOS 14+ · Apple Silicon (`arm64`) | Developer ID-signed, Apple-notarized DMG + Sparkle auto-updates |
-| **Linux Headless Daemon** | Linux `x86_64` or `aarch64` (zero runtime dependencies) | Static musl `adeck-daemon` binary (`.tar.gz`) |
+| **macOS Desktop** | macOS 14+ · Apple Silicon (`arm64`) · No Electron/Chromium | Developer ID-signed, Apple-notarized DMG (**23.7 MB** Official / **23.3 MB** Standalone) + Sparkle auto-updates |
+| **Linux Headless Daemon** | Linux `x86_64` or `aarch64` (zero runtime dependencies) | Static musl `adeck-daemon` binary (**6.0 MB** `.tar.gz`) |
 | **Self-Hosted Relay** | macOS / Linux / Docker (`adeck-gateway --standalone`) | Single Rust binary or Docker Compose |
 | **iOS Companion** | iOS 18.0+ · iPhone | Build from [`Mobile/iOS/`](Mobile/iOS/README.md) with Xcode |
 
 ### macOS Desktop App
 
-Download the latest signed and notarized DMG from [GitHub Releases](https://github.com/tbruceyu/adeck/releases/latest) or [adeck.dev](https://adeck.dev):
+Download the latest signed and notarized DMG (**23.7 MB** Official on [GitHub Releases](https://github.com/tbruceyu/adeck/releases/latest) / [adeck.dev](https://adeck.dev), or **23.3 MB** pure open-source Standalone on [`tbruceyu/adeck-standalone`](https://github.com/tbruceyu/adeck-standalone/releases/latest) — zero Electron, Chromium, or Node.js bundled):
 
-1. Open `Adeck-0.3.0.dmg` and drag **Adeck.app** into `/Applications`.
+1. Open `Adeck-0.3.0.dmg` (**23.7 MB**) and drag **Adeck.app** into `/Applications`.
 2. Launch **Adeck** — installed CLI Agents are detected automatically on first launch.
 
 ### Standalone Linux `adeck-daemon`

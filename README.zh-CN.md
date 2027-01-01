@@ -15,11 +15,13 @@
 <p align="center">
   <a href="https://adeck.dev"><img alt="Website" src="https://img.shields.io/badge/Website-adeck.dev-111111" /></a>
   <a href="https://github.com/tbruceyu/adeck/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/tbruceyu/adeck?color=2485A8&label=Release" /></a>
+  <a href="https://github.com/tbruceyu/adeck/releases/latest"><img alt="macOS DMG 体积" src="https://img.shields.io/badge/macOS%20DMG-23.7%20MB-2485A8" /></a>
+  <img alt="无 Electron" src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%97%B6-%E6%97%A0%20Electron%20%C2%B7%20%E6%97%A0%20Chromium-16a34a" />
   <a href="https://github.com/tbruceyu/adeck/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/tbruceyu/adeck/ci.yml?label=CI" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache%202.0-2485A8" /></a>
-  <img alt="Stack" src="https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20Rust%202024%20%C2%B7%20Zig-b7410e" />
   <br />
-  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%2014%2B%20%7C%20iOS%2018%2B%20%7C%20Linux%20Daemon-555555" />
+  <img alt="Stack" src="https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20Rust%202024%20%C2%B7%20Zig-b7410e" />
+  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%2014%2B%20%7C%20iOS%2018%2B%20%7C%20Linux%20Daemon%20(6.0%20MB)-555555" />
 </p>
 
 <p align="center">
@@ -28,7 +30,9 @@
 
 ## 概述
 
-Adeck 是一款面向多 Agent 并发软件工程的原生 GPU 加速工作台，无 Electron 体积膨胀，也无厂商绑定。它整合了 **Ghostty + Metal 终端**、内嵌 **Winc** 代码/Diff/三方合并引擎、纯 Rust 单二进制的 **`AdeckDaemon`** 协议与 Bot 引擎、跨平台 **`AdeckDeskCore`** SSH/RPC 核心，以及基于端到端加密（E2EE v2）远程控制的原生 **iOS 18+ 伴侣客户端**。
+Adeck 是一款面向多 Agent 并发软件工程的纯原生 GPU 加速工作台——**零 Electron、零 Chromium、零 Node.js 运行时臃肿**，也无任何厂商绑定。全栈基于 **Swift 6、Rust 2024 与 Zig** 原生构建，完整签名并经 Apple 公证的 macOS 桌面端安装包仅 **23.7 MB DMG**（Official 官方版）/ **23.3 MB DMG**（Standalone 纯开源版）——相比动辄 150–400 MB 的 Electron 架构 AI IDE 与终端极致轻巧，秒级冷启动、内存占用显著更低。
+
+在这份轻巧的原生包体中，Adeck 完整整合了 **Ghostty + Metal 终端**、内嵌 **Winc** 代码/Diff/三方合并引擎、纯 Rust 单二进制 **`AdeckDaemon`** 协议与 Bot 引擎（Linux 独立静态 musl 压缩包仅 **6.0 MB**）、跨平台 **`AdeckDeskCore`** SSH/RPC 核心，以及基于端到端加密（E2EE v2）远程控制的原生 **iOS 18+ 伴侣客户端**。
 
 ## 核心功能
 
@@ -79,16 +83,16 @@ Adeck 自动检测本机已安装的 CLI Agent，对 **7 大主力 CLI** 提供�
 
 | 端侧 | 运行要求 | 分发形式 |
 | --- | --- | --- |
-| **macOS 桌面端** | macOS 14+ · Apple Silicon（`arm64`） | Developer ID 签名与 Apple 公证 DMG + Sparkle 自动更新 |
-| **Linux 无头守护进程** | Linux `x86_64` 或 `aarch64`（零运行库依赖） | 静态 musl `adeck-daemon` 二进制包（`.tar.gz`） |
+| **macOS 桌面端** | macOS 14+ · Apple Silicon（`arm64`）· 无 Electron / Chromium | Developer ID 签名与 Apple 公证 DMG（Official **23.7 MB** / Standalone **23.3 MB**）+ Sparkle 自动更新 |
+| **Linux 无头守护进程** | Linux `x86_64` 或 `aarch64`（零运行库依赖） | 静态 musl `adeck-daemon` 二进制包（**6.0 MB** `.tar.gz`） |
 | **自托管加密中继** | macOS / Linux / Docker（`adeck-gateway --standalone`） | 单二进制或 Docker Compose |
 | **iOS 伴侣客户端** | iOS 18.0+ · iPhone | 通过 Xcode 从 [`Mobile/iOS/`](Mobile/iOS/README.md) 构建安装 |
 
 ### macOS 桌面应用
 
-前往 [GitHub Releases](https://github.com/tbruceyu/adeck/releases/latest) 或 [adeck.dev](https://adeck.dev) 下载最新签名的 DMG 安装包：
+前往 [GitHub Releases](https://github.com/tbruceyu/adeck/releases/latest) 或 [adeck.dev](https://adeck.dev) 下载最新签名公证的 DMG 安装包（Official 版仅 **23.7 MB**；纯开源 Standalone 版仅 **23.3 MB**，发布于 [`tbruceyu/adeck-standalone`](https://github.com/tbruceyu/adeck-standalone/releases/latest)，不捆绑任何 Electron / Chromium / Node.js）：
 
-1. 打开 `Adeck-0.3.0.dmg`，将 **Adeck.app** 拖入 `/Applications`。
+1. 打开 `Adeck-0.3.0.dmg`（**23.7 MB**），将 **Adeck.app** 拖入 `/Applications`。
 2. 启动 **Adeck**，首次打开即可自动发现本机已安装的 CLI Agent。
 
 ### Linux 独立版 `adeck-daemon`
