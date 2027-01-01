@@ -2005,6 +2005,22 @@
         }
       }
     },
+    "Bot default": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 默认"
+          }
+        }
+      }
+    },
     "Bots": {
       "localizations": {
         "en": {
@@ -16488,6 +16504,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "执行中…"
+          }
+        }
+      }
+    },
+    "Use Bot Default": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Bot Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复 Bot 默认"
           }
         }
       }

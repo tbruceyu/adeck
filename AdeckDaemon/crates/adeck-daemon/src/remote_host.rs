@@ -18,6 +18,7 @@ use adeck_protocol::e2ee::{
     decode_canonical_b64_fixed, solve_host_challenge,
 };
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2474,11 +2475,17 @@ impl RemoteHostManager {
                             Value::Null
                         };
                         let (pinned, pinned_at) = session_pinned_metadata(&session);
+                        let default_workspace = session
+                            .default_workspace
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
                         let mut snap = json!({
                             "id": session.id,
                             "device_id": device_id,
                             "agent_id": agent_id,
                             "title": if title.is_empty() { Value::Null } else { Value::String(title.to_string()) },
+                            "default_workspace": default_workspace.map(|s| Value::String(s.to_string())).unwrap_or(Value::Null),
                             "version": count.max(1),
                             "latest_event_sequence": count,
                             "messages": formatted_msgs,
@@ -2549,6 +2556,7 @@ impl RemoteHostManager {
                         "device_id": device_id,
                         "agent_id": agent_id,
                         "title": if t.is_empty() { Value::Null } else { Value::String(t.to_string()) },
+                        "default_workspace": session.default_workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| Value::String(s.to_string())).unwrap_or(Value::Null),
                         "version": 1,
                         "latest_event_sequence": 0,
                         "messages": [],
@@ -2674,99 +2682,150 @@ impl RemoteHostManager {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                if text.is_empty() {
+                let overrides = parse_bot_submit_overrides(&params);
+                let raw_attachments = match extract_raw_remote_attachments(&params) {
+                    Ok(items) => items,
+                    Err(code) => {
+                        return json!({"type": "rpc_response", "id": req_id, "ok": false, "error": code});
+                    }
+                };
+                if text.is_empty() && raw_attachments.is_empty() {
                     return json!({"type": "rpc_response", "id": req_id, "ok": false, "error": "empty_message"});
                 }
                 let store = Arc::clone(&self.store);
                 let broker_check = Arc::clone(&self.broker);
+                let data_dir = self.data_dir.clone();
                 let text_for_store = text.clone();
                 let op_id_for_store = op_id.clone();
                 let agent_id_for_store = requested_agent_id.clone();
-                let session_res = tokio::task::spawn_blocking(move || -> anyhow::Result<(adeck_daemon_core::Session, bool)> {
-                    let session = if let Some(id) = cid {
-                        store
-                            .get_session(&id)?
-                            .ok_or_else(|| anyhow::anyhow!("not_found"))?
-                    } else {
-                        let agent_id = agent_id_for_store.unwrap_or_else(|| "assistant".to_string());
-                        if agent_id != "assistant" && store.get_agent(&agent_id)?.is_none() {
-                            anyhow::bail!("bot_not_found");
+                let workspace_for_store = overrides.workspace_path.clone();
+                let session_res = tokio::task::spawn_blocking(
+                    move || -> anyhow::Result<(adeck_daemon_core::Session, bool, String, Vec<String>)> {
+                        let session = if let Some(id) = cid {
+                            store
+                                .get_session(&id)?
+                                .ok_or_else(|| anyhow::anyhow!("not_found"))?
+                        } else {
+                            let agent_id = agent_id_for_store.unwrap_or_else(|| "assistant".to_string());
+                            if agent_id != "assistant" && store.get_agent(&agent_id)?.is_none() {
+                                anyhow::bail!("bot_not_found");
+                            }
+                            let key = format!("remote:{}", Uuid::new_v4());
+                            let title_preview: String = if text_for_store.is_empty() {
+                                "Image attachment".to_string()
+                            } else {
+                                text_for_store.chars().take(48).collect()
+                            };
+                            let (mut created, _) = store.resolve_or_create_session(
+                                &key,
+                                &[],
+                                None,
+                                ChannelKind::MacClient,
+                                &json!({}),
+                                Some(&title_preview),
+                                None,
+                                workspace_for_store.as_deref(),
+                                None,
+                            )?;
+                            store.set_session_agent(&created.id, Some(&agent_id))?;
+                            created.agent_id = Some(agent_id);
+                            created
+                        };
+                        // Deduplicate repeated client submissions sharing the same operation_id.
+                        let recent = store.list_messages(&session.id, 30).unwrap_or_default();
+                        if let Some(existing) = recent.iter().find(|m| {
+                            m.role == "user"
+                                && m.metadata
+                                    .get("client_operation_id")
+                                    .and_then(Value::as_str)
+                                    == Some(op_id_for_store.as_str())
+                        }) {
+                            let existing_paths: Vec<String> = existing
+                                .metadata
+                                .get("attachment_paths")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(ToString::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            return Ok((session, true, existing.content.clone(), existing_paths));
                         }
-                        let key = format!("remote:{}", Uuid::new_v4());
-                        let (mut created, _) = store.resolve_or_create_session(
-                            &key,
-                            &[],
-                            None,
-                            ChannelKind::MacClient,
-                            &json!({}),
-                            Some(&text_for_store.chars().take(48).collect::<String>()),
-                            None,
-                            None,
-                            None,
-                        )?;
-                        store.set_session_agent(&created.id, Some(&agent_id))?;
-                        created.agent_id = Some(agent_id);
-                        created
-                    };
-                    // Deduplicate repeated client submissions sharing the same operation_id.
-                    let recent = store.list_messages(&session.id, 30).unwrap_or_default();
-                    if recent.iter().any(|m| {
-                        m.role == "user"
-                            && m.metadata
-                                .get("client_operation_id")
-                                .and_then(Value::as_str)
-                                == Some(op_id_for_store.as_str())
-                    }) {
-                        return Ok((session, true));
-                    }
-                    if crate::state::active_running_session_ids(&store, &broker_check)
-                        .contains(&session.id)
-                    {
-                        anyhow::bail!("bot_busy");
-                    }
-                    store.append_message(
-                        &session.id,
-                        None,
-                        "user",
-                        &text_for_store,
-                        &json!({
+                        if crate::state::active_running_session_ids(&store, &broker_check)
+                            .contains(&session.id)
+                        {
+                            anyhow::bail!("bot_busy");
+                        }
+                        let attachment_paths = if raw_attachments.is_empty() {
+                            Vec::new()
+                        } else {
+                            materialize_remote_attachments(&data_dir, &raw_attachments)
+                                .map_err(|code| anyhow::anyhow!(code))?
+                        };
+                        let final_prompt = append_attachment_lines(&text_for_store, &attachment_paths);
+                        if final_prompt.trim().is_empty() {
+                            anyhow::bail!("empty_message");
+                        }
+                        let mut msg_meta = json!({
                             "source": "e2ee_device",
                             "client_operation_id": op_id_for_store,
-                        }),
-                    )?;
-                    Ok((session, false))
-                })
+                        });
+                        if !attachment_paths.is_empty() {
+                            msg_meta["attachment_paths"] = json!(&attachment_paths);
+                        }
+                        store.append_message(
+                            &session.id,
+                            None,
+                            "user",
+                            &final_prompt,
+                            &msg_meta,
+                        )?;
+                        Ok((session, false, final_prompt, attachment_paths))
+                    },
+                )
                 .await;
-                let (session, deduplicated) = match session_res {
-                    Ok(Ok(pair)) => pair,
+                let (session, deduplicated, final_prompt, attachment_paths) = match session_res {
+                    Ok(Ok(tuple)) => tuple,
                     Ok(Err(err)) => return json!({"type": "rpc_response", "id": req_id, "ok": false, "error": err.to_string()}),
                     Err(_) => return json!({"type": "rpc_response", "id": req_id, "ok": false, "error": "internal_error"}),
                 };
                 if deduplicated {
                     let now_str = chrono::Utc::now().to_rfc3339();
+                    let mut data = json!({
+                        "conversation_id": session.id,
+                        "version": expected_version,
+                        "run": {
+                            "id": format!("dedup-{}", op_id),
+                            "user_message_id": "",
+                            "assistant_message_id": "",
+                            "state": "running",
+                            "operation_id": op_id,
+                            "dispatch_generation": 1,
+                            "error_code": Value::Null,
+                            "created_at": now_str,
+                            "updated_at": now_str,
+                            "started_at": now_str,
+                            "finished_at": Value::Null,
+                        },
+                        "deduplicated": true,
+                    });
+                    if !attachment_paths.is_empty() {
+                        data["attachment_paths"] = json!(&attachment_paths);
+                    }
                     return json!({
                         "type": "rpc_response",
                         "id": req_id,
                         "ok": true,
-                        "data": {
-                            "conversation_id": session.id,
-                            "version": expected_version,
-                            "run": {
-                                "id": format!("dedup-{}", op_id),
-                                "user_message_id": "",
-                                "assistant_message_id": "",
-                                "state": "running",
-                                "operation_id": op_id,
-                                "dispatch_generation": 1,
-                                "error_code": Value::Null,
-                                "created_at": now_str,
-                                "updated_at": now_str,
-                                "started_at": now_str,
-                                "finished_at": Value::Null,
-                            },
-                            "deduplicated": true,
-                        }
+                        "data": data,
                     });
+                }
+                if overrides.permission_mode.is_some() {
+                    self.ingress.set_session_permission_mode(
+                        &session.id,
+                        overrides.permission_mode.as_deref(),
+                    );
                 }
                 let run_id = Uuid::new_v4().to_string();
                 let user_msg_id = Uuid::new_v4().to_string();
@@ -2785,13 +2844,13 @@ impl RemoteHostManager {
                     let turn_res = broker
                         .run_coordinator_turn(CoordinatorTurnRequest {
                             session_id: sid_bg.clone(),
-                            prompt: text,
+                            prompt: final_prompt,
                             agent_id: agent_id_bg,
-                            coordinator_cli: None,
-                            model: None,
-                            reasoning_effort: None,
-                            permission_mode: None,
-                            workspace_path: None,
+                            coordinator_cli: overrides.coordinator_cli,
+                            model: overrides.model,
+                            reasoning_effort: overrides.reasoning_effort,
+                            permission_mode: overrides.permission_mode,
+                            workspace_path: overrides.workspace_path,
                             bridge_control_socket: sock_bg,
                             bridge_base_url: base_bg,
                             adeck_daemon_bin: bin_bg,
@@ -2824,28 +2883,32 @@ impl RemoteHostManager {
                         }),
                     );
                 });
+                let mut data = json!({
+                    "conversation_id": session.id,
+                    "version": expected_version + 1,
+                    "run": {
+                        "id": run_id,
+                        "user_message_id": user_msg_id,
+                        "assistant_message_id": assistant_msg_id,
+                        "state": "running",
+                        "operation_id": op_id,
+                        "dispatch_generation": 1,
+                        "error_code": Value::Null,
+                        "created_at": now_str,
+                        "updated_at": now_str,
+                        "started_at": now_str,
+                        "finished_at": Value::Null,
+                    },
+                    "deduplicated": false,
+                });
+                if !attachment_paths.is_empty() {
+                    data["attachment_paths"] = json!(&attachment_paths);
+                }
                 json!({
                     "type": "rpc_response",
                     "id": req_id,
                     "ok": true,
-                    "data": {
-                        "conversation_id": session.id,
-                        "version": expected_version + 1,
-                        "run": {
-                            "id": run_id,
-                            "user_message_id": user_msg_id,
-                            "assistant_message_id": assistant_msg_id,
-                            "state": "running",
-                            "operation_id": op_id,
-                            "dispatch_generation": 1,
-                            "error_code": Value::Null,
-                            "created_at": now_str,
-                            "updated_at": now_str,
-                            "started_at": now_str,
-                            "finished_at": Value::Null,
-                        },
-                        "deduplicated": false,
-                    }
+                    "data": data,
                 })
             }
             "bots.runs.cancel" => {
@@ -3119,7 +3182,7 @@ impl RemoteHostManager {
         // Offload synchronous SQLite queries onto Tokio's blocking pool so the
         // async event loop stays strictly non-blocking under concurrent P2P traffic.
         let store = Arc::clone(&self.store);
-        let (agents, channels, dispatches, attentions, sessions) =
+        let (agents, channels, dispatches, attentions, sessions, runtime_defaults) =
             tokio::task::spawn_blocking(move || {
                 (
                     store.list_agents().unwrap_or_default(),
@@ -3127,6 +3190,7 @@ impl RemoteHostManager {
                     store.list_dispatches(None, false, 50).unwrap_or_default(),
                     store.list_attentions(true).unwrap_or_default(),
                     store.list_sessions(None, 50).unwrap_or_default(),
+                    store.load_runtime_defaults().unwrap_or_default(),
                 )
             })
             .await
@@ -3137,6 +3201,7 @@ impl RemoteHostManager {
             "dispatches": dispatches,
             "attentions": attentions,
             "sessions": sessions,
+            "runtime_defaults": runtime_defaults,
             "providers": self.providers.list_providers(),
         })
     }
@@ -3176,6 +3241,261 @@ impl RemoteHostManager {
         }
         self.emit_status_changed();
     }
+}
+
+const MAX_REMOTE_ATTACHMENT_BYTES: usize = 200_000;
+const MAX_REMOTE_ATTACHMENTS_PER_MESSAGE: usize = 6;
+const MAX_REMOTE_ATTACHMENTS_TOTAL_BYTES: u64 = 1_073_741_824;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct BotSubmitOverrides {
+    coordinator_cli: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+    permission_mode: Option<String>,
+    workspace_path: Option<String>,
+}
+
+fn parse_bot_submit_overrides(params: &Value) -> BotSubmitOverrides {
+    let coordinator_cli = params
+        .get("coordinator_cli")
+        .or_else(|| params.get("executor"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let model = params
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let reasoning_effort = adeck_agent_core::transcript_signals::normalize_effort(
+        params.get("reasoning_effort").and_then(Value::as_str),
+    );
+    let permission_mode = adeck_agent_core::transcript_signals::normalize_permission_mode(
+        params.get("permission_mode").and_then(Value::as_str),
+    );
+    let workspace_path = params
+        .get("workspace_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('\0'))
+        .map(ToString::to_string);
+    BotSubmitOverrides {
+        coordinator_cli,
+        model,
+        reasoning_effort,
+        permission_mode,
+        workspace_path,
+    }
+}
+
+fn extract_raw_remote_attachments(params: &Value) -> std::result::Result<Vec<Value>, &'static str> {
+    let mut out = Vec::new();
+    if let Some(single) = params.get("attachment")
+        && !single.is_null()
+    {
+        out.push(single.clone());
+    }
+    if let Some(multi) = params.get("attachments")
+        && !multi.is_null()
+    {
+        let arr = multi.as_array().ok_or("invalid_attachment")?;
+        for item in arr.iter().take(MAX_REMOTE_ATTACHMENTS_PER_MESSAGE) {
+            if out.len() >= MAX_REMOTE_ATTACHMENTS_PER_MESSAGE {
+                break;
+            }
+            out.push(item.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn remote_attachments_root_dir(data_dir: &Path) -> PathBuf {
+    if let Some(parent) = data_dir.parent()
+        && parent.file_name().and_then(|n| n.to_str()) == Some(".adeck")
+    {
+        return parent.join("attachments").join("remote");
+    }
+    data_dir.join("attachments").join("remote")
+}
+
+fn set_private_permissions(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+}
+
+fn materialize_remote_attachments(
+    data_dir: &Path,
+    raw_attachments: &[Value],
+) -> std::result::Result<Vec<String>, &'static str> {
+    let root_dir = remote_attachments_root_dir(data_dir);
+    materialize_remote_attachments_in(&root_dir, raw_attachments, MAX_REMOTE_ATTACHMENTS_TOTAL_BYTES)
+}
+
+fn materialize_remote_attachments_in(
+    root_dir: &Path,
+    raw_attachments: &[Value],
+    max_total_bytes: u64,
+) -> std::result::Result<Vec<String>, &'static str> {
+    if raw_attachments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let month_bucket = chrono::Utc::now().format("%Y-%m").to_string();
+    let bucket_dir = root_dir.join(month_bucket);
+    std::fs::create_dir_all(root_dir).map_err(|_| "invalid_attachment")?;
+    set_private_permissions(root_dir, 0o700);
+    std::fs::create_dir_all(&bucket_dir).map_err(|_| "invalid_attachment")?;
+    set_private_permissions(&bucket_dir, 0o700);
+
+    let mut written_paths: Vec<PathBuf> = Vec::with_capacity(raw_attachments.len());
+    for raw in raw_attachments.iter().take(MAX_REMOTE_ATTACHMENTS_PER_MESSAGE) {
+        let Some(obj) = raw.as_object() else {
+            for p in &written_paths {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err("invalid_attachment");
+        };
+        let media_type = obj.get("media_type").and_then(Value::as_str).unwrap_or("");
+        let encoded = obj.get("data").and_then(Value::as_str).unwrap_or("");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok();
+        let valid_bytes = match decoded {
+            Some(bytes)
+                if media_type == "image/jpeg"
+                    && !bytes.is_empty()
+                    && bytes.len() <= MAX_REMOTE_ATTACHMENT_BYTES
+                    && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) =>
+            {
+                bytes
+            }
+            _ => {
+                for p in &written_paths {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err("invalid_attachment");
+            }
+        };
+        let file_path = bucket_dir.join(format!("{}.jpg", Uuid::new_v4()));
+        if std::fs::write(&file_path, &valid_bytes).is_err() {
+            let _ = std::fs::remove_file(&file_path);
+            for p in &written_paths {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err("invalid_attachment");
+        }
+        set_private_permissions(&file_path, 0o600);
+        written_paths.push(file_path);
+    }
+
+    let preserve: HashSet<PathBuf> = written_paths.iter().cloned().collect();
+    prune_remote_attachments_dir(root_dir, &preserve, max_total_bytes);
+
+    Ok(written_paths
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect())
+}
+
+fn prune_remote_attachments_dir(
+    root_dir: &Path,
+    preserve: &HashSet<PathBuf>,
+    max_total_bytes: u64,
+) {
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    let Ok(buckets) = std::fs::read_dir(root_dir) else {
+        return;
+    };
+    for bucket in buckets.flatten() {
+        let bucket_path = bucket.path();
+        let Ok(bucket_meta) = std::fs::symlink_metadata(&bucket_path) else {
+            continue;
+        };
+        if !bucket_meta.is_dir() || bucket_meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&bucket_path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("jpg"))
+                != Some(true)
+            {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                continue;
+            }
+            let size = meta.len();
+            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            total_bytes = total_bytes.saturating_add(size);
+            files.push((path, size, modified));
+        }
+    }
+
+    if total_bytes <= max_total_bytes {
+        return;
+    }
+
+    files.sort_by_key(|(_, _, modified)| *modified);
+    let mut touched_dirs: HashSet<PathBuf> = HashSet::new();
+    for (path, size, _) in files {
+        if total_bytes <= max_total_bytes {
+            break;
+        }
+        if preserve.contains(&path) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(size);
+            if let Some(parent) = path.parent() {
+                touched_dirs.insert(parent.to_path_buf());
+            }
+        }
+    }
+
+    for dir in touched_dirs {
+        if dir != root_dir
+            && std::fs::read_dir(&dir)
+                .map(|mut rd| rd.next().is_none())
+                .unwrap_or(false)
+        {
+            let _ = std::fs::remove_dir(&dir);
+        }
+    }
+}
+
+fn append_attachment_lines(text: &str, attachment_paths: &[String]) -> String {
+    let trimmed = text.trim();
+    if attachment_paths.is_empty() {
+        return trimmed.to_string();
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(attachment_paths.len() + 1);
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_string());
+    }
+    for path in attachment_paths {
+        parts.push(format!("Attached image: {path}"));
+    }
+    parts.join("\n\n")
 }
 
 fn session_pinned_metadata(session: &adeck_daemon_core::Session) -> (bool, Option<String>) {
@@ -4153,5 +4473,146 @@ mod tests {
 
         let unpinned = store.update_session_pinned(&session.id, false).unwrap().unwrap();
         assert_eq!(session_pinned_metadata(&unpinned), (false, None));
+    }
+
+    #[test]
+    fn parse_bot_submit_overrides_normalizes_and_sanitizes() {
+        let parsed = parse_bot_submit_overrides(&json!({
+            "executor": "  codex  ",
+            "model": " gpt-5.4 ",
+            "reasoning_effort": "extra-high",
+            "permission_mode": "accept_edits",
+            "workspace_path": " /tmp/project-a ",
+        }));
+        assert_eq!(parsed.coordinator_cli.as_deref(), Some("codex"));
+        assert_eq!(parsed.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(parsed.reasoning_effort.as_deref(), Some("xhigh"));
+        assert_eq!(parsed.permission_mode.as_deref(), Some("acceptEdits"));
+        assert_eq!(parsed.workspace_path.as_deref(), Some("/tmp/project-a"));
+
+        // `coordinator_cli` takes precedence over `executor` and NUL bytes in workspace are rejected.
+        let precedence = parse_bot_submit_overrides(&json!({
+            "coordinator_cli": "claude",
+            "executor": "codex",
+            "workspace_path": "/tmp/bad\0path",
+        }));
+        assert_eq!(precedence.coordinator_cli.as_deref(), Some("claude"));
+        assert!(precedence.workspace_path.is_none());
+    }
+
+    #[test]
+    fn materialize_remote_attachments_validates_rolls_back_and_formats_prompt() {
+        let tmp = std::env::temp_dir().join(format!("adeck-bot-att-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let valid_jpeg_b64 = base64::engine::general_purpose::STANDARD
+            .encode([0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+        let invalid_png_b64 = base64::engine::general_purpose::STANDARD
+            .encode([0x89u8, 0x50, 0x4E, 0x47]);
+
+        // Valid single JPEG writes file and builds `Attached image:` lines.
+        let paths = materialize_remote_attachments_in(
+            &tmp,
+            &[json!({
+                "filename": "photo.jpg",
+                "media_type": "image/jpeg",
+                "data": valid_jpeg_b64,
+            })],
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(paths.len(), 1);
+        assert!(Path::new(&paths[0]).exists());
+        assert_eq!(
+            append_attachment_lines("Inspect this", &paths),
+            format!("Inspect this\n\nAttached image: {}", paths[0])
+        );
+        assert_eq!(
+            append_attachment_lines("   ", &paths),
+            format!("Attached image: {}", paths[0])
+        );
+
+        // Second item invalid -> rolls back first item written in the same batch.
+        let before_count = std::fs::read_dir(Path::new(&paths[0]).parent().unwrap())
+            .unwrap()
+            .count();
+        let err = materialize_remote_attachments_in(
+            &tmp,
+            &[
+                json!({
+                    "media_type": "image/jpeg",
+                    "data": valid_jpeg_b64,
+                }),
+                json!({
+                    "media_type": "image/jpeg",
+                    "data": invalid_png_b64,
+                }),
+            ],
+            10_000,
+        );
+        assert_eq!(err, Err("invalid_attachment"));
+        let after_count = std::fs::read_dir(Path::new(&paths[0]).parent().unwrap())
+            .unwrap()
+            .count();
+        assert_eq!(before_count, after_count);
+
+        // Oversized payload is rejected.
+        let oversized = vec![0xFFu8, 0xD8, 0xFF]
+            .into_iter()
+            .chain(std::iter::repeat_n(0x00u8, MAX_REMOTE_ATTACHMENT_BYTES))
+            .collect::<Vec<_>>();
+        let oversized_b64 = base64::engine::general_purpose::STANDARD.encode(oversized);
+        assert_eq!(
+            materialize_remote_attachments_in(
+                &tmp,
+                &[json!({
+                    "media_type": "image/jpeg",
+                    "data": oversized_b64,
+                })],
+                10_000,
+            ),
+            Err("invalid_attachment")
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn bot_overview_snapshot_includes_runtime_defaults() {
+        let tmp = std::env::temp_dir().join(format!("adeck-bot-ov-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let cfg = adeck_daemon_core::EngineConfig::with_data_dir(tmp.clone(), None, "claude".into());
+        let ctx = crate::state::AppContext::initialize(cfg).unwrap();
+        ctx.store
+            .set_runtime_setting("default_coordinator_cli", Some("codex"))
+            .unwrap();
+        ctx.store
+            .set_runtime_setting("default_model", Some("gpt-5.4"))
+            .unwrap();
+        ctx.store
+            .set_runtime_setting("default_reasoning_effort", Some("high"))
+            .unwrap();
+        ctx.store
+            .set_runtime_setting("default_permission_mode", Some("plan"))
+            .unwrap();
+
+        let overview = ctx.remote_host.bot_overview_snapshot().await;
+        assert_eq!(
+            overview["runtime_defaults"]["default_coordinator_cli"],
+            "codex"
+        );
+        assert_eq!(overview["runtime_defaults"]["default_model"], "gpt-5.4");
+        assert_eq!(
+            overview["runtime_defaults"]["default_reasoning_effort"],
+            "high"
+        );
+        assert_eq!(
+            overview["runtime_defaults"]["default_permission_mode"],
+            "plan"
+        );
+        assert!(overview["agents"].is_array());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

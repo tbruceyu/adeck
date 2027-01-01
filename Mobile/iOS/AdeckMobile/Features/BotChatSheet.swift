@@ -1,10 +1,13 @@
+import PhotosUI
 import SwiftUI
 
 struct BotChatSheet: View {
     @ObservedObject var store: MobileStore
     @ObservedObject private var bots: MobileBotObserver
+    @ObservedObject private var agentsObserver: MobileAgentObserver
     @ObservedObject private var deviceChannel: MobileDeviceChannelManager
     @ObservedObject private var offlineQueue: MobileOfflineMessageQueue
+    @ObservedObject private var followUpStore = CodexMobileFollowUpStore.shared
     @ObservedObject private var dictation = MobileDictationManager.shared
     let device: RemoteDevice
     let embeddedInWorkspaceShell: Bool
@@ -14,6 +17,24 @@ struct BotChatSheet: View {
     @State private var confirmStop = false
     @State private var showingHistory = false
     @State private var showingQuickCommands = false
+    @State private var showingSkills = false
+    @State private var showingCommands = false
+    @State private var showingModelPicker = false
+    @State private var showingDirectoryBrowser = false
+    @State private var showingPhotoPicker = false
+    @State private var showingCameraPicker = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var attachments: [CodexMobileComposerAttachment] = []
+    @State private var loadingAttachment = false
+    @State private var annotatingAttachment: CodexMobileComposerAttachment?
+    @State private var selectedSkill: RemoteAgentSkill?
+    @State private var activeTrigger: CodexMobileTrigger?
+    @State private var caretUTF16: Int = 0
+    @State private var requestedCaretUTF16: Int?
+    @State private var workspaceFiles: [String] = []
+    @State private var workspaceFilesLoadedKey: String?
+    @State private var workspaceFilesTask: Task<Void, Never>?
+    @State private var historyNavigator = CodexMobileHistoryNavigator()
     @State private var renamingSession: BotConversationSummary?
     @State private var renameDraft = ""
     @State private var deletingSession: BotConversationSummary?
@@ -43,6 +64,7 @@ struct BotChatSheet: View {
     ) {
         self.store = store
         bots = store.bots
+        agentsObserver = store.agents
         deviceChannel = store.deviceChannel
         offlineQueue = store.offlineQueue
         self.device = device
@@ -53,6 +75,14 @@ struct BotChatSheet: View {
     }
 
     var body: some View {
+        withBotAlerts(
+            withBotSheets(
+                withBotLifecycle(mainContent)
+            )
+        )
+    }
+
+    private var mainContent: some View {
         ZStack(alignment: .leading) {
             VStack(spacing: 0) {
                 if embeddedInWorkspaceShell {
@@ -93,10 +123,27 @@ struct BotChatSheet: View {
             MobileImageLightboxOverlay(
                 state: $imageLightbox,
                 store: store,
+                onAnnotate: { item, _ in
+                    if let matched = attachments.first(where: { $0.id.uuidString == item.id }) {
+                        annotatingAttachment = matched
+                    }
+                },
                 onOpenFullViewer: { path in
                     previewFilePath = path
                 }
             )
+        }
+        .photosPicker(
+            isPresented: $showingPhotoPicker,
+            selection: $selectedPhotos,
+            maxSelectionCount: max(1, 6 - attachments.count),
+            matching: .images
+        )
+        .fullScreenCover(isPresented: $showingCameraPicker) {
+            CodexCameraImagePicker { captured in
+                Task { await attachUIImage(captured) }
+            }
+            .ignoresSafeArea()
         }
         .navigationTitle("Bots")
         .navigationBarTitleDisplayMode(.inline)
@@ -140,73 +187,204 @@ struct BotChatSheet: View {
                 }
             }
         }
-        .task {
-            if bots.snapshot == nil && !bots.loading {
-                bots.refresh()
+    }
+
+    private func withBotLifecycle<Content: View>(_ content: Content) -> some View {
+        content
+            .task {
+                if bots.snapshot == nil && !bots.loading {
+                    bots.refresh()
+                }
+                await bots.refreshBotProfiles()
             }
-            await bots.refreshBotProfiles()
-        }
-        .onAppear {
-            registerBotDictationHandler()
-            syncBotStreamReveal(seedOnly: true)
-        }
-        .onChange(of: scrollKey) { _, _ in
-            syncBotStreamReveal(seedOnly: false)
-        }
-        .onChange(of: bots.selectedConversationID) { _, _ in
-            syncBotStreamReveal(seedOnly: true)
-        }
-        .onChange(of: bots.inputDisabled) { _, disabled in
-            if disabled {
-                composerFocused = false
+            .onAppear {
+                registerBotDictationHandler()
+                syncBotStreamReveal(seedOnly: true)
             }
-        }
-        .onChange(of: dictation.error) { _, newError in
-            if let newError, !newError.isEmpty {
-                localError = newError
+            .onChange(of: scrollKey) { _, _ in
+                syncBotStreamReveal(seedOnly: false)
             }
-        }
-        .onDisappear {
-            dictation.unregisterInsertHandler(dictationToken)
-            dictationToken = nil
-            noticeTask?.cancel()
-            noticeTask = nil
-            botStreamReveal.finishImmediately()
-        }
-        .sheet(isPresented: $showingQuickCommands) {
-            QuickCommandsSheet(
-                store: store,
-                deviceID: device.id,
-                preferredKind: .prompt,
-                cwd: nil
-            ) { command in
-                let current = bots.draft
-                let next = current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? command.body
-                    : "\(current)\n\(command.body)"
-                bots.setDraft(next)
+            .onChange(of: bots.selectedConversationID) { _, _ in
+                syncBotStreamReveal(seedOnly: true)
+                activeTrigger = nil
+                historyNavigator.reset()
             }
-        }
-        .sheet(isPresented: Binding(
-            get: { previewFilePath != nil },
-            set: { if !$0 { previewFilePath = nil } }
-        )) {
-            if let previewFilePath {
+            .onChange(of: bots.draft) { _, nextDraft in
+                updateInlineTrigger(text: nextDraft, caret: caretUTF16)
+            }
+            .onChange(of: caretUTF16) { _, nextCaret in
+                updateInlineTrigger(text: bots.draft, caret: nextCaret)
+            }
+            .onChange(of: selectedPhotos) { _, items in
+                guard !items.isEmpty else { return }
+                let picked = items
+                selectedPhotos = []
+                Task { await loadAttachments(from: picked) }
+            }
+            .onChange(of: effectiveExecution.workspacePath) { _, _ in
+                if let selectedSkill, !selectedSkill.isAvailable(in: effectiveExecution.workspacePath) {
+                    self.selectedSkill = nil
+                }
+                if case .fileMention = activeTrigger {
+                    ensureWorkspaceFilesLoaded()
+                }
+            }
+            .onChange(of: bots.inputDisabled) { _, disabled in
+                if disabled {
+                    composerFocused = false
+                }
+            }
+            .onChange(of: dictation.error) { _, newError in
+                if let newError, !newError.isEmpty {
+                    localError = newError
+                }
+            }
+            .onDisappear {
+                dictation.unregisterInsertHandler(dictationToken)
+                dictationToken = nil
+                noticeTask?.cancel()
+                noticeTask = nil
+                workspaceFilesTask?.cancel()
+                workspaceFilesTask = nil
+                botStreamReveal.finishImmediately()
+            }
+    }
+
+    private func withBotSheets<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $showingModelPicker) {
+                modelPickerSheet
+            }
+            .sheet(isPresented: $showingDirectoryBrowser) {
                 NavigationStack {
-                    RemoteFileViewerView(
-                        store: store,
-                        deviceID: device.id,
-                        filePath: previewFilePath
+                    AgentDirectoryBrowserView(store: store, deviceID: device.id) { path in
+                        bots.setWorkspacePath(path, forBotID: activeBot.id)
+                        MobileHaptics.selection()
+                    }
+                }
+            }
+            .sheet(isPresented: $showingSkills) {
+                SkillPickerSheet(skills: availableSkills) { skill in
+                    selectedSkill = skill
+                    showingSkills = false
+                }
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showingCommands) {
+                SlashCommandPickerSheet(commands: slashCommands) { command in
+                    bots.setDraft(
+                        AgentSlashCommandPrompt.inserting(commandName: command.name, into: bots.draft)
                     )
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { self.previewFilePath = nil }
+                    selectedSkill = nil
+                    showingCommands = false
+                }
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showingQuickCommands) {
+                QuickCommandsSheet(
+                    store: store,
+                    deviceID: device.id,
+                    preferredKind: .prompt,
+                    cwd: effectiveExecution.workspacePath
+                ) { command in
+                    let current = bots.draft
+                    let next = current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? command.body
+                        : "\(current)\n\(command.body)"
+                    bots.setDraft(next)
+                }
+            }
+            .sheet(item: $annotatingAttachment) { target in
+                annotationSheet(for: target)
+            }
+            .sheet(isPresented: Binding(
+                get: { previewFilePath != nil },
+                set: { if !$0 { previewFilePath = nil } }
+            )) {
+                if let previewFilePath {
+                    NavigationStack {
+                        RemoteFileViewerView(
+                            store: store,
+                            deviceID: device.id,
+                            filePath: previewFilePath
+                        )
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { self.previewFilePath = nil }
+                            }
                         }
                     }
                 }
             }
+    }
+
+    private var modelPickerSheet: some View {
+        let eff = effectiveExecution
+        let models = BotComposerSupport.catalogModels(for: eff.coordinatorCLI, catalog: deviceCatalog)
+        let efforts = BotComposerSupport.effortOptions(
+            for: eff.coordinatorCLI,
+            modelID: eff.modelID,
+            catalog: deviceCatalog
+        )
+        let hasModelOverride = bots.executionOverrides(forBotID: activeBot.id)
+            .model?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty == false
+        return BotModelPickerSheet(
+            models: models,
+            currentModelID: eff.modelID,
+            effortOptions: efforts,
+            currentEffort: CodexMobileEffortOption(rawConfigValue: eff.reasoningEffort),
+            onSelectEffort: { chosenEffort in
+                bots.setReasoningEffort(chosenEffort.rawValue, forBotID: activeBot.id)
+                MobileHaptics.selection()
+            },
+            onResetToDefault: hasModelOverride ? {
+                bots.setModel(nil, forBotID: activeBot.id)
+                MobileHaptics.selection()
+            } : nil
+        ) { chosenID, displayName, chosenEffort in
+            showingModelPicker = false
+            bots.setModel(chosenID, effort: chosenEffort?.rawValue, forBotID: activeBot.id)
+            MobileHaptics.success()
+            showNotice(String(format: String(localized: "Switched model: %@"), displayName))
         }
-        .alert("Stop Bot?", isPresented: $confirmStop) {
+        .presentationDetents([.medium, .large])
+    }
+
+    private func annotationSheet(for target: CodexMobileComposerAttachment) -> some View {
+        ImagePinAnnotatorView(sourceImage: target.previewImage) { annotatedImage, items in
+            Task {
+                if let jpegData = annotatedImage.jpegData(compressionQuality: 0.9) {
+                    do {
+                        let processed = try await Task.detached(priority: .userInitiated) {
+                            try AgentImageAttachmentProcessor.process(jpegData)
+                        }.value
+                        let preview = UIImage(data: processed.data) ?? annotatedImage
+                        if let idx = attachments.firstIndex(where: { $0.id == target.id }) {
+                            attachments[idx] = CodexMobileComposerAttachment(
+                                id: target.id,
+                                attachment: processed,
+                                previewImage: preview,
+                                annotationPrompt: "annotated"
+                            )
+                        }
+                    } catch {
+                        self.localError = String(localized: "The annotated image could not be compressed.")
+                    }
+                }
+                let updated = MobileImageAnnotationPromptFormatter.appendingNotes(
+                    items,
+                    to: bots.draft
+                )
+                bots.setDraft(updated)
+            }
+        }
+    }
+
+    private func withBotAlerts<Content: View>(_ content: Content) -> some View {
+        content
+            .alert("Stop Bot?", isPresented: $confirmStop) {
             Button("Keep Running", role: .cancel) {}
             Button("Stop", role: .destructive) {
                 Task { await bots.cancelActiveRun() }
@@ -1027,12 +1205,19 @@ struct BotChatSheet: View {
         isRevealing: Bool = false
     ) -> some View {
         if message.role == .user {
+            let pendingLocal = message.id.hasPrefix("optimistic-")
+                ? bots.pendingAttachments(forOptimisticMessageID: message.id)
+                : []
             CodexUserPromptBubble(
                 text: message.content,
                 opacity: message.status == .pending ? 0.92 : 1.0,
                 isSending: message.status == .pending,
+                attachmentCount: message.localAttachmentCount,
                 onOpenImagePaths: { paths, index in
                     presentRemoteImageLightbox(paths: paths, selectedIndex: index)
+                },
+                onTapAttachmentCount: pendingLocal.isEmpty ? nil : {
+                    presentOptimisticAttachmentsLightbox(for: message.id)
                 }
             )
         } else {
@@ -1064,7 +1249,7 @@ struct BotChatSheet: View {
                 } else {
                     RichMarkdownView(
                         markdown: renderedText,
-                        workingDirectory: nil,
+                        workingDirectory: effectiveExecution.workspacePath,
                         fontSize: 15,
                         enableInlineTextSelection: false,
                         onOpenFile: { path in
@@ -1232,30 +1417,83 @@ struct BotChatSheet: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             let composerLocked = bots.availability != .offline && bots.inputDisabled
+            let completion = inlineCompletions
+            let promptHistory = followUpStore.history(
+                deviceID: device.id,
+                sessionID: botHistorySessionKey
+            )
+            let isBotRunning = bots.snapshot?.isRunning == true
+            let placeholderText = isBotRunning
+                ? String(localized: "Queue a follow-up…")
+                : String(localized: "Ask \(activeBot.displayName) to coordinate work…")
+
             CodexComposerView(
                 text: Binding(
                     get: { bots.draft },
                     set: { bots.setDraft($0) }
                 ),
-                placeholder: String(localized: "Ask \(activeBot.displayName) to coordinate work…"),
+                placeholder: placeholderText,
                 isFocused: $composerFocused,
                 isEffectivelyOffline: bots.availability == .offline,
                 // Bot follow-ups are queued locally while a run is active; keep the
                 // composer and send action enabled rather than showing a blocking spinner.
                 isSending: false,
-                isAgentRunning: bots.snapshot?.isRunning == true,
+                isAgentRunning: isBotRunning,
                 isStopping: bots.stopping,
                 canSend: canSend,
-                supportsAttachments: false,
-                isLoadingAttachment: false,
+                supportsAttachments: true,
+                isLoadingAttachment: loadingAttachment,
                 isEditable: !composerLocked,
-                selectedSkill: nil,
+                selectedSkill: selectedSkill,
+                attachments: attachments,
+                completionHeader: completion.header,
+                completionItems: completion.items,
+                recentPrompts: promptHistory,
                 isDictationListening: dictation.isListening,
                 sendAccessibilityLabel: bots.availability == .offline
                     ? "Queue message for Bot"
                     : "Send to Bot",
-                onOpenQuickCommands: {
-                    showingQuickCommands = true
+                caretUTF16: $caretUTF16,
+                requestedCaretUTF16: $requestedCaretUTF16,
+                onRemoveSkill: { selectedSkill = nil },
+                onOpenSkills: { showingSkills = true },
+                onOpenSlashCommands: { showingCommands = true },
+                onOpenQuickCommands: { showingQuickCommands = true },
+                onOpenPhotoPicker: { showingPhotoPicker = true },
+                onOpenCamera: { showingCameraPicker = true },
+                onPasteImage: { image in
+                    Task { await attachUIImage(image) }
+                },
+                onInsertTrigger: { token in
+                    insertInlineTrigger(token)
+                },
+                onSelectRecentPrompt: { prompt in
+                    bots.setDraft(prompt)
+                    let end = (prompt as NSString).length
+                    caretUTF16 = end
+                    requestedCaretUTF16 = end
+                    composerFocused = true
+                },
+                onSelectCompletion: { item in
+                    acceptInlineCompletion(item)
+                },
+                onDismissCompletion: {
+                    activeTrigger = nil
+                },
+                onPreviewAttachment: { target in
+                    presentComposerImageLightbox(selected: target)
+                },
+                onAnnotateAttachment: { target in
+                    annotatingAttachment = target
+                },
+                onRemoveAttachment: { id in
+                    attachments.removeAll { $0.id == id }
+                },
+                onHistoryUp: {
+                    handleBotHistoryUp()
+                },
+                onHistoryDown: {
+                    handleBotHistoryDown()
                 },
                 onToggleDictation: {
                     registerBotDictationHandler()
@@ -1267,13 +1505,265 @@ struct BotChatSheet: View {
                     confirmStop = true
                 }
             ) {
-                EmptyView()
+                BotComposerLeadingChips(
+                    effective: effectiveExecution,
+                    overrides: bots.executionOverrides(forBotID: activeBot.id),
+                    catalog: deviceCatalog,
+                    isOffline: bots.availability != .available,
+                    onSelectEngine: { engineID in
+                        bots.setCoordinatorCLI(engineID, forBotID: activeBot.id)
+                        MobileHaptics.selection()
+                    },
+                    onOpenModelPicker: {
+                        showingModelPicker = true
+                    },
+                    onSelectEffort: { effort in
+                        bots.setReasoningEffort(effort?.rawValue, forBotID: activeBot.id)
+                        MobileHaptics.selection()
+                    },
+                    onSelectPermissionMode: { mode in
+                        bots.setPermissionMode(mode?.rawValue, forBotID: activeBot.id)
+                        MobileHaptics.selection()
+                    },
+                    onSelectWorkspace: { path in
+                        bots.setWorkspacePath(path, forBotID: activeBot.id)
+                        MobileHaptics.selection()
+                    },
+                    onOpenDirectoryBrowser: {
+                        showingDirectoryBrowser = true
+                    }
+                )
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 8)
+        .padding(.top, 6)
         .padding(.bottom, 10)
         .background(Theme.bg)
+    }
+
+    private var deviceCatalog: RemoteAgentCatalog {
+        agentsObserver.catalogs[device.id] ?? .empty
+    }
+
+    private var effectiveExecution: EffectiveBotExecution {
+        bots.effectiveExecution(for: activeBot)
+    }
+
+    private var botHistorySessionKey: String {
+        "bot::\(activeBot.id)"
+    }
+
+    private var availableSkills: [RemoteAgentSkill] {
+        deviceCatalog.skills.filter { $0.isAvailable(in: effectiveExecution.workspacePath) }
+    }
+
+    private var slashCommands: [AgentSlashCommandOption] {
+        BotComposerSupport.slashCommands(
+            for: effectiveExecution.coordinatorCLI,
+            catalog: deviceCatalog,
+            skills: availableSkills
+        )
+    }
+
+    private var inlineCompletions: (header: String, items: [CodexMobileCompletionItem]) {
+        BotComposerSupport.inlineCompletions(
+            trigger: activeTrigger,
+            engineID: effectiveExecution.coordinatorCLI,
+            workspaceFiles: workspaceFiles,
+            slashCommands: slashCommands,
+            skills: availableSkills
+        )
+    }
+
+    private func updateInlineTrigger(text: String, caret: Int) {
+        let caps = CodexMobileAgentCapabilities.forAgent(effectiveExecution.coordinatorCLI)
+        let detected = CodexMobileTriggerParser.detect(
+            in: text,
+            caretUTF16: caret,
+            skillPrefix: caps.skillPrefix
+        )
+        activeTrigger = detected
+        if case .fileMention = detected {
+            ensureWorkspaceFilesLoaded()
+        }
+    }
+
+    private func ensureWorkspaceFilesLoaded() {
+        guard bots.availability == .available,
+              let api = store.api,
+              let cwd = effectiveExecution.workspacePath,
+              !cwd.isEmpty else { return }
+        let key = "\(device.id)::\(cwd)"
+        if workspaceFilesLoadedKey == key, !workspaceFiles.isEmpty { return }
+        workspaceFilesTask?.cancel()
+        workspaceFilesTask = Task {
+            let files = await CodexMobileWorkspaceFileCache.shared.fetchFiles(
+                api: api,
+                deviceID: device.id,
+                cwd: cwd
+            )
+            guard !Task.isCancelled else { return }
+            workspaceFiles = files
+            workspaceFilesLoadedKey = key
+        }
+    }
+
+    private func insertInlineTrigger(_ token: String) {
+        let current = bots.draft
+        let next: String
+        if current.isEmpty {
+            next = token
+        } else if current.hasSuffix(" ") || current.hasSuffix("\n") {
+            next = current + token
+        } else {
+            next = current + " " + token
+        }
+        bots.setDraft(next)
+        let end = (next as NSString).length
+        caretUTF16 = end
+        requestedCaretUTF16 = end
+        composerFocused = true
+        updateInlineTrigger(text: next, caret: end)
+    }
+
+    private func acceptInlineCompletion(_ item: CodexMobileCompletionItem) {
+        guard let trigger = activeTrigger else { return }
+        let replaced = CodexMobileTriggerParser.replacing(
+            trigger: trigger,
+            in: bots.draft,
+            with: item.insertionText
+        )
+        activeTrigger = nil
+        bots.setDraft(replaced.text)
+        caretUTF16 = replaced.caretUTF16
+        requestedCaretUTF16 = replaced.caretUTF16
+        MobileHaptics.light()
+    }
+
+    private func handleBotHistoryUp() -> Bool {
+        let current = bots.draft
+        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty || historyNavigator.isBrowsing else { return false }
+        let history = followUpStore.history(deviceID: device.id, sessionID: botHistorySessionKey)
+        guard let recalled = historyNavigator.stepBackward(currentDraft: current, history: history) else {
+            return false
+        }
+        bots.setDraft(recalled)
+        let end = (recalled as NSString).length
+        caretUTF16 = end
+        requestedCaretUTF16 = end
+        return true
+    }
+
+    private func handleBotHistoryDown() -> Bool {
+        guard historyNavigator.isBrowsing else { return false }
+        let history = followUpStore.history(deviceID: device.id, sessionID: botHistorySessionKey)
+        guard let next = historyNavigator.stepForward(history: history) else { return false }
+        bots.setDraft(next)
+        let end = (next as NSString).length
+        caretUTF16 = end
+        requestedCaretUTF16 = end
+        return true
+    }
+
+    private func presentComposerImageLightbox(selected target: CodexMobileComposerAttachment) {
+        let items = attachments.enumerated().map { idx, item in
+            MobileImageLightboxItem.local(
+                item.previewImage,
+                id: item.id.uuidString,
+                title: item.attachment.filename,
+                ordinal: attachments.count > 1 ? idx + 1 : nil,
+                supportsAnnotate: true
+            )
+        }
+        let idx = attachments.firstIndex(where: { $0.id == target.id }) ?? 0
+        guard let next = MobileImageLightboxState(items: items, currentIndex: idx) else {
+            return
+        }
+        composerFocused = false
+        withAnimation(.easeOut(duration: 0.16)) {
+            imageLightbox = next
+        }
+    }
+
+    private func presentOptimisticAttachmentsLightbox(for optimisticID: String) {
+        let pending = bots.pendingAttachments(forOptimisticMessageID: optimisticID)
+        guard !pending.isEmpty else { return }
+        let items = pending.enumerated().map { idx, item in
+            MobileImageLightboxItem.local(
+                item.previewImage,
+                id: item.id.uuidString,
+                title: item.attachment.filename,
+                ordinal: pending.count > 1 ? idx + 1 : nil,
+                supportsAnnotate: false
+            )
+        }
+        guard let next = MobileImageLightboxState(items: items, currentIndex: 0) else {
+            return
+        }
+        composerFocused = false
+        withAnimation(.easeOut(duration: 0.16)) {
+            imageLightbox = next
+        }
+    }
+
+    private func loadAttachments(from items: [PhotosPickerItem]) async {
+        loadingAttachment = true
+        defer { loadingAttachment = false }
+        var failedCount = 0
+        for item in items {
+            guard attachments.count < 6 else { break }
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw AgentImageAttachmentProcessor.ProcessingError.invalidImage
+                }
+                let processed = try await Task.detached(priority: .userInitiated) {
+                    try AgentImageAttachmentProcessor.process(data)
+                }.value
+                if let preview = UIImage(data: processed.data) {
+                    attachments.append(CodexMobileComposerAttachment(
+                        attachment: processed,
+                        previewImage: preview
+                    ))
+                }
+            } catch {
+                failedCount += 1
+            }
+        }
+        if failedCount > 0 {
+            localNotice = nil
+            localError = String(localized: "Some selected images could not be attached.")
+            MobileHaptics.warning()
+        } else {
+            localError = nil
+            MobileHaptics.light()
+        }
+    }
+
+    private func attachUIImage(_ image: UIImage) async {
+        guard attachments.count < 6 else { return }
+        loadingAttachment = true
+        defer { loadingAttachment = false }
+        guard let rawData = image.jpegData(compressionQuality: 0.9) ?? image.pngData() else {
+            localError = String(localized: "The image could not be attached.")
+            MobileHaptics.error()
+            return
+        }
+        do {
+            let processed = try await Task.detached(priority: .userInitiated) {
+                try AgentImageAttachmentProcessor.process(rawData)
+            }.value
+            let preview = UIImage(data: processed.data) ?? image
+            attachments.append(CodexMobileComposerAttachment(
+                attachment: processed,
+                previewImage: preview
+            ))
+            localError = nil
+            MobileHaptics.light()
+        } catch {
+            localError = String(localized: "The image could not be attached.")
+            MobileHaptics.error()
+        }
     }
 
     private func showNotice(_ message: String) {
@@ -1288,8 +1778,9 @@ struct BotChatSheet: View {
     }
 
     private var canSend: Bool {
+        guard !loadingAttachment else { return false }
         let hasText = !bots.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard hasText else { return false }
+        guard hasText || !attachments.isEmpty else { return false }
         if bots.availability == .offline { return true }
         return !bots.inputDisabled
     }
@@ -1297,7 +1788,12 @@ struct BotChatSheet: View {
     private func registerBotDictationHandler() {
         dictationToken = dictation.registerLiveFieldHandler(
             read: { bots.draft },
-            write: { bots.setDraft($0) }
+            write: { next in
+                bots.setDraft(next)
+                let end = (next as NSString).length
+                caretUTF16 = end
+                requestedCaretUTF16 = end
+            }
         )
     }
 
@@ -1306,10 +1802,32 @@ struct BotChatSheet: View {
             dictation.stop(commit: false, clearOutput: true)
         }
         guard canSend else { return }
-        composerFocused = false
-        scrollToBottomTrigger &+= 1
+        activeTrigger = nil
+        historyNavigator.reset()
+
+        let rawDraft = bots.draft
+        let attachmentsToSend = attachments
+        let skillToSend = selectedSkill
+        let finalText = AgentSkillPrompt.build(
+            skillName: skillToSend?.name,
+            text: rawDraft,
+            imageDefaultText: attachmentsToSend.isEmpty ? nil : String(localized: "Please inspect the attached image.")
+        )
+
         if bots.availability == .offline {
+            if !attachmentsToSend.isEmpty {
+                localNotice = nil
+                localError = String(localized: "Images cannot be queued offline. Remove the image or wait to reconnect.")
+                MobileHaptics.warning()
+                return
+            }
+            if skillToSend != nil {
+                bots.setDraft(finalText)
+            }
             if bots.enqueueOfflineMessage() != nil {
+                selectedSkill = nil
+                composerFocused = false
+                scrollToBottomTrigger &+= 1
                 MobileHaptics.light()
                 showNotice(String(localized: "Queued offline — will send automatically on reconnect."))
             } else {
@@ -1318,9 +1836,29 @@ struct BotChatSheet: View {
             }
             return
         }
+
+        // Frame-0 commit: clear local attachments/skill synchronously before async handoff.
+        composerFocused = false
+        attachments = []
+        selectedPhotos = []
+        selectedSkill = nil
+        localError = nil
+        if !rawDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            followUpStore.recordHistory(rawDraft, deviceID: device.id, sessionID: botHistorySessionKey)
+        }
+        scrollToBottomTrigger &+= 1
         botStreamReveal.markExpectingLiveReply(sessionIdentity: botStreamSessionIdentity)
         MobileHaptics.light()
-        Task { await bots.submit() }
+        let overrides = bots.executionOverrides(forBotID: activeBot.id)
+        let accountID = store.activeAccountID ?? "default"
+        Task {
+            await bots.submit(
+                text: finalText,
+                attachments: attachmentsToSend,
+                overrides: overrides,
+                accountID: accountID
+            )
+        }
     }
 
     private var statusLabel: some View {

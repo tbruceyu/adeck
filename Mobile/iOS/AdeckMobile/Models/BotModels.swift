@@ -35,6 +35,8 @@ struct BotMessage: Codable, Identifiable, Sendable, Equatable {
     let client_operation_id: String?
     let created_at: String?
     let updated_at: String?
+    /// Client-only count of local attachments on an in-flight optimistic message.
+    let localAttachmentCount: Int
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -60,7 +62,8 @@ struct BotMessage: Codable, Identifiable, Sendable, Equatable {
         revision: Int = 0,
         client_operation_id: String? = nil,
         created_at: String? = nil,
-        updated_at: String? = nil
+        updated_at: String? = nil,
+        localAttachmentCount: Int = 0
     ) {
         self.id = id
         self.run_id = run_id
@@ -72,6 +75,7 @@ struct BotMessage: Codable, Identifiable, Sendable, Equatable {
         self.client_operation_id = client_operation_id
         self.created_at = created_at
         self.updated_at = updated_at
+        self.localAttachmentCount = localAttachmentCount
     }
 
     init(from decoder: any Decoder) throws {
@@ -87,6 +91,7 @@ struct BotMessage: Codable, Identifiable, Sendable, Equatable {
             ?? container.decodeIfPresent(String.self, forKey: .operation_id)
         created_at = try container.decodeIfPresent(String.self, forKey: .created_at)
         updated_at = try container.decodeIfPresent(String.self, forKey: .updated_at)
+        localAttachmentCount = 0
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -113,6 +118,10 @@ struct RemoteBotProfile: Codable, Identifiable, Sendable, Equatable {
     let name: String?
     let title: String?
     let description: String?
+    let defaultExecutor: String?
+    let defaultModel: String?
+    let defaultReasoningEffort: String?
+    let defaultPermissionMode: String?
     let defaultWorkspace: String?
     let enabled: Bool
 
@@ -125,6 +134,10 @@ struct RemoteBotProfile: Codable, Identifiable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, title, description, enabled
+        case defaultExecutor = "default_executor"
+        case defaultModel = "default_model"
+        case defaultReasoningEffort = "default_reasoning_effort"
+        case defaultPermissionMode = "default_permission_mode"
         case defaultWorkspace = "default_workspace"
     }
 
@@ -133,6 +146,10 @@ struct RemoteBotProfile: Codable, Identifiable, Sendable, Equatable {
         name: String? = nil,
         title: String? = nil,
         description: String? = nil,
+        defaultExecutor: String? = nil,
+        defaultModel: String? = nil,
+        defaultReasoningEffort: String? = nil,
+        defaultPermissionMode: String? = nil,
         defaultWorkspace: String? = nil,
         enabled: Bool = true
     ) {
@@ -140,6 +157,10 @@ struct RemoteBotProfile: Codable, Identifiable, Sendable, Equatable {
         self.name = name
         self.title = title
         self.description = description
+        self.defaultExecutor = defaultExecutor
+        self.defaultModel = defaultModel
+        self.defaultReasoningEffort = defaultReasoningEffort
+        self.defaultPermissionMode = defaultPermissionMode
         self.defaultWorkspace = defaultWorkspace
         self.enabled = enabled
     }
@@ -150,6 +171,10 @@ struct RemoteBotProfile: Codable, Identifiable, Sendable, Equatable {
         name = try container.decodeIfPresent(String.self, forKey: .name)
         title = try container.decodeIfPresent(String.self, forKey: .title)
         description = try container.decodeIfPresent(String.self, forKey: .description)
+        defaultExecutor = try container.decodeIfPresent(String.self, forKey: .defaultExecutor)
+        defaultModel = try container.decodeIfPresent(String.self, forKey: .defaultModel)
+        defaultReasoningEffort = try container.decodeIfPresent(String.self, forKey: .defaultReasoningEffort)
+        defaultPermissionMode = try container.decodeIfPresent(String.self, forKey: .defaultPermissionMode)
         defaultWorkspace = try container.decodeIfPresent(String.self, forKey: .defaultWorkspace)
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     }
@@ -170,8 +195,166 @@ struct RemoteBotProfile: Codable, Identifiable, Sendable, Equatable {
     ]
 }
 
+struct BotRuntimeDefaults: Codable, Sendable, Equatable {
+    let defaultCoordinatorCLI: String?
+    let defaultModel: String?
+    let defaultReasoningEffort: String?
+    let defaultPermissionMode: String?
+    let defaultWorkspace: String?
+
+    enum CodingKeys: String, CodingKey {
+        case defaultCoordinatorCLI = "default_coordinator_cli"
+        case defaultModel = "default_model"
+        case defaultReasoningEffort = "default_reasoning_effort"
+        case defaultPermissionMode = "default_permission_mode"
+        case defaultWorkspace = "default_workspace"
+    }
+
+    init(
+        defaultCoordinatorCLI: String? = nil,
+        defaultModel: String? = nil,
+        defaultReasoningEffort: String? = nil,
+        defaultPermissionMode: String? = nil,
+        defaultWorkspace: String? = nil
+    ) {
+        self.defaultCoordinatorCLI = defaultCoordinatorCLI
+        self.defaultModel = defaultModel
+        self.defaultReasoningEffort = defaultReasoningEffort
+        self.defaultPermissionMode = defaultPermissionMode
+        self.defaultWorkspace = defaultWorkspace
+    }
+
+    static let empty = BotRuntimeDefaults()
+}
+
+struct BotExecutionOverrides: Equatable, Sendable {
+    var coordinatorCLI: String?
+    var model: String?
+    var reasoningEffort: String?
+    var permissionMode: String?
+    var workspacePath: String?
+
+    static let empty = BotExecutionOverrides()
+
+    var isEmpty: Bool {
+        normalized(coordinatorCLI) == nil
+            && normalized(model) == nil
+            && normalized(reasoningEffort) == nil
+            && normalized(permissionMode) == nil
+            && normalized(workspacePath) == nil
+    }
+
+    var rpcFields: [String: Any] {
+        var out: [String: Any] = [:]
+        if let cli = normalized(coordinatorCLI) {
+            out["coordinator_cli"] = cli
+        }
+        if let model = normalized(model) {
+            out["model"] = model
+        }
+        if let effort = normalized(reasoningEffort) {
+            out["reasoning_effort"] = effort
+        }
+        if let mode = normalized(permissionMode) {
+            out["permission_mode"] = mode
+        }
+        if let workspace = normalized(workspacePath) {
+            out["workspace_path"] = workspace
+        }
+        return out
+    }
+
+    private func normalized(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+struct EffectiveBotExecution: Equatable, Sendable {
+    let coordinatorCLI: String
+    let modelID: String?
+    let reasoningEffort: String?
+    let permissionMode: String?
+    let workspacePath: String?
+
+    static func resolve(
+        overrides: BotExecutionOverrides,
+        bot: RemoteBotProfile,
+        conversation: BotConversation?,
+        runtimeDefaults: BotRuntimeDefaults
+    ) -> EffectiveBotExecution {
+        func clean(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+
+        let explicitCLI = clean(overrides.coordinatorCLI)
+        let botCLI = clean(bot.defaultExecutor)
+        let globalCLI = clean(runtimeDefaults.defaultCoordinatorCLI)
+        let effectiveCLI = explicitCLI ?? botCLI ?? globalCLI ?? "claude"
+
+        // Only inherit a lower-precedence default model when its engine matches
+        // the effective engine so cross-CLI model IDs are never sent.
+        let modelID: String? = {
+            if let explicitModel = clean(overrides.model) {
+                return explicitModel
+            }
+            let effectiveNorm = Self.canonicalEngineKey(effectiveCLI)
+            if let botModel = clean(bot.defaultModel) {
+                let botSourceNorm = Self.canonicalEngineKey(botCLI ?? globalCLI ?? "claude")
+                if explicitCLI == nil || botSourceNorm == effectiveNorm {
+                    return botModel
+                }
+            }
+            if let globalModel = clean(runtimeDefaults.defaultModel) {
+                let globalSourceNorm = Self.canonicalEngineKey(globalCLI ?? "claude")
+                if explicitCLI == nil && botCLI == nil || globalSourceNorm == effectiveNorm {
+                    return globalModel
+                }
+            }
+            return nil
+        }()
+
+        let effort = clean(overrides.reasoningEffort)
+            ?? clean(bot.defaultReasoningEffort)
+            ?? clean(runtimeDefaults.defaultReasoningEffort)
+
+        let permission = clean(overrides.permissionMode)
+            ?? clean(bot.defaultPermissionMode)
+            ?? clean(runtimeDefaults.defaultPermissionMode)
+
+        let workspace = clean(overrides.workspacePath)
+            ?? clean(conversation?.defaultWorkspace)
+            ?? clean(bot.defaultWorkspace)
+            ?? clean(runtimeDefaults.defaultWorkspace)
+
+        return EffectiveBotExecution(
+            coordinatorCLI: effectiveCLI,
+            modelID: modelID,
+            reasoningEffort: effort,
+            permissionMode: permission,
+            workspacePath: workspace
+        )
+    }
+
+    private static func canonicalEngineKey(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "claude", "claude-code": return "claude"
+        case "agy", "antigravity", "google-antigravity", "antigravity-cli", "googleantigravity": return "agy"
+        case "traecli", "traex", "trae": return "traecli"
+        case "cursor", "cursor-cli", "cursor-agent": return "cursor"
+        default: return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+    }
+}
+
 struct BotOverviewResponse: Codable, Sendable, Equatable {
     let agents: [RemoteBotProfile]?
+    let runtime_defaults: BotRuntimeDefaults?
 }
 
 enum BotRunState: String, Codable, Sendable {
@@ -261,6 +444,7 @@ struct BotConversation: Codable, Identifiable, Sendable, Equatable {
     let device_id: String
     let agentID: String?
     let title: String?
+    let defaultWorkspace: String?
     let version: Int
     let active_run_id: String?
     let latest_event_sequence: Int
@@ -283,6 +467,7 @@ struct BotConversation: Codable, Identifiable, Sendable, Equatable {
         device_id: String,
         agentID: String? = nil,
         title: String? = nil,
+        defaultWorkspace: String? = nil,
         version: Int,
         active_run_id: String?,
         latest_event_sequence: Int,
@@ -295,6 +480,7 @@ struct BotConversation: Codable, Identifiable, Sendable, Equatable {
         self.device_id = device_id
         self.agentID = agentID
         self.title = title
+        self.defaultWorkspace = defaultWorkspace
         self.version = version
         self.active_run_id = active_run_id
         self.latest_event_sequence = latest_event_sequence
@@ -305,7 +491,7 @@ struct BotConversation: Codable, Identifiable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, device_id, agentID = "agent_id", title, version, active_run_id, latest_event_sequence
+        case id, device_id, agentID = "agent_id", title, defaultWorkspace = "default_workspace", version, active_run_id, latest_event_sequence
         case pinned, pinned_at, created_at, updated_at
     }
 
@@ -315,6 +501,7 @@ struct BotConversation: Codable, Identifiable, Sendable, Equatable {
         device_id = try container.decode(String.self, forKey: .device_id)
         agentID = try container.decodeIfPresent(String.self, forKey: .agentID)
         title = try container.decodeIfPresent(String.self, forKey: .title)
+        defaultWorkspace = try container.decodeIfPresent(String.self, forKey: .defaultWorkspace)
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 0
         active_run_id = try container.decodeIfPresent(String.self, forKey: .active_run_id)
         latest_event_sequence = try container.decodeIfPresent(Int.self, forKey: .latest_event_sequence) ?? 0
@@ -510,6 +697,7 @@ struct BotConversationSnapshot: Codable, Sendable, Equatable {
         case deviceID = "device_id"
         case agentID = "agent_id"
         case title
+        case defaultWorkspace = "default_workspace"
         case version
         case activeRunID = "active_run_id"
         case latestEventSequence = "latest_event_sequence"
@@ -542,6 +730,7 @@ struct BotConversationSnapshot: Codable, Sendable, Equatable {
                 device_id: deviceID,
                 agentID: try container.decodeIfPresent(String.self, forKey: .agentID),
                 title: try container.decodeIfPresent(String.self, forKey: .title),
+                defaultWorkspace: try container.decodeIfPresent(String.self, forKey: .defaultWorkspace),
                 version: try container.decodeIfPresent(Int.self, forKey: .version) ?? 0,
                 active_run_id: try container.decodeIfPresent(String.self, forKey: .activeRunID),
                 latest_event_sequence: cursor,
@@ -624,7 +813,20 @@ struct BotEvent: Decodable, Sendable, Equatable {
 }
 
 struct BotMutationAcknowledgement: Decodable, Sendable {
-    init(from decoder: any Decoder) throws {}
+    let attachment_paths: [String]?
+
+    private enum CodingKeys: String, CodingKey {
+        case attachment_paths
+    }
+
+    init(attachment_paths: [String]? = nil) {
+        self.attachment_paths = attachment_paths
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try? decoder.container(keyedBy: CodingKeys.self)
+        attachment_paths = try? container?.decodeIfPresent([String].self, forKey: .attachment_paths)
+    }
 }
 
 enum BotAvailability: Equatable {

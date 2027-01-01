@@ -17,6 +17,8 @@ final class MobileBotObserver: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var selectedDeviceID: String?
     @Published private(set) var botProfiles: [RemoteBotProfile] = RemoteBotProfile.builtInDefaults
+    @Published private(set) var runtimeDefaults: BotRuntimeDefaults = .empty
+    @Published private(set) var executionOverridesByBot: [String: BotExecutionOverrides] = [:]
     @Published private(set) var selectedBotID: String = "assistant"
 
     var onUnauthorized: ((String) -> Void)?
@@ -42,6 +44,9 @@ final class MobileBotObserver: ObservableObject {
         let conversationID: String
         let operationID: String
         let text: String
+        let attachments: [CodexMobileComposerAttachment]
+        let overrides: BotExecutionOverrides
+        let accountID: String
         var expectedVersion: Int
         let baselineMessageCount: Int
         var dispatched: Bool = false
@@ -53,6 +58,8 @@ final class MobileBotObserver: ObservableObject {
         var selectedConversationID: String?
         var hasExplicitSelection = false
         var botProfiles: [RemoteBotProfile] = RemoteBotProfile.builtInDefaults
+        var runtimeDefaults: BotRuntimeDefaults = .empty
+        var executionOverridesByBot: [String: BotExecutionOverrides] = [:]
         var selectedBotID: String = "assistant"
         var draftsByConversation: [String: String] = [:]
         var pendingSubmissions: [PendingSubmission] = []
@@ -394,12 +401,111 @@ final class MobileBotObserver: ObservableObject {
                 if lRank != rRank { return lRank < rRank }
                 return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
             }
-        guard !profiles.isEmpty else { return }
         var state = states[deviceID] ?? DeviceState()
-        state.botProfiles = profiles
+        if !profiles.isEmpty {
+            state.botProfiles = profiles
+        }
+        if let defaults = overview.runtime_defaults {
+            state.runtimeDefaults = defaults
+        }
         states[deviceID] = state
         if selectedDeviceID == deviceID {
-            botProfiles = profiles
+            if !profiles.isEmpty {
+                botProfiles = profiles
+            }
+            if let defaults = overview.runtime_defaults {
+                runtimeDefaults = defaults
+            }
+        }
+    }
+
+    func executionOverrides(forBotID botID: String) -> BotExecutionOverrides {
+        executionOverridesByBot[botID] ?? .empty
+    }
+
+    func effectiveExecution(for bot: RemoteBotProfile) -> EffectiveBotExecution {
+        EffectiveBotExecution.resolve(
+            overrides: executionOverrides(forBotID: bot.id),
+            bot: bot,
+            conversation: snapshot?.conversation,
+            runtimeDefaults: runtimeDefaults
+        )
+    }
+
+    func setCoordinatorCLI(_ cli: String?, forBotID botID: String) {
+        updateExecutionOverrides(forBotID: botID) { overrides in
+            let next = cli?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = (next?.isEmpty == false) ? next : nil
+            if overrides.coordinatorCLI != normalized {
+                overrides.coordinatorCLI = normalized
+                overrides.model = nil
+                overrides.reasoningEffort = nil
+                if let targetCLI = normalized {
+                    let allowedModes = CodexMobileAgentCapabilities.forAgent(targetCLI).modes
+                    if let currentMode = CodexMobilePermissionMode(rawModeValue: overrides.permissionMode),
+                       !allowedModes.contains(currentMode) {
+                        overrides.permissionMode = nil
+                    }
+                }
+            }
+        }
+    }
+
+    func setModel(_ modelID: String?, effort: String? = nil, forBotID botID: String) {
+        updateExecutionOverrides(forBotID: botID) { overrides in
+            let next = modelID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            overrides.model = (next?.isEmpty == false) ? next : nil
+            if let effort {
+                let trimmedEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+                overrides.reasoningEffort = trimmedEffort.isEmpty ? nil : trimmedEffort
+            }
+        }
+    }
+
+    func setReasoningEffort(_ effort: String?, forBotID botID: String) {
+        updateExecutionOverrides(forBotID: botID) { overrides in
+            let next = effort?.trimmingCharacters(in: .whitespacesAndNewlines)
+            overrides.reasoningEffort = (next?.isEmpty == false) ? next : nil
+        }
+    }
+
+    func setPermissionMode(_ mode: String?, forBotID botID: String) {
+        updateExecutionOverrides(forBotID: botID) { overrides in
+            let next = mode?.trimmingCharacters(in: .whitespacesAndNewlines)
+            overrides.permissionMode = (next?.isEmpty == false) ? next : nil
+        }
+    }
+
+    func setWorkspacePath(_ path: String?, forBotID botID: String) {
+        updateExecutionOverrides(forBotID: botID) { overrides in
+            let next = path?.trimmingCharacters(in: .whitespacesAndNewlines)
+            overrides.workspacePath = (next?.isEmpty == false) ? next : nil
+        }
+    }
+
+    func pendingAttachments(forOptimisticMessageID messageID: String) -> [CodexMobileComposerAttachment] {
+        guard let deviceID = selectedDeviceID,
+              messageID.hasPrefix("optimistic-") else { return [] }
+        let opID = String(messageID.dropFirst("optimistic-".count))
+        return states[deviceID]?.pendingSubmissions.first(where: { $0.operationID == opID })?.attachments ?? []
+    }
+
+    private func updateExecutionOverrides(
+        forBotID botID: String,
+        _ mutate: (inout BotExecutionOverrides) -> Void
+    ) {
+        guard let deviceID = selectedDeviceID else { return }
+        var state = states[deviceID] ?? DeviceState()
+        var current = state.executionOverridesByBot[botID] ?? .empty
+        mutate(&current)
+        if current.isEmpty {
+            state.executionOverridesByBot.removeValue(forKey: botID)
+        } else {
+            state.executionOverridesByBot[botID] = current
+        }
+        states[deviceID] = state
+        if selectedDeviceID == deviceID {
+            executionOverridesByBot = state.executionOverridesByBot
         }
     }
 
@@ -674,6 +780,8 @@ final class MobileBotObserver: ObservableObject {
             snapshot = nil
             sessions = []
             selectedConversationID = nil
+            runtimeDefaults = .empty
+            executionOverridesByBot = [:]
             draft = ""
         }
     }
@@ -705,14 +813,22 @@ final class MobileBotObserver: ObservableObject {
     /// Zero-wait frame-0 optimistic submit: synchronously clears the composer,
     /// appends an optimistic user message bubble, and dispatches via a per-device
     /// FIFO background queue without blocking subsequent typing or sends.
-    func submit() async {
+    func submit(
+        text overrideText: String? = nil,
+        attachments: [CodexMobileComposerAttachment] = [],
+        overrides: BotExecutionOverrides = .empty,
+        accountID: String = "default"
+    ) async {
         guard let api = currentAPI,
               let deviceID = selectedDeviceID,
               let currentSnapshot = snapshot,
               !inputDisabled
         else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        let rawText = (overrideText ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = rawText.isEmpty && !attachments.isEmpty
+            ? String(localized: "Please inspect the attached image.")
+            : rawText
+        guard !text.isEmpty || !attachments.isEmpty else { return }
 
         let conversationID = currentSnapshot.conversation.id
         let operationID = UUID().uuidString
@@ -722,6 +838,9 @@ final class MobileBotObserver: ObservableObject {
             conversationID: conversationID,
             operationID: operationID,
             text: text,
+            attachments: attachments,
+            overrides: overrides,
+            accountID: accountID,
             expectedVersion: expectedVersion,
             baselineMessageCount: baselineRealCount
         )
@@ -739,13 +858,15 @@ final class MobileBotObserver: ObservableObject {
             role: .user,
             content: text,
             status: .pending,
-            client_operation_id: operationID
+            client_operation_id: operationID,
+            localAttachmentCount: attachments.count
         )
         let optimisticSnapshot = BotConversationSnapshot(
             conversation: currentSnapshot.conversation,
             messages: currentSnapshot.messages + [optimistic],
             activeRun: currentSnapshot.activeRun,
             actions: currentSnapshot.actions,
+            openAttentions: currentSnapshot.openAttentions,
             hostOnline: currentSnapshot.hostOnline,
             supportsBots: currentSnapshot.supportsBots
         )
@@ -803,27 +924,73 @@ final class MobileBotObserver: ObservableObject {
                 : item.expectedVersion
 
             do {
-                if let _: BotMutationAcknowledgement = try await deviceChannel?.callDecodable(
+                var rpcParams: [String: Any] = [
+                    "conversation_id": item.conversationID,
+                    "operation_id": item.operationID,
+                    "expected_version": versionToSend,
+                    "text": item.text,
+                ]
+                var httpBody: [String: Any] = [
+                    "operation_id": item.operationID,
+                    "expected_version": versionToSend,
+                    "text": item.text,
+                ]
+                for (key, value) in item.overrides.rpcFields {
+                    rpcParams[key] = value
+                    httpBody[key] = value
+                }
+                if item.attachments.count == 1 {
+                    let payload = item.attachments[0].attachment.payload
+                    rpcParams["attachment"] = payload
+                    httpBody["attachment"] = payload
+                } else if item.attachments.count > 1 {
+                    let payloads = item.attachments.prefix(6).map(\.attachment.payload)
+                    rpcParams["attachments"] = payloads
+                    httpBody["attachments"] = payloads
+                }
+
+                let ack: BotMutationAcknowledgement
+                if let rpcAck: BotMutationAcknowledgement = try await deviceChannel?.callDecodable(
                     deviceID: deviceID,
                     method: "bots.messages.submit",
-                    params: [
-                        "conversation_id": item.conversationID,
-                        "operation_id": item.operationID,
-                        "expected_version": versionToSend,
-                        "text": item.text,
-                    ]
+                    params: rpcParams
                 ) {
                     // Submitted over E2EE v2 Device Channel.
+                    ack = rpcAck
                 } else {
-                    let _: BotMutationAcknowledgement = try await api.request(
+                    ack = try await api.request(
                         Self.messagesPath(deviceID: deviceID, conversationID: item.conversationID),
                         method: "POST",
-                        body: [
-                            "operation_id": item.operationID,
-                            "expected_version": versionToSend,
-                            "text": item.text,
-                        ]
+                        body: httpBody
                     )
+                }
+                if !item.attachments.isEmpty {
+                    if let paths = ack.attachment_paths, paths.count == item.attachments.count {
+                        for (path, attachmentItem) in zip(paths, item.attachments) {
+                            MobileImagePipeline.shared.seedUploadedImage(
+                                accountID: item.accountID,
+                                deviceID: deviceID,
+                                path: path,
+                                image: attachmentItem.previewImage,
+                                data: attachmentItem.attachment.data,
+                                mimeType: attachmentItem.attachment.mediaType
+                            )
+                        }
+                    } else {
+                        MobileImagePipeline.shared.recordPendingLocalUpload(
+                            accountID: item.accountID,
+                            deviceID: deviceID,
+                            sessionID: item.conversationID,
+                            promptText: item.text,
+                            payloads: item.attachments.map {
+                                MobileImagePipeline.LocalUploadPayload(
+                                    image: $0.previewImage,
+                                    data: $0.attachment.data,
+                                    mimeType: $0.attachment.mediaType
+                                )
+                            }
+                        )
+                    }
                 }
                 guard currentAPI === api, generation == expectedGeneration else { return }
                 if let idx = states[deviceID]?.pendingSubmissions.firstIndex(where: { $0.operationID == item.operationID }) {
@@ -851,11 +1018,13 @@ final class MobileBotObserver: ObservableObject {
                         messages: cleaned,
                         activeRun: live.activeRun,
                         actions: live.actions,
+                        openAttentions: live.openAttentions,
                         hostOnline: live.hostOnline,
                         supportsBots: live.supportsBots
                     ), deviceID: deviceID)
                 }
-                if Self.isTransientDeliveryError(error),
+                if item.attachments.isEmpty,
+                   Self.isTransientDeliveryError(error),
                    let offlineQueue,
                    offlineQueue.enqueue(
                        targetKind: .bot,
@@ -1093,6 +1262,8 @@ final class MobileBotObserver: ObservableObject {
         sessions = state.sessions
         selectedConversationID = state.selectedConversationID ?? state.snapshot?.conversation.id
         botProfiles = state.botProfiles
+        runtimeDefaults = state.runtimeDefaults
+        executionOverridesByBot = state.executionOverridesByBot
         selectedBotID = state.selectedBotID
             ?? state.snapshot?.conversation.effectiveBotID
             ?? "assistant"
@@ -1120,8 +1291,12 @@ final class MobileBotObserver: ObservableObject {
                 })
                 let confirmedByTailText = realMessages.count > pending.baselineMessageCount
                     && realMessages.dropFirst(pending.baselineMessageCount).contains(where: {
-                        $0.role == .user
-                            && $0.content.trimmingCharacters(in: .whitespacesAndNewlines) == pending.text
+                        guard $0.role == .user else { return false }
+                        let trimmed = $0.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed == pending.text { return true }
+                        let cleaned = CodexUserPromptImageExtractor.extract(from: trimmed).cleanedText
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        return !cleaned.isEmpty && cleaned == pending.text
                     })
                 if confirmedByOpID || confirmedByTailText {
                     let existing = currentDraft(deviceID: deviceID, conversationID: convID)
@@ -1142,7 +1317,8 @@ final class MobileBotObserver: ObservableObject {
                         role: .user,
                         content: pending.text,
                         status: .pending,
-                        client_operation_id: pending.operationID
+                        client_operation_id: pending.operationID,
+                        localAttachmentCount: pending.attachments.count
                     ))
                     nextOrdinal += 1
                 }
@@ -1154,6 +1330,7 @@ final class MobileBotObserver: ObservableObject {
                     messages: value.messages + appendedOptimistics,
                     activeRun: value.activeRun,
                     actions: value.actions,
+                    openAttentions: value.openAttentions,
                     hostOnline: value.hostOnline,
                     supportsBots: value.supportsBots
                 )

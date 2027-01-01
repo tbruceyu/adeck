@@ -19,6 +19,7 @@
 		16873B24154F9794F9DB1EE2 /* AdeckMobileCloudBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 4EA198F64221D3C0D1877420 /* AdeckMobileCloudBridge */; };
 		1E778E3E4ECC357164F1E46F /* MobileBackgroundKeepAlive.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAB75A262EC2074186398CA8 /* MobileBackgroundKeepAlive.swift */; };
 		1F264B1AD6B256B0892C2C18 /* BotChatSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FFDBC19780FE66C59E02063 /* BotChatSheet.swift */; };
+		225B537000C02D548AAD45E6 /* BotComposerChips.swift in Sources */ = {isa = PBXBuildFile; fileRef = E47E67F7A4919C6539FBB5B4 /* BotComposerChips.swift */; };
 		25E36A0626018D43253140F4 /* RemotePeer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA448425701EB7BF06C4F9A5 /* RemotePeer.swift */; };
 		29FA415D8DAB06B26F57FE76 /* SettingsAccountViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3030285361259390CA265003 /* SettingsAccountViews.swift */; };
 		2E6A286D575D71D009B55FF8 /* AgentExecutionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38BB6E122E3261347B5974EB /* AgentExecutionViews.swift */; };
@@ -52,6 +53,7 @@
 		8B98481D13379DA90FDCDCA9 /* MobileExperienceStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9D5B120F61223FD553B0A43 /* MobileExperienceStores.swift */; };
 		96E84000BBA908D672BBB8EE /* OrcaTerminalLiveInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86CD928F6DA34C0841E9C1D1 /* OrcaTerminalLiveInputView.swift */; };
 		9AE548AB50EF9781749632A2 /* CodexSidebarDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17D22E8FC718908176F3EBDE /* CodexSidebarDrawerView.swift */; };
+		A48433E4AC143813247279F0 /* BotComposerAlignmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB9486FC50B3389F0A58DAA9 /* BotComposerAlignmentTests.swift */; };
 		A4F37639D95E505625946E68 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 127DB37295BA163A79F941D5 /* Assets.xcassets */; };
 		A587A615F1ECE272E712ADC2 /* AdeckRemoteCoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 670F4C9D426D2D4286958797 /* AdeckRemoteCoreBridge.swift */; };
 		A793F503A902044A2A5D1D6B /* CodexWorkspaceShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAEF2F2BD1A6685063F96520 /* CodexWorkspaceShellView.swift */; };
@@ -164,10 +166,12 @@
 		D914A0FAE4AD6487BF55B7F9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		DAEF2F2BD1A6685063F96520 /* CodexWorkspaceShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexWorkspaceShellView.swift; sourceTree = "<group>"; };
 		DB7BF94D346C7DE65C0D7AA4 /* OpenSourceLicensesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenSourceLicensesView.swift; sourceTree = "<group>"; };
+		DB9486FC50B3389F0A58DAA9 /* BotComposerAlignmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotComposerAlignmentTests.swift; sourceTree = "<group>"; };
 		DB9A8112EC41F56099855492 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		DBCCE01E4EE87CDA4720D6AF /* TerminalCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCanvas.swift; sourceTree = "<group>"; };
 		DC2368441C7699AB8FCF76A6 /* TerminalScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalScreen.swift; sourceTree = "<group>"; };
 		E04DEF63D92511A6FA10981B /* MobileResponseStreamRevealController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileResponseStreamRevealController.swift; sourceTree = "<group>"; };
+		E47E67F7A4919C6539FBB5B4 /* BotComposerChips.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotComposerChips.swift; sourceTree = "<group>"; };
 		E74DBC8D50EBB11A54100888 /* MobileDevicePeerSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileDevicePeerSession.swift; sourceTree = "<group>"; };
 		E7F55F23E1D4B1BF63423C0C /* AdeckMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = AdeckMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E9D5B120F61223FD553B0A43 /* MobileExperienceStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileExperienceStores.swift; sourceTree = "<group>"; };
@@ -232,6 +236,7 @@
 				38BB6E122E3261347B5974EB /* AgentExecutionViews.swift */,
 				639FE3F6E479C9E0E3668882 /* AgentRootView.swift */,
 				5FFDBC19780FE66C59E02063 /* BotChatSheet.swift */,
+				E47E67F7A4919C6539FBB5B4 /* BotComposerChips.swift */,
 				0DE3DA1DA9A925CB315AA50E /* BotHistoryView.swift */,
 				744D1BD484DF851C88034AD8 /* BotIcon.swift */,
 				CA6DB1289D6E71F5A9FBA910 /* CodexComposerEngine.swift */,
@@ -366,6 +371,7 @@
 			isa = PBXGroup;
 			children = (
 				3B47627689976A4E414B4027 /* AdeckMobileTests.swift */,
+				DB9486FC50B3389F0A58DAA9 /* BotComposerAlignmentTests.swift */,
 				21F55D726C64A1D4F4E877FE /* CloudAccountExtensionSPITests.swift */,
 				926FF03A0DCCE43F2671843A /* MobileDeviceIdentityTests.swift */,
 			);
@@ -522,6 +528,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C02282B5240C7651E90264C1 /* AdeckMobileTests.swift in Sources */,
+				A48433E4AC143813247279F0 /* BotComposerAlignmentTests.swift in Sources */,
 				81071C4FA38AFAF2C880AF00 /* CloudAccountExtensionSPITests.swift in Sources */,
 				B37A34E4495495C166CE0370 /* MobileDeviceIdentityTests.swift in Sources */,
 			);
@@ -541,6 +548,7 @@
 				F160C3D5741EF0E7314FA595 /* AgentRootView.swift in Sources */,
 				BCC5161BFE6FBA7C7DF5F9BB /* AgentThreadTimelineReconciler.swift in Sources */,
 				1F264B1AD6B256B0892C2C18 /* BotChatSheet.swift in Sources */,
+				225B537000C02D548AAD45E6 /* BotComposerChips.swift in Sources */,
 				3B43DBD3FA1A3AC856F4C5D8 /* BotHistoryView.swift in Sources */,
 				77E29C825082754BC3E399F7 /* BotIcon.swift in Sources */,
 				C2812C3B80E51DDA72C9BBD7 /* BotModels.swift in Sources */,
