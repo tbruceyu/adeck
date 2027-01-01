@@ -7914,7 +7914,8 @@ struct AdeckMobileTests {
             maxVisiblePerBot: 3
         )
 
-        // Built-ins stay in canonical order (assistant, coder, devops) followed by custom bots; disabled excluded.
+        // Built-ins stay in canonical order (assistant, coder) followed by custom bots alphabetically; disabled excluded.
+        #expect(RemoteBotProfile.builtInDefaults.map(\.id) == ["assistant", "coder"])
         #expect(clusters.map(\.id) == ["assistant", "coder", "devops", "custom-qa"])
 
         let coder = try #require(clusters.first(where: { $0.id == "coder" }))

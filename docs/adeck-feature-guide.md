@@ -356,7 +356,7 @@ macOS 端所有代码编辑、文件预览、Git Diff、三方冲突合并与多
 
 ### 5.2 Bots、IM 渠道、长期记忆与 Cron v2
 
-- **多角色逻辑 Agent（Bots）**：预置 `assistant`、`coder`、`devops`，可自定义人设、默认模型、工作区、权限模式（实时热更新，立即重算阻塞审批）。
+- **多角色逻辑 Agent（Bots）**：由声明式配置文件 `AdeckDaemon/assets/default-bots.json`（支持 `~/.adeck/daemon/default-bots.json` 或 `ADECK_DAEMON_DEFAULT_BOTS_CONFIG` 热覆盖）驱动，默认仅预置 `assistant` 与 `coder`；`assistant` 默认挂载结构化 `delegation_rules` 规则将编码任务路由给 `coder`（支持在设置页、API 与 CLI 中可视化增删改和开关），启动时按配置策略与用户本地已安装/已配置的 CLI 及模型目录自动为两者分配差异化模型与推理强度，并支持自定义人设、默认模型、工作区与权限模式（实时热更新，立即重算阻塞审批）。
 - **IM 渠道直连**：
   - **飞书 CLI（`lark-cli`）**：话题级会话隔离、`OnIt`/`DONE` 表情回执与主动线程通知；
   - **微信 Claw（iLink）**：扫码绑定、长轮询与主动审批/完成推送；

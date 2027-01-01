@@ -155,9 +155,18 @@ struct RemoteBotProfile: Codable, Identifiable, Sendable, Equatable {
     }
 
     static let builtInDefaults: [RemoteBotProfile] = [
-        RemoteBotProfile(id: "assistant", name: "assistant", title: "General Assistant", description: "All-purpose personal coordinator across devices, repos, and channels."),
-        RemoteBotProfile(id: "coder", name: "coder", title: "Software Engineer", description: "Writes surgical, well-tested code and reviews diffs carefully."),
-        RemoteBotProfile(id: "devops", name: "devops", title: "Operations & SSH", description: "Monitors remote SSH devboxes, scheduled health checks, and services.")
+        RemoteBotProfile(
+            id: "assistant",
+            name: "assistant",
+            title: "Assistant",
+            description: "General-purpose personal AI coordinator, scheduler, and task router (delegates coding tasks to Coder)."
+        ),
+        RemoteBotProfile(
+            id: "coder",
+            name: "coder",
+            title: "Coder",
+            description: "Specialized in writing, reviewing, and debugging code across repositories."
+        ),
     ]
 }
 

@@ -62,7 +62,16 @@ struct AdeckDaemonSettingsView: View {
             }
             Task {
                 await daemonSupervisor.refreshStatus()
-                await store.refreshBotsAsync()
+                let refreshedBots = await store.refreshBotsAsync()
+                var refreshedAgents = Set<String>()
+                for bot in refreshedBots {
+                    if let exec = bot.defaultExecutor?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !exec.isEmpty,
+                       let agent = VisualAgentPreferences.catalogAgent(forAnyID: exec),
+                       refreshedAgents.insert(agent.id).inserted {
+                        settings.refreshDetectedModels(for: agent)
+                    }
+                }
                 store.refreshCronJobs()
                 await feishu.refreshProfiles()
                 if isCloudVaultTabAvailable {
@@ -166,6 +175,10 @@ struct AdeckDaemonSettingsView: View {
                                 Text(verbatim: "@\(bot.name)")
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
+                                Text(verbatim: "· \(settings.effectiveDriverSummary(for: bot))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                                 if !botSchedules.isEmpty {
                                     HStack(spacing: 3) {
                                         Image(systemName: "clock.badge.checkmark")

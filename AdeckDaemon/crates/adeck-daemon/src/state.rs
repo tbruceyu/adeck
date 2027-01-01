@@ -1,10 +1,14 @@
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};
-use adeck_daemon_core::{CliAdapterRegistry, EngineConfig, PermissionPolicy, StateStore};
+use adeck_daemon_core::{
+    CliAdapterRegistry, DefaultBotModelPlan, DefaultBotsConfig, EngineConfig, PermissionPolicy,
+    StateStore, UserEnvironmentProfile, load_default_bots_config, probe_user_environment,
+    recommend_default_bot_assignments,
+};
 use adeck_daemon_runtime::{EventBus, ExecutionBroker, HookWorkerServer, SshInjector, SshManager};
 
 use crate::agent_api::AgentCoreService;
@@ -98,6 +102,49 @@ impl AppContext {
             .unwrap_or(config.permission_policy);
         let events = EventBus::with_cache_dir(config.events_cache_dir());
         let adapters = CliAdapterRegistry::load_embedded()?;
+        if std::env::var("ADECK_DAEMON_DISABLE_AUTO_MODEL_ASSIGN")
+            .ok()
+            .as_deref()
+            != Some("1")
+            && store
+                .get_runtime_setting("default_bot_models_assigned_v1")
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some("1")
+            && let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            let (defaults_cfg, defaults_source) = load_default_bots_config(Some(&config.data_dir));
+            let env_cli = std::env::var("ADECK_DAEMON_COORDINATOR_CLI")
+                .ok()
+                .filter(|v| !v.trim().is_empty());
+            let env_profile = probe_user_environment(
+                &defaults_cfg,
+                &adapters,
+                &runtime_defaults,
+                env_cli.as_deref(),
+                Path::new(home.trim()),
+            );
+            let plan = recommend_default_bot_assignments(&defaults_cfg, &env_profile);
+            match store.apply_default_bot_model_plan(&plan, false) {
+                Ok(updated) if !updated.is_empty() => {
+                    tracing::info!(
+                        config_source = %defaults_source,
+                        updated_bots = ?updated,
+                        assignments = ?plan.assignments,
+                        "auto-assigned config-driven default models to built-in Bots"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "failed to apply default Bot model assignments"
+                    );
+                }
+            }
+        }
         let ssh = Arc::new(SshManager::new(
             Arc::clone(&store),
             events.clone(),
@@ -251,6 +298,57 @@ impl AppContext {
     /// (Coordinator CLI turns, in-flight Cron runs, or active worker dispatches).
     pub fn active_running_session_ids(&self) -> std::collections::HashSet<String> {
         active_running_session_ids(&self.store, &self.broker)
+    }
+
+    /// Loads the active `default-bots.json` configuration (honoring env and
+    /// `<data_dir>/default-bots.json` overrides).
+    pub fn load_default_bots_config(&self) -> (DefaultBotsConfig, String) {
+        load_default_bots_config(Some(&self.config.data_dir))
+    }
+
+    /// Probes the local user environment and computes config-driven,
+    /// role-differentiated model recommendations for default Bots.
+    pub fn recommend_default_bot_models(
+        &self,
+    ) -> (String, UserEnvironmentProfile, DefaultBotModelPlan) {
+        let (defaults_cfg, defaults_source) = self.load_default_bots_config();
+        let runtime_defaults = self.store.load_runtime_defaults().unwrap_or_default();
+        let env_cli = std::env::var("ADECK_DAEMON_COORDINATOR_CLI")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let home = std::env::var("HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let env_profile = probe_user_environment(
+            &defaults_cfg,
+            self.broker.adapters(),
+            &runtime_defaults,
+            env_cli.as_deref(),
+            &home,
+        );
+        let plan = recommend_default_bot_assignments(&defaults_cfg, &env_profile);
+        (defaults_source, env_profile, plan)
+    }
+
+    /// Applies recommended per-user model assignments to built-in Bots.
+    pub fn auto_assign_default_bot_models(
+        &self,
+        force: bool,
+    ) -> Result<(String, UserEnvironmentProfile, DefaultBotModelPlan, Vec<String>)> {
+        let (defaults_source, env_profile, plan) = self.recommend_default_bot_models();
+        let updated = self.store.apply_default_bot_model_plan(&plan, force)?;
+        for bot_id in &updated {
+            let _ = self.events.emit(
+                "agent.updated",
+                None,
+                None,
+                None,
+                serde_json::json!({ "agent_id": bot_id, "name": bot_id }),
+            );
+        }
+        Ok((defaults_source, env_profile, plan, updated))
     }
 }
 

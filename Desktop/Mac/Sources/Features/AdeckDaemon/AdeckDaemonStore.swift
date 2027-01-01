@@ -827,7 +827,7 @@ final class AdeckDaemonStore: ObservableObject {
 
     var sortedBots: [VaultAgentProfile] {
         let source = bots.isEmpty ? VaultAgentProfile.builtInDefaults : bots
-        let builtInOrder: [String: Int] = ["assistant": 0, "coder": 1, "devops": 2]
+        let builtInOrder: [String: Int] = ["assistant": 0, "coder": 1]
         return source.sorted { lhs, rhs in
             let lRank = builtInOrder[lhs.id] ?? 100
             let rRank = builtInOrder[rhs.id] ?? 100

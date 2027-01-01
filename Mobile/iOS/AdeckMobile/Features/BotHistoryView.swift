@@ -19,7 +19,6 @@ enum CodexBotSidebarGrouper {
     private static let builtInRank: [String: Int] = [
         "assistant": 0,
         "coder": 1,
-        "devops": 2,
     ]
 
     static func build(

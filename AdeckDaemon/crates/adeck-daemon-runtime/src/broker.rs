@@ -2789,13 +2789,89 @@ impl ExecutionBroker {
                 None => String::new(),
             };
 
+            let all_agents = self.store.list_agents().unwrap_or_default();
+            let enabled_agent_ids: std::collections::HashSet<&str> = all_agents
+                .iter()
+                .filter(|a| a.enabled)
+                .map(|a| a.id.as_str())
+                .collect();
+
+            let delegation_rules_block: String = logical_agent
+                .map(|a| {
+                    a.delegation_rules
+                        .iter()
+                        .filter(|r| {
+                            r.enabled
+                                && !r.target_bot_id.trim().is_empty()
+                                && !r.when.trim().is_empty()
+                                && r.target_bot_id != a.id
+                                && enabled_agent_ids.contains(r.target_bot_id.as_str())
+                        })
+                        .map(|r| {
+                            let extra = if r.instructions.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!(" Instructions: {}", r.instructions.trim())
+                            };
+                            format!(
+                                "- When: {} -> Delegate to `{}` (`{bin} bridge delegate_to_bot --payload '{{\"bot_id\":\"{}\",\"prompt\":\"<self-contained task>\",\"session_id\":\"{session_id}\",\"workspace_path\":\"<optional repo path>\"}}'`).{extra}",
+                                r.when.trim(),
+                                r.target_bot_id.trim(),
+                                r.target_bot_id.trim(),
+                                bin = req.adeck_daemon_bin,
+                                session_id = session.id,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            let delegation_rules_section = if delegation_rules_block.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "Configured task delegation rules (follow these routing rules instead of implementing matched tasks directly):\n{delegation_rules_block}\n\n"
+                )
+            };
+
+            let peer_bots_block: String = all_agents
+                .iter()
+                .filter(|peer| peer.enabled && Some(peer.id.as_str()) != agent_id_opt)
+                .take(12)
+                .map(|peer| {
+                    let mut meta_parts = Vec::new();
+                    if let Some(exec) = peer.default_executor.as_deref().filter(|s| !s.trim().is_empty()) {
+                        meta_parts.push(format!("executor={exec}"));
+                    }
+                    if let Some(model) = peer.default_model.as_deref().filter(|s| !s.trim().is_empty()) {
+                        meta_parts.push(format!("model={model}"));
+                    }
+                    let meta_suffix = if meta_parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", meta_parts.join(", "))
+                    };
+                    format!("- {} ({}): {}{}", peer.id, peer.title, peer.description, meta_suffix)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let peer_bots_section = if peer_bots_block.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "Available peer Bots (delegate specialized tasks via `delegate_to_bot`):\n{peer_bots_block}\n\n"
+                )
+            };
+
             format!(
                 "You are AdeckDaemon Coordinator for isolated session `{session_id}` (key: `{session_key}`).\n\
                  {persona_block}\
+                 {delegation_rules_section}\
+                 {peer_bots_section}\
                  Available execution targets:\n{targets}\n\n\
                  {rules_section}\
                  Relevant long-term memories (active, user-confirmed):\n{memories}\n\n\
-                 To orchestrate targets, scheduled cron jobs, long-term memory, cross-session search, or proactive bot messages, \
+                 To orchestrate targets, delegate to peer Bots, manage scheduled cron jobs, long-term memory, cross-session search, or proactive channel messages, \
                  invoke the AdeckDaemon Projected Bridge command:\n\
                    {bin} bridge <tool> --payload '<JSON>'\n\
                  Available bridge tools:\n\
@@ -2803,8 +2879,10 @@ impl ExecutionBroker {
                  - Approvals: list_attentions, respond_attention\n\
                  - Cron & Reminders: cron_list_jobs, cron_manage, cron_list_runs, cron_get_run\n\
                  - Memory & History: memory_add, memory_propose, memory_search, memory_remove, session_search\n\
-                 - Bots & Agents: bot_list_channels, bot_send, list_agents, list_sessions\n\
-                 Always pass session_id=\"{session_id}\" when dispatching or creating orchestrations.\n\n\
+                 - Bots & Agents: list_agents, delegate_to_bot, list_sessions, bot_list_channels, bot_send\n\
+                 Always pass session_id=\"{session_id}\" when dispatching, delegating to peer Bots, or creating orchestrations.\n\
+                 To delegate a task to a peer Bot (for example routing a coding task to `coder`), run:\n\
+                   {bin} bridge delegate_to_bot --payload '{{\"bot_id\":\"coder\",\"prompt\":\"<self-contained task>\",\"session_id\":\"{session_id}\",\"workspace_path\":\"<optional repo path>\"}}'\n\n\
                  Execution efficiency rules:\n\
                  - Converge to a helpful answer promptly; avoid spiraling into dozens of sequential exploratory tool calls.\n\
                  - Batch related local inspections into a single shell command/script instead of running many tiny sequential Bash calls, and sample the most recent high-signal files/records rather than exhaustively crawling every log or transcript on disk.\n\
@@ -2814,6 +2892,8 @@ impl ExecutionBroker {
                 session_id = session.id,
                 session_key = session.session_key,
                 persona_block = persona_block,
+                delegation_rules_section = delegation_rules_section,
+                peer_bots_section = peer_bots_section,
                 targets = target_summary.join("\n"),
                 memories = memory_block,
                 bin = req.adeck_daemon_bin,

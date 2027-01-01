@@ -26,7 +26,8 @@ impl StateStore {
         };
         store.configure_and_migrate()?;
         store.ensure_local_target()?;
-        store.ensure_default_agents()?;
+        let (defaults_cfg, _) = crate::bot_defaults::load_default_bots_config(path.parent());
+        store.ensure_default_agents(&defaults_cfg)?;
         Ok(store)
     }
 
@@ -37,7 +38,7 @@ impl StateStore {
         };
         store.configure_and_migrate()?;
         store.ensure_local_target()?;
-        store.ensure_default_agents()?;
+        store.ensure_default_agents(crate::bot_defaults::embedded_default_bots_config())?;
         Ok(store)
     }
 
@@ -290,6 +291,7 @@ impl StateStore {
                 default_reasoning_effort TEXT,
                 default_permission_mode TEXT,
                 default_workspace TEXT,
+                delegation_rules_json TEXT NOT NULL DEFAULT '[]',
                 enabled INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -469,6 +471,7 @@ impl StateStore {
             "ALTER TABLE cron_jobs ADD COLUMN delivery_target_type TEXT",
             "ALTER TABLE agents ADD COLUMN default_reasoning_effort TEXT",
             "ALTER TABLE agents ADD COLUMN default_permission_mode TEXT",
+            "ALTER TABLE agents ADD COLUMN delegation_rules_json TEXT NOT NULL DEFAULT '[]'",
             "UPDATE agents SET default_executor = NULL WHERE id IN ('assistant', 'coder', 'devops') AND default_executor = 'claude' AND default_model IS NULL AND default_workspace IS NULL AND created_at = updated_at",
         ] {
             let _ = conn.execute(ddl, []);
@@ -505,53 +508,165 @@ impl StateStore {
         Ok(())
     }
 
-    fn ensure_default_agents(&self) -> Result<()> {
+    fn ensure_default_agents(&self, cfg: &crate::bot_defaults::DefaultBotsConfig) -> Result<()> {
         let now = Utc::now();
-        let seeds = [
-            (
-                "assistant",
-                "Assistant",
-                "General-purpose personal AI coordinator and scheduler.",
-                "You are a concise, dependable personal assistant who coordinates local and SSH agents, manages reminders/cron jobs, and remembers durable user preferences.",
-                "Calm, direct, structured, action-oriented.",
-            ),
-            (
-                "coder",
-                "Coder",
-                "Specialized in writing, reviewing, and debugging code across repositories.",
-                "You are a senior software engineer focused on minimal, well-tested changes, clean git worktrees, and verifying every fix before reporting completion.",
-                "Surgical, evidence-driven, pragmatic.",
-            ),
-            (
-                "devops",
-                "DevOps",
-                "Specialized in SSH server diagnostics, automation, and infrastructure checks.",
-                "You are a systems reliability engineer handling remote SSH targets safely, preferring read-only diagnostics first and never running destructive operations without approval.",
-                "Cautious, thorough, observant.",
-            ),
-        ];
-        for (name, title, desc, sys, soul) in seeds {
-            if self.get_agent(name)?.is_none() {
-                self.upsert_agent(&LogicalAgent {
-                    id: name.to_string(),
-                    name: name.to_string(),
-                    title: title.to_string(),
-                    description: desc.to_string(),
-                    system_prompt: sys.to_string(),
-                    soul: soul.to_string(),
-                    default_target_id: Some("local".to_string()),
-                    default_executor: None,
-                    default_model: None,
-                    default_reasoning_effort: None,
-                    default_permission_mode: None,
-                    default_workspace: None,
-                    enabled: true,
-                    created_at: now,
-                    updated_at: now,
-                })?;
+        let migrated = self
+            .get_runtime_setting("default_bots_v2_migrated")?
+            .as_deref()
+            == Some("1");
+
+        if !migrated {
+            // 1. Prune untouched legacy default bots listed in `legacy_migration`
+            //    only when the user has not customized them and nothing references them.
+            for legacy_id in &cfg.legacy_migration.prune_untouched_bot_ids {
+                if let Some(existing) = self.get_agent(legacy_id)? {
+                    let expected_prompt = cfg
+                        .legacy_migration
+                        .legacy_system_prompts
+                        .get(legacy_id)
+                        .map(String::as_str);
+                    let is_untouched = expected_prompt
+                        .is_some_and(|p| existing.system_prompt.trim() == p);
+                    if is_untouched && !self.agent_has_references(&existing.id)? {
+                        let _ = self.delete_agent(&existing.id)?;
+                    }
+                }
             }
+
+            // 2. Upgrade untouched legacy default bots (e.g. `assistant`) to the
+            //    configured descriptions, prompts, and structured `delegation_rules`.
+            for spec in &cfg.bots {
+                if let Some(mut existing) = self.get_agent(&spec.id)? {
+                    let expected_legacy = cfg
+                        .legacy_migration
+                        .legacy_system_prompts
+                        .get(&spec.id)
+                        .map(String::as_str);
+                    if expected_legacy.is_some_and(|p| existing.system_prompt.trim() == p) {
+                        existing.description = spec.description.clone();
+                        existing.system_prompt = spec.system_prompt.clone();
+                        if existing.delegation_rules.is_empty() && !spec.delegation_rules.is_empty()
+                        {
+                            existing.delegation_rules = spec.delegation_rules.clone();
+                        }
+                        self.upsert_agent(&existing)?;
+                    }
+                } else {
+                    self.upsert_agent(&LogicalAgent {
+                        id: spec.id.clone(),
+                        name: spec.id.clone(),
+                        title: spec.title.clone(),
+                        description: spec.description.clone(),
+                        system_prompt: spec.system_prompt.clone(),
+                        soul: spec.soul.clone(),
+                        default_target_id: spec
+                            .default_target_id
+                            .clone()
+                            .or_else(|| Some("local".to_string())),
+                        default_executor: None,
+                        default_model: None,
+                        default_reasoning_effort: None,
+                        default_permission_mode: None,
+                        default_workspace: None,
+                        delegation_rules: spec.delegation_rules.clone(),
+                        enabled: true,
+                        created_at: now,
+                        updated_at: now,
+                    })?;
+                }
+            }
+
+            self.set_runtime_setting("default_bots_v2_migrated", Some("1"))?;
+        } else if let Some(primary) = cfg.bots.first()
+            && self.get_agent(&primary.id)?.is_none()
+        {
+            // Always guarantee the primary built-in Bot (first entry in config,
+            // e.g. `assistant`) exists while respecting explicit user deletion of
+            // secondary default Bots after initial seeding.
+            self.upsert_agent(&LogicalAgent {
+                id: primary.id.clone(),
+                name: primary.id.clone(),
+                title: primary.title.clone(),
+                description: primary.description.clone(),
+                system_prompt: primary.system_prompt.clone(),
+                soul: primary.soul.clone(),
+                default_target_id: primary
+                    .default_target_id
+                    .clone()
+                    .or_else(|| Some("local".to_string())),
+                default_executor: None,
+                default_model: None,
+                default_reasoning_effort: None,
+                default_permission_mode: None,
+                default_workspace: None,
+                delegation_rules: primary.delegation_rules.clone(),
+                enabled: true,
+                created_at: now,
+                updated_at: now,
+            })?;
         }
         Ok(())
+    }
+
+    /// Returns `true` if any session, channel, cron job, or memory references `agent_id`.
+    fn agent_has_references(&self, agent_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        for sql in [
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE agent_id = ?1 LIMIT 1)",
+            "SELECT EXISTS(SELECT 1 FROM channels WHERE agent_id = ?1 LIMIT 1)",
+            "SELECT EXISTS(SELECT 1 FROM cron_jobs WHERE agent_id = ?1 LIMIT 1)",
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE agent_id = ?1 LIMIT 1)",
+        ] {
+            let exists: i64 = conn.query_row(sql, params![agent_id], |r| r.get(0))?;
+            if exists != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Applies config-driven, role-differentiated model assignments to Bots in `plan`.
+    ///
+    /// When `force` is `false`, this runs at most once per installation (tracked
+    /// via `runtime_settings["default_bot_models_assigned_v1"]`) and only fills
+    /// Bots that do not already carry an explicit `default_executor` or
+    /// `default_model`. When `force` is `true`, updates every Bot present in `plan`.
+    pub fn apply_default_bot_model_plan(
+        &self,
+        plan: &crate::bot_defaults::DefaultBotModelPlan,
+        force: bool,
+    ) -> Result<Vec<String>> {
+        if plan.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !force
+            && self
+                .get_runtime_setting("default_bot_models_assigned_v1")?
+                .as_deref()
+                == Some("1")
+        {
+            return Ok(Vec::new());
+        }
+
+        let now = Utc::now();
+        let mut updated = Vec::new();
+        for (bot_id, assign) in &plan.assignments {
+            let Some(mut bot) = self.get_agent(bot_id)? else {
+                continue;
+            };
+            let is_unassigned = bot.default_executor.is_none() && bot.default_model.is_none();
+            if force || is_unassigned {
+                bot.default_executor = Some(assign.executor.clone());
+                bot.default_model = assign.model.clone();
+                bot.default_reasoning_effort = assign.reasoning_effort.clone();
+                bot.updated_at = now;
+                self.upsert_agent(&bot)?;
+                updated.push(bot.id);
+            }
+        }
+
+        self.set_runtime_setting("default_bot_models_assigned_v1", Some("1"))?;
+        Ok(updated)
     }
 
     // -------------------------------------------------------------------------
@@ -1887,12 +2002,13 @@ impl StateStore {
 
     pub fn upsert_agent(&self, agent: &LogicalAgent) -> Result<()> {
         let conn = self.conn.lock().unwrap();
+        let delegation_rules_json = serde_json::to_string(&agent.delegation_rules)?;
         conn.execute(
             "INSERT INTO agents (
                 id, name, title, description, system_prompt, soul, default_target_id,
                 default_executor, default_model, default_reasoning_effort, default_permission_mode,
-                default_workspace, enabled, created_at, updated_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                default_workspace, delegation_rules_json, enabled, created_at, updated_at
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
              ON CONFLICT(id) DO UPDATE SET
                 name=excluded.name,
                 title=excluded.title,
@@ -1905,6 +2021,7 @@ impl StateStore {
                 default_reasoning_effort=excluded.default_reasoning_effort,
                 default_permission_mode=excluded.default_permission_mode,
                 default_workspace=excluded.default_workspace,
+                delegation_rules_json=excluded.delegation_rules_json,
                 enabled=excluded.enabled,
                 updated_at=excluded.updated_at",
             params![
@@ -1920,6 +2037,7 @@ impl StateStore {
                 agent.default_reasoning_effort,
                 agent.default_permission_mode,
                 agent.default_workspace,
+                delegation_rules_json,
                 if agent.enabled { 1 } else { 0 },
                 agent.created_at.to_rfc3339(),
                 agent.updated_at.to_rfc3339(),
@@ -1933,7 +2051,7 @@ impl StateStore {
         conn.query_row(
             "SELECT id, name, title, description, system_prompt, soul, default_target_id,
                     default_executor, default_model, default_reasoning_effort, default_permission_mode,
-                    default_workspace, enabled, created_at, updated_at
+                    default_workspace, delegation_rules_json, enabled, created_at, updated_at
              FROM agents WHERE id = ?1 OR lower(name) = lower(?1) LIMIT 1",
             params![id_or_name],
             row_to_agent,
@@ -1947,7 +2065,7 @@ impl StateStore {
         let mut stmt = conn.prepare(
             "SELECT id, name, title, description, system_prompt, soul, default_target_id,
                     default_executor, default_model, default_reasoning_effort, default_permission_mode,
-                    default_workspace, enabled, created_at, updated_at
+                    default_workspace, delegation_rules_json, enabled, created_at, updated_at
              FROM agents ORDER BY CASE WHEN name = 'assistant' THEN 0 ELSE 1 END, name ASC",
         )?;
         let mut out = Vec::new();
@@ -3543,9 +3661,12 @@ fn validate_acp_agent_id(raw: &str) -> Result<String> {
 }
 
 fn row_to_agent(r: &rusqlite::Row<'_>) -> rusqlite::Result<LogicalAgent> {
-    let enabled: i64 = r.get(12)?;
-    let created_raw: String = r.get(13)?;
-    let updated_raw: String = r.get(14)?;
+    let rules_raw: String = r.get(12)?;
+    let delegation_rules: Vec<BotDelegationRule> =
+        serde_json::from_str(&rules_raw).unwrap_or_default();
+    let enabled: i64 = r.get(13)?;
+    let created_raw: String = r.get(14)?;
+    let updated_raw: String = r.get(15)?;
     Ok(LogicalAgent {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -3559,6 +3680,7 @@ fn row_to_agent(r: &rusqlite::Row<'_>) -> rusqlite::Result<LogicalAgent> {
         default_reasoning_effort: r.get(9)?,
         default_permission_mode: r.get(10)?,
         default_workspace: r.get(11)?,
+        delegation_rules,
         enabled: enabled != 0,
         created_at: parse_dt(&created_raw),
         updated_at: parse_dt(&updated_raw),
@@ -4628,5 +4750,199 @@ mod tests {
         assert_eq!(row.turns[0].cache_read_tokens, 4000);
         assert_eq!(row.turns[0].cache_write_tokens, 200);
         assert!(row.turns[0].reports_cache);
+    }
+
+    #[test]
+    fn default_agents_seed_only_assistant_and_coder_with_delegation_policy() {
+        let store = StateStore::open_in_memory().unwrap();
+        let agents = store.list_agents().unwrap();
+        let ids: Vec<&str> = agents.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["assistant", "coder"]);
+
+        let assistant = store.get_agent("assistant").unwrap().unwrap();
+        assert_eq!(assistant.delegation_rules.len(), 1);
+        assert_eq!(assistant.delegation_rules[0].target_bot_id, "coder");
+        assert!(assistant.delegation_rules[0].enabled);
+        assert!(store.get_agent("devops").unwrap().is_none());
+    }
+
+    #[test]
+    fn legacy_default_bots_migration_prunes_untouched_devops_and_upgrades_assistant() {
+        let cfg = crate::bot_defaults::embedded_default_bots_config();
+        let legacy_assistant = cfg.legacy_migration.legacy_system_prompts["assistant"].clone();
+        let legacy_devops = cfg.legacy_migration.legacy_system_prompts["devops"].clone();
+        let tmp = std::env::temp_dir().join(format!(
+            "adeck-store-bot-mig-{}",
+            Uuid::new_v4().simple()
+        ));
+        let db_path = tmp.join("state.db");
+        {
+            let store = StateStore::open(&db_path).unwrap();
+            let now = Utc::now();
+            // Simulate a legacy DB before v2 migration.
+            store
+                .set_runtime_setting("default_bots_v2_migrated", None)
+                .unwrap();
+            store
+                .upsert_agent(&LogicalAgent {
+                    id: "assistant".to_string(),
+                    name: "assistant".to_string(),
+                    title: "Assistant".to_string(),
+                    description: "General-purpose personal AI coordinator and scheduler.".to_string(),
+                    system_prompt: legacy_assistant,
+                    soul: "Calm, direct, structured, action-oriented.".to_string(),
+                    default_target_id: Some("local".to_string()),
+                    default_executor: None,
+                    default_model: None,
+                    default_reasoning_effort: None,
+                    default_permission_mode: None,
+                    default_workspace: None,
+                    delegation_rules: Vec::new(),
+                    enabled: true,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .unwrap();
+            store
+                .upsert_agent(&LogicalAgent {
+                    id: "devops".to_string(),
+                    name: "devops".to_string(),
+                    title: "DevOps".to_string(),
+                    description: "Legacy DevOps".to_string(),
+                    system_prompt: legacy_devops,
+                    soul: "Cautious".to_string(),
+                    default_target_id: Some("local".to_string()),
+                    default_executor: None,
+                    default_model: None,
+                    default_reasoning_effort: None,
+                    default_permission_mode: None,
+                    default_workspace: None,
+                    delegation_rules: Vec::new(),
+                    enabled: true,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .unwrap();
+        }
+
+        // Reopen triggers one-time v2 migration.
+        {
+            let store = StateStore::open(&db_path).unwrap();
+            assert!(store.get_agent("devops").unwrap().is_none());
+            let assistant = store.get_agent("assistant").unwrap().unwrap();
+            assert_eq!(assistant.delegation_rules.len(), 1);
+            assert_eq!(assistant.delegation_rules[0].target_bot_id, "coder");
+            assert!(store.get_agent("coder").unwrap().is_some());
+
+            // Deleting coder after migration must not resurrect it on restart.
+            assert!(store.delete_agent("coder").unwrap());
+        }
+        {
+            let store = StateStore::open(&db_path).unwrap();
+            assert!(store.get_agent("assistant").unwrap().is_some());
+            assert!(store.get_agent("coder").unwrap().is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn legacy_devops_is_preserved_when_customized_or_referenced() {
+        let cfg = crate::bot_defaults::embedded_default_bots_config();
+        let legacy_devops = cfg.legacy_migration.legacy_system_prompts["devops"].clone();
+        let tmp = std::env::temp_dir().join(format!(
+            "adeck-store-devops-keep-{}",
+            Uuid::new_v4().simple()
+        ));
+        let db_path = tmp.join("state.db");
+        {
+            let store = StateStore::open(&db_path).unwrap();
+            let now = Utc::now();
+            store
+                .set_runtime_setting("default_bots_v2_migrated", None)
+                .unwrap();
+            store
+                .upsert_agent(&LogicalAgent {
+                    id: "devops".to_string(),
+                    name: "devops".to_string(),
+                    title: "DevOps".to_string(),
+                    description: "Legacy DevOps".to_string(),
+                    system_prompt: legacy_devops,
+                    soul: "Cautious".to_string(),
+                    default_target_id: Some("local".to_string()),
+                    default_executor: None,
+                    default_model: None,
+                    default_reasoning_effort: None,
+                    default_permission_mode: None,
+                    default_workspace: None,
+                    delegation_rules: Vec::new(),
+                    enabled: true,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .unwrap();
+            // Attach a memory to devops so migration must preserve it.
+            store
+                .add_memory("agent", Some("devops"), "context", "Prod rule", "Never restart")
+                .unwrap();
+        }
+        let store = StateStore::open(&db_path).unwrap();
+        assert!(store.get_agent("devops").unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn apply_default_bot_model_plan_assigns_distinct_models_and_respects_user_overrides() {
+        let store = StateStore::open_in_memory().unwrap();
+        let mut plan = crate::bot_defaults::DefaultBotModelPlan::default();
+        plan.assignments.insert(
+            "assistant".to_string(),
+            crate::bot_defaults::BotModelAssignment {
+                executor: "claude".to_string(),
+                model: Some("sonnet".to_string()),
+                reasoning_effort: Some("medium".to_string()),
+                role_profile: Some("coordinator".to_string()),
+                reason: "test assistant".to_string(),
+            },
+        );
+        plan.assignments.insert(
+            "coder".to_string(),
+            crate::bot_defaults::BotModelAssignment {
+                executor: "codex".to_string(),
+                model: Some("gpt-5.4".to_string()),
+                reasoning_effort: Some("high".to_string()),
+                role_profile: Some("coding".to_string()),
+                reason: "test coder".to_string(),
+            },
+        );
+
+        // Pre-customize coder before first assignment to ensure non-force respects user overrides.
+        let mut coder = store.get_agent("coder").unwrap().unwrap();
+        coder.default_executor = Some("claude".to_string());
+        coder.default_model = Some("opus".to_string());
+        store.upsert_agent(&coder).unwrap();
+
+        let updated = store.apply_default_bot_model_plan(&plan, false).unwrap();
+        assert_eq!(updated, vec!["assistant".to_string()]);
+
+        let assistant = store.get_agent("assistant").unwrap().unwrap();
+        assert_eq!(assistant.default_executor.as_deref(), Some("claude"));
+        assert_eq!(assistant.default_model.as_deref(), Some("sonnet"));
+        assert_eq!(assistant.default_reasoning_effort.as_deref(), Some("medium"));
+
+        let coder = store.get_agent("coder").unwrap().unwrap();
+        assert_eq!(coder.default_executor.as_deref(), Some("claude"));
+        assert_eq!(coder.default_model.as_deref(), Some("opus"));
+
+        // Second non-force call is a no-op once assigned.
+        assert!(store.apply_default_bot_model_plan(&plan, false).unwrap().is_empty());
+
+        // Force call updates both bots to the recommended plan.
+        let forced = store.apply_default_bot_model_plan(&plan, true).unwrap();
+        assert_eq!(forced, vec!["assistant".to_string(), "coder".to_string()]);
+        let coder = store.get_agent("coder").unwrap().unwrap();
+        assert_eq!(coder.default_executor.as_deref(), Some("codex"));
+        assert_eq!(coder.default_model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(coder.default_reasoning_effort.as_deref(), Some("high"));
     }
 }

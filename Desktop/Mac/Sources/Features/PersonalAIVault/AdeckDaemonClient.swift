@@ -638,6 +638,7 @@ final class AdeckDaemonClient: @unchecked Sendable {
             "description": profile.description,
             "system_prompt": profile.systemPrompt,
             "soul": profile.soul,
+            "delegation_rules": profile.delegationRules.map { $0.toDictionary() },
             "enabled": profile.enabled,
         ]
         if let target = profile.defaultTargetID, !target.isEmpty {

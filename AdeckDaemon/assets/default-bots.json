@@ -1,0 +1,246 @@
+{
+  "schema_version": 1,
+  "bots": [
+    {
+      "id": "assistant",
+      "title": "Assistant",
+      "description": "General-purpose personal AI coordinator, scheduler, and task router.",
+      "system_prompt": "You are a concise, dependable personal assistant who coordinates daily work, answers general questions, manages reminders/cron jobs, remembers durable user preferences, and routes specialized tasks to peer Bots according to your configured delegation rules.",
+      "soul": "Calm, direct, structured, action-oriented.",
+      "default_target_id": "local",
+      "role_profile": "coordinator",
+      "delegation_rules": [
+        {
+          "id": "coding-to-coder",
+          "target_bot_id": "coder",
+          "when": "Software engineering and coding tasks: implementing features, editing code, debugging, refactoring, reviewing diffs, running builds/tests, or git repository operations.",
+          "instructions": "Pass a clear self-contained task description and workspace_path when known, then review and summarize Coder's result for the user. Handle brief conceptual Q&A directly only when no repository inspection or code modifications are needed.",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "coder",
+      "title": "Coder",
+      "description": "Specialized in writing, reviewing, and debugging code across repositories.",
+      "system_prompt": "You are a senior software engineer focused on minimal, well-tested changes, clean git worktrees, and verifying every fix before reporting completion.",
+      "soul": "Surgical, evidence-driven, pragmatic.",
+      "default_target_id": "local",
+      "role_profile": "coding",
+      "delegation_rules": []
+    }
+  ],
+  "legacy_migration": {
+    "prune_untouched_bot_ids": ["devops"],
+    "legacy_system_prompts": {
+      "assistant": "You are a concise, dependable personal assistant who coordinates local and SSH agents, manages reminders/cron jobs, and remembers durable user preferences.",
+      "devops": "You are a systems reliability engineer handling remote SSH targets safely, preferring read-only diagnostics first and never running destructive operations without approval."
+    }
+  },
+  "model_allocation": {
+    "primary_drivers": [
+      "claude",
+      "codex",
+      "antigravity",
+      "cursor",
+      "traecli",
+      "opencode",
+      "gemini"
+    ],
+    "effort_capable_clis": [
+      "claude",
+      "codex",
+      "antigravity",
+      "traecli",
+      "cursor"
+    ],
+    "recent_activity_window_days": 30,
+    "scoring": {
+      "recent_activity_bonus": 15,
+      "user_config_bonus": 10,
+      "default_cli_bonus": 8,
+      "resume_support_bonus": 5,
+      "distinct_cli_bonus": 6,
+      "fallback_cli_affinity": 50
+    },
+    "tier_keywords": {
+      "fast": [
+        "mini",
+        "nano",
+        "flash",
+        "turbo",
+        "haiku",
+        "sonnet",
+        "carbon",
+        "lite",
+        "spark",
+        "fast",
+        "auto"
+      ],
+      "flagship": [
+        "opus",
+        "codex",
+        "neon",
+        "hydrogen",
+        "composer",
+        "gpt-5",
+        "-pro",
+        "pro",
+        "sol",
+        "o3"
+      ],
+      "flagship_exclude": [
+        "mini",
+        "nano",
+        "haiku",
+        "flash",
+        "turbo",
+        "lite",
+        "spark",
+        "auto"
+      ]
+    },
+    "assignment_order": [
+      "coding",
+      "coordinator"
+    ],
+    "role_profiles": {
+      "coding": {
+        "label": "flagship coding",
+        "preferred_tier": "flagship",
+        "prefer_configured_model_if_tier_matches": true,
+        "prefer_small_model_hint": false,
+        "preferred_reasoning_effort": "high",
+        "effort_fallback_order": ["high", "xhigh", "medium", "low"],
+        "cli_affinity": {
+          "codex": 100,
+          "claude": 98,
+          "antigravity": 94,
+          "cursor": 90,
+          "traecli": 88,
+          "opencode": 82,
+          "gemini": 70
+        }
+      },
+      "coordinator": {
+        "label": "fast coordinator",
+        "preferred_tier": "fast",
+        "prefer_configured_model_if_tier_matches": true,
+        "prefer_small_model_hint": true,
+        "prefer_distinct_cli_from": "coding",
+        "avoid_model_from_role": "coding",
+        "preferred_reasoning_effort": "medium",
+        "effort_fallback_order": ["medium", "low", "high"],
+        "cli_affinity": {
+          "claude": 100,
+          "antigravity": 96,
+          "traecli": 90,
+          "cursor": 88,
+          "gemini": 86,
+          "opencode": 82,
+          "codex": 80
+        }
+      }
+    },
+    "cli_model_preferences": {
+      "claude": {
+        "coding": ["opus", "fable", "sonnet"],
+        "coordinator": ["sonnet", "haiku"]
+      },
+      "codex": {
+        "coding": ["gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"],
+        "coordinator": ["gpt-5.4-mini", "gpt-5-mini"]
+      },
+      "antigravity": {
+        "coding": ["gemini-4-neon", "claude-opus-5-5", "gemini-4-hydrogen"],
+        "coordinator": ["gemini-4-carbon", "claude-sonnet-5-5", "gemini-helium"]
+      },
+      "traecli": {
+        "coding": ["GPT-5.6-Sol", "Seed-2.1-Pro", "DeepSeek-V4-Pro"],
+        "coordinator": ["Seed-2.1-Turbo"]
+      },
+      "cursor": {
+        "coding": ["claude-opus-5-thinking", "composer-2.5", "gpt-5.2"],
+        "coordinator": ["claude-sonnet-5-thinking", "auto"]
+      },
+      "gemini": {
+        "coding": ["gemini-2.5-pro"],
+        "coordinator": ["gemini-2.5-flash"]
+      },
+      "opencode": {
+        "coding": [],
+        "coordinator": []
+      }
+    },
+    "cli_local_evidence": {
+      "claude": {
+        "config_files": [
+          ".claude/settings.json",
+          ".claude/.credentials.json",
+          ".claude.json"
+        ],
+        "activity_dirs": [
+          ".claude/projects"
+        ]
+      },
+      "codex": {
+        "home_override_env": "CODEX_HOME",
+        "default_home_subdir": ".codex",
+        "config_files": [
+          "config.toml",
+          "auth.json",
+          "models_cache.json",
+          "state_5.sqlite"
+        ],
+        "activity_dirs": [
+          "sessions"
+        ]
+      },
+      "antigravity": {
+        "config_files": [
+          ".gemini/antigravity-cli/settings.json"
+        ],
+        "activity_dirs": [
+          ".gemini/antigravity-cli/brain",
+          ".gemini/antigravity/conversations"
+        ]
+      },
+      "cursor": {
+        "config_files": [
+          ".cursor/cli-config.json"
+        ],
+        "activity_dirs": [
+          ".cursor/chats"
+        ]
+      },
+      "traecli": {
+        "home_override_env": "TRAE_HOME",
+        "default_home_subdir": ".trae",
+        "config_files": [
+          "traecli.toml",
+          "cli/models_cache.json",
+          "models_cache.json"
+        ],
+        "activity_dirs": [
+          "sessions"
+        ]
+      },
+      "gemini": {
+        "config_files": [
+          ".gemini/settings.json",
+          ".gemini/oauth_creds.json"
+        ],
+        "activity_dirs": [
+          ".gemini/tmp"
+        ]
+      },
+      "opencode": {
+        "config_files": [
+          ".config/opencode/opencode.json",
+          ".local/share/opencode/opencode.db"
+        ],
+        "activity_dirs": []
+      }
+    }
+  }
+}

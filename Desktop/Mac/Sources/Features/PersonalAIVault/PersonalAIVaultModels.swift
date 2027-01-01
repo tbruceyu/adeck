@@ -301,6 +301,53 @@ struct VaultMemoryItem: Codable, Identifiable, Equatable, Sendable {
 
 // MARK: - Logical Agent Profile
 
+/// Structured task delegation rule attached to a Bot profile.
+struct VaultBotDelegationRule: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var targetBotID: String
+    var when: String
+    var instructions: String
+    var enabled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, when, instructions, enabled
+        case targetBotID = "target_bot_id"
+    }
+
+    init(
+        id: String = UUID().uuidString.lowercased(),
+        targetBotID: String,
+        when: String,
+        instructions: String = "",
+        enabled: Bool = true
+    ) {
+        self.id = id
+        self.targetBotID = targetBotID
+        self.when = when
+        self.instructions = instructions
+        self.enabled = enabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString.lowercased()
+        targetBotID = try c.decodeIfPresent(String.self, forKey: .targetBotID) ?? ""
+        when = try c.decodeIfPresent(String.self, forKey: .when) ?? ""
+        instructions = try c.decodeIfPresent(String.self, forKey: .instructions) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
+
+    func toDictionary() -> [String: Any] {
+        [
+            "id": id,
+            "target_bot_id": targetBotID,
+            "when": when,
+            "instructions": instructions,
+            "enabled": enabled,
+        ]
+    }
+}
+
 struct VaultAgentProfile: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var name: String
@@ -314,6 +361,7 @@ struct VaultAgentProfile: Codable, Identifiable, Equatable, Sendable {
     var defaultReasoningEffort: String?
     var defaultPermissionMode: String?
     var defaultWorkspace: String?
+    var delegationRules: [VaultBotDelegationRule]
     var enabled: Bool
     var syncRevision: Int
     var createdAt: String
@@ -329,6 +377,7 @@ struct VaultAgentProfile: Codable, Identifiable, Equatable, Sendable {
         case defaultReasoningEffort = "default_reasoning_effort"
         case defaultPermissionMode = "default_permission_mode"
         case defaultWorkspace = "default_workspace"
+        case delegationRules = "delegation_rules"
         case syncRevision = "sync_revision"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
@@ -348,6 +397,7 @@ struct VaultAgentProfile: Codable, Identifiable, Equatable, Sendable {
         defaultReasoningEffort: String? = nil,
         defaultPermissionMode: String? = nil,
         defaultWorkspace: String? = nil,
+        delegationRules: [VaultBotDelegationRule] = [],
         enabled: Bool = true,
         syncRevision: Int = 0,
         createdAt: String = VaultDateCodec.nowISO(),
@@ -366,6 +416,7 @@ struct VaultAgentProfile: Codable, Identifiable, Equatable, Sendable {
         self.defaultReasoningEffort = defaultReasoningEffort
         self.defaultPermissionMode = defaultPermissionMode
         self.defaultWorkspace = defaultWorkspace
+        self.delegationRules = delegationRules
         self.enabled = enabled
         self.syncRevision = syncRevision
         self.createdAt = createdAt
@@ -387,6 +438,7 @@ struct VaultAgentProfile: Codable, Identifiable, Equatable, Sendable {
         defaultReasoningEffort = try c.decodeIfPresent(String.self, forKey: .defaultReasoningEffort)
         defaultPermissionMode = try c.decodeIfPresent(String.self, forKey: .defaultPermissionMode)
         defaultWorkspace = try c.decodeIfPresent(String.self, forKey: .defaultWorkspace)
+        delegationRules = try c.decodeIfPresent([VaultBotDelegationRule].self, forKey: .delegationRules) ?? []
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         syncRevision = try c.decodeIfPresent(Int.self, forKey: .syncRevision) ?? 0
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? VaultDateCodec.nowISO()
@@ -402,6 +454,7 @@ struct VaultAgentProfile: Codable, Identifiable, Equatable, Sendable {
             "description": description,
             "system_prompt": systemPrompt,
             "soul": soul,
+            "delegation_rules": delegationRules.map { $0.toDictionary() },
             "enabled": enabled,
             "created_at": createdAt,
             "updated_at": updatedAt,
@@ -416,34 +469,35 @@ struct VaultAgentProfile: Codable, Identifiable, Equatable, Sendable {
         return dict
     }
 
+    /// Minimal offline placeholder defaults used only before AdeckDaemon responds
+    /// with the authoritative Bots seeded from `default-bots.json`.
     static let builtInDefaults: [VaultAgentProfile] = [
         VaultAgentProfile(
             id: "assistant",
             name: "assistant",
-            title: "General Assistant",
-            description: "All-purpose personal coordinator across devices, repos, and channels.",
-            systemPrompt: "Act as a concise, high-signal personal AI coordinator.",
-            soul: "Calm, practical, transparent",
+            title: "Assistant",
+            description: "General-purpose personal AI coordinator, scheduler, and task router.",
+            systemPrompt: "You are a concise, dependable personal assistant who coordinates daily work, answers general questions, manages reminders/cron jobs, remembers durable user preferences, and routes specialized tasks to peer Bots according to your configured delegation rules.",
+            soul: "Calm, direct, structured, action-oriented.",
             defaultTargetID: "local",
-            defaultExecutor: nil
+            defaultExecutor: nil,
+            delegationRules: [
+                VaultBotDelegationRule(
+                    id: "coding-to-coder",
+                    targetBotID: "coder",
+                    when: "Software engineering and coding tasks: implementing features, editing code, debugging, refactoring, reviewing diffs, running builds/tests, or git repository operations.",
+                    instructions: "Pass a clear self-contained task description and workspace_path when known, then review and summarize Coder's result for the user. Handle brief conceptual Q&A directly only when no repository inspection or code modifications are needed.",
+                    enabled: true
+                ),
+            ]
         ),
         VaultAgentProfile(
             id: "coder",
             name: "coder",
-            title: "Software Engineer",
-            description: "Writes surgical, well-tested code and reviews diffs carefully.",
-            systemPrompt: "Prioritize minimal diffs, clean abstractions, and real test verification.",
-            soul: "Precise, pragmatic, test-driven",
-            defaultTargetID: "local",
-            defaultExecutor: nil
-        ),
-        VaultAgentProfile(
-            id: "devops",
-            name: "devops",
-            title: "Operations & SSH",
-            description: "Monitors remote SSH devboxes, scheduled health checks, and services.",
-            systemPrompt: "Verify environment state before making changes and never modify production unconfirmed.",
-            soul: "Cautious, diagnostic, reliable",
+            title: "Coder",
+            description: "Specialized in writing, reviewing, and debugging code across repositories.",
+            systemPrompt: "You are a senior software engineer focused on minimal, well-tested changes, clean git worktrees, and verifying every fix before reporting completion.",
+            soul: "Surgical, evidence-driven, pragmatic.",
             defaultTargetID: "local",
             defaultExecutor: nil
         ),

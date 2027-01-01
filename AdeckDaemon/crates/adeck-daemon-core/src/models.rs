@@ -469,7 +469,28 @@ pub struct CronRun {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
-/// Named Logical Agent profile (persona, instructions, default target/CLI/workspace).
+fn default_true_bool() -> bool {
+    true
+}
+
+/// Structured task delegation rule attached to a `LogicalAgent` (Bot).
+///
+/// Stored as first-class configuration on each Bot (`delegation_rules_json`) so
+/// users can inspect, toggle, edit, add, or remove task-routing policies (for
+/// example routing coding tasks from `assistant` to `coder`) without editing
+/// raw system prompts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotDelegationRule {
+    pub id: String,
+    pub target_bot_id: String,
+    pub when: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+}
+
+/// Named Logical Agent profile (persona, instructions, delegation rules, default target/CLI/workspace).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogicalAgent {
     pub id: String,
@@ -486,6 +507,8 @@ pub struct LogicalAgent {
     #[serde(default)]
     pub default_permission_mode: Option<String>,
     pub default_workspace: Option<String>,
+    #[serde(default)]
+    pub delegation_rules: Vec<BotDelegationRule>,
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

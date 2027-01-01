@@ -388,7 +388,7 @@ final class MobileBotObserver: ObservableObject {
         let profiles = (overview.agents ?? [])
             .filter(\.enabled)
             .sorted { lhs, rhs in
-                let order: [String: Int] = ["assistant": 0, "coder": 1, "devops": 2]
+                let order: [String: Int] = ["assistant": 0, "coder": 1]
                 let lRank = order[lhs.id] ?? 100
                 let rRank = order[rhs.id] ?? 100
                 if lRank != rRank { return lRank < rRank }

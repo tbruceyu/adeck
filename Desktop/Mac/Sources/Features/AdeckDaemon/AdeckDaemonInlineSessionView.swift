@@ -2499,29 +2499,20 @@ struct AdeckDaemonComposerView: View {
     }
 
     private func selectEngine(_ engineID: String) {
-        let nextAgent = ALAgentCatalog.agent(id: engineID) ?? ALAgentCatalog.claude
+        let nextAgent = VisualAgentPreferences.catalogAgent(forAnyID: engineID)
+            ?? ALAgentCatalog.agent(id: engineID)
+            ?? ALAgentCatalog.claude
         if let existing = effectiveBot, existing.defaultExecutor?.isEmpty == false {
-            if existing.id == "assistant" {
-                // Clear legacy built-in assistant override so global driver settings take effect cleanly.
-                settings.driverEngineID = nextAgent.id
-                mutateBotIfOverridden { profile in
-                    profile.defaultExecutor = nil
-                    profile.defaultModel = nil
-                    profile.defaultReasoningEffort = nil
-                    return true
+            mutateBotIfOverridden { profile in
+                profile.defaultExecutor = nextAgent.id
+                profile.defaultModel = nil
+                profile.defaultReasoningEffort = nil
+                let allowed = AdeckDaemonSettings.selectablePermissionModes(for: nextAgent)
+                if let pm = AgentLivePermissionMode(rawModeValue: profile.defaultPermissionMode),
+                   !allowed.contains(pm) {
+                    profile.defaultPermissionMode = nil
                 }
-            } else {
-                mutateBotIfOverridden { profile in
-                    profile.defaultExecutor = nextAgent.id
-                    profile.defaultModel = nil
-                    profile.defaultReasoningEffort = nil
-                    let allowed = AdeckDaemonSettings.selectablePermissionModes(for: nextAgent)
-                    if let pm = AgentLivePermissionMode(rawModeValue: profile.defaultPermissionMode),
-                       !allowed.contains(pm) {
-                        profile.defaultPermissionMode = nil
-                    }
-                    return true
-                }
+                return true
             }
         } else {
             settings.driverEngineID = nextAgent.id
@@ -2550,7 +2541,7 @@ struct AdeckDaemonComposerView: View {
         )
 
         if let existing = effectiveBot,
-           (existing.defaultModel?.isEmpty == false || existing.defaultExecutor?.isEmpty == false && existing.id != "assistant") {
+           (existing.defaultModel?.isEmpty == false || existing.defaultExecutor?.isEmpty == false) {
             mutateBotIfOverridden { profile in
                 profile.defaultModel = cleanedModel.isEmpty ? nil : cleanedModel
                 if let eff = AdeckDaemonReasoningEffort(rawConfigValue: profile.defaultReasoningEffort),
@@ -2586,7 +2577,8 @@ struct AdeckDaemonComposerView: View {
         settings.recordLastSelectedReasoningEffort(effort)
         let shouldPersistOnBot = effectiveBot.map {
             $0.defaultReasoningEffort?.isEmpty == false
-                || ($0.defaultExecutor?.isEmpty == false && $0.id != "assistant")
+                || $0.defaultExecutor?.isEmpty == false
+                || $0.defaultModel?.isEmpty == false
         } ?? false
         if shouldPersistOnBot {
             mutateBotIfOverridden { profile in
@@ -2604,12 +2596,9 @@ struct AdeckDaemonComposerView: View {
     private func selectPermissionMode(_ mode: AgentLivePermissionMode) {
         let shouldPersistOnBot = effectiveBot.map {
             $0.defaultPermissionMode?.isEmpty == false
-                || ($0.defaultExecutor?.isEmpty == false && $0.id != "assistant")
+                || $0.defaultExecutor?.isEmpty == false
         } ?? false
         if shouldPersistOnBot {
-            if effectiveBot?.id == "assistant" {
-                settings.driverPermissionMode = mode
-            }
             mutateBotIfOverridden { profile in
                 profile.defaultPermissionMode = mode.rawValue
                 return true

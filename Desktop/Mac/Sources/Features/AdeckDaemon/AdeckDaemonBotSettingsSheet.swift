@@ -286,6 +286,7 @@ struct AdeckDaemonBotSettingsSheet: View {
     @State private var defaultReasoningEffort: String
     @State private var defaultPermissionMode: String
     @State private var defaultWorkspace: String
+    @State private var delegationRules: [VaultBotDelegationRule]
     @State private var isSaving = false
     @State private var formError: String?
     @State private var showDeleteConfirmation = false
@@ -363,12 +364,19 @@ struct AdeckDaemonBotSettingsSheet: View {
             return allowedModes.contains(.fullAccess) ? .fullAccess : (allowedModes.first ?? .defaultMode)
         }()
 
+        let normalizedInitialExecutor: String = {
+            let exec = bot?.defaultExecutor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !exec.isEmpty else { return "" }
+            return VisualAgentPreferences.catalogAgent(forAnyID: exec)?.id ?? exec
+        }()
+
         _defaultTargetID = State(initialValue: bot?.defaultTargetID ?? "local")
-        _defaultExecutor = State(initialValue: bot?.defaultExecutor ?? "")
+        _defaultExecutor = State(initialValue: normalizedInitialExecutor)
         _defaultModel = State(initialValue: bot?.defaultModel ?? "")
         _defaultReasoningEffort = State(initialValue: initialEffort?.rawValue ?? "")
         _defaultPermissionMode = State(initialValue: initialPermissionMode.rawValue)
         _defaultWorkspace = State(initialValue: bot?.defaultWorkspace ?? "")
+        _delegationRules = State(initialValue: bot?.delegationRules ?? [])
     }
 
     private var isCreatingNew: Bool {
@@ -391,7 +399,8 @@ struct AdeckDaemonBotSettingsSheet: View {
             defaultModel: defaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : defaultModel.trimmingCharacters(in: .whitespacesAndNewlines),
             defaultReasoningEffort: defaultReasoningEffort.isEmpty ? nil : defaultReasoningEffort,
             defaultPermissionMode: defaultPermissionMode.isEmpty ? nil : defaultPermissionMode,
-            defaultWorkspace: defaultWorkspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : defaultWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaultWorkspace: defaultWorkspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : defaultWorkspace.trimmingCharacters(in: .whitespacesAndNewlines),
+            delegationRules: delegationRules
         )
     }
 
@@ -442,9 +451,16 @@ struct AdeckDaemonBotSettingsSheet: View {
         return store.cronJobs(forBotID: botID)
     }
 
+    private var peerBotsForDelegation: [VaultAgentProfile] {
+        let selfID = (persistedBot?.id ?? sanitizedSlug).lowercased()
+        return store.sortedBots.filter { $0.id.lowercased() != selfID && $0.enabled }
+    }
+
     private var selectedDriverAgent: ALAgent {
         let id = defaultExecutor.isEmpty ? settings.driverEngineID : defaultExecutor
-        return ALAgentCatalog.agent(id: id) ?? settings.driverAgent
+        return VisualAgentPreferences.catalogAgent(forAnyID: id)
+            ?? ALAgentCatalog.agent(id: id)
+            ?? settings.driverAgent
     }
 
     var body: some View {
@@ -704,6 +720,93 @@ struct AdeckDaemonBotSettingsSheet: View {
                 Text(String(localized: "Soul & Instructions"))
             } footer: {
                 Text(String(localized: "Injected automatically into every desktop, Feishu, WeChat, and scheduled session handled by this Bot."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                if delegationRules.isEmpty {
+                    Text(String(localized: "No delegation rules configured. Add a rule to route matching tasks to another Bot automatically."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach($delegationRules) { $rule in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Toggle("", isOn: $rule.enabled)
+                                    .toggleStyle(.switch)
+                                    .controlSize(.mini)
+                                    .labelsHidden()
+
+                                Picker(String(localized: "Delegate to"), selection: $rule.targetBotID) {
+                                    ForEach(peerBotsForDelegation) { peer in
+                                        Text("\(peer.title) (@\(peer.name))").tag(peer.id)
+                                    }
+                                    if !rule.targetBotID.isEmpty,
+                                       !peerBotsForDelegation.contains(where: { $0.id == rule.targetBotID }) {
+                                        Text(verbatim: "@\(rule.targetBotID)").tag(rule.targetBotID)
+                                    }
+                                }
+                                .frame(maxWidth: 240)
+
+                                Spacer()
+
+                                Button(role: .destructive) {
+                                    let targetID = rule.id
+                                    delegationRules.removeAll { $0.id == targetID }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.borderless)
+                                .help(String(localized: "Remove Rule"))
+                            }
+
+                            TextField(
+                                String(localized: "When to delegate"),
+                                text: $rule.when,
+                                prompt: Text(String(localized: "e.g. Coding, debugging, code review, or running tests")),
+                                axis: .vertical
+                            )
+                            .lineLimit(1...3)
+                            .font(.callout)
+
+                            TextField(
+                                String(localized: "Handoff instructions (optional)"),
+                                text: $rule.instructions,
+                                prompt: Text(String(localized: "e.g. Pass repo path and summarize the result")),
+                                axis: .vertical
+                            )
+                            .lineLimit(1...2)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text(String(localized: "Task Delegation"))
+                    Spacer()
+                    if let firstPeer = peerBotsForDelegation.first {
+                        Button {
+                            delegationRules.append(
+                                VaultBotDelegationRule(
+                                    id: "rule-\(UUID().uuidString.prefix(6).lowercased())",
+                                    targetBotID: firstPeer.id,
+                                    when: "",
+                                    instructions: "",
+                                    enabled: true
+                                )
+                            )
+                        } label: {
+                            Label(String(localized: "Add Rule"), systemImage: "plus")
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            } footer: {
+                Text(String(localized: "Matched tasks are automatically routed to the target Bot using its own model and workspace."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1473,6 +1576,21 @@ struct AdeckDaemonBotSettingsSheet: View {
             ? nil
             : currentResolvedPermissionMode(from: selectableModes).rawValue
 
+        let cleanedDelegationRules: [VaultBotDelegationRule] = delegationRules.compactMap { rule in
+            let target = rule.targetBotID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let when = rule.when.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !target.isEmpty, !when.isEmpty else { return nil }
+            return VaultBotDelegationRule(
+                id: rule.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "rule-\(UUID().uuidString.prefix(6).lowercased())"
+                    : rule.id,
+                targetBotID: target,
+                when: when,
+                instructions: rule.instructions.trimmingCharacters(in: .whitespacesAndNewlines),
+                enabled: rule.enabled
+            )
+        }
+
         let profile = VaultAgentProfile(
             id: persistedBot?.id ?? resolvedName,
             name: resolvedName,
@@ -1486,6 +1604,7 @@ struct AdeckDaemonBotSettingsSheet: View {
             defaultReasoningEffort: resolvedEffortToSave,
             defaultPermissionMode: resolvedPermissionToSave,
             defaultWorkspace: defaultWorkspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : defaultWorkspace.trimmingCharacters(in: .whitespacesAndNewlines),
+            delegationRules: cleanedDelegationRules,
             enabled: true
         )
 

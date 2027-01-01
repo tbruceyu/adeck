@@ -12,9 +12,9 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use adeck_daemon_core::{
-    AttentionState, Channel, ChannelKind, CronJob, CronMode, CronSchedule, CronScheduleKind,
-    InjectMode, LogicalAgent, MemoryRecord, SessionKey, Target, TargetKind, TargetStatus,
-    TicketSpec, VaultConfigItem, parse_tz_offset_minutes,
+    AttentionState, BotDelegationRule, Channel, ChannelKind, CronJob, CronMode, CronSchedule,
+    CronScheduleKind, InjectMode, LogicalAgent, MemoryRecord, SessionKey, Target, TargetKind,
+    TargetStatus, TicketSpec, VaultConfigItem, parse_tz_offset_minutes,
 };
 use adeck_daemon_runtime::{
     CoordinatorTurnRequest, CoordinatorTurnStreamEvent, DirectStreamTurnRequest, DispatchRequest,
@@ -52,6 +52,9 @@ pub fn build_router(ctx: AppContext) -> Router {
         .route("/v1/vault/configs/{id}", delete(delete_vault_config))
         // Logical Agents (multi-role profiles)
         .route("/v1/agents", get(list_agents).post(upsert_agent))
+        .route("/v1/agents/default-config", get(get_default_bots_config))
+        .route("/v1/agents/recommended-models", get(get_recommended_agent_models))
+        .route("/v1/agents/auto-assign-models", post(auto_assign_agent_models))
         .route("/v1/agents/{id}", get(get_agent).delete(delete_agent))
         // Long-Term Memories & Cross-Session FTS5 Search
         .route("/v1/memories", get(list_memories).post(create_memory))
@@ -3109,6 +3112,64 @@ async fn list_agents(State(ctx): State<AppContext>) -> ApiResult<serde_json::Val
     Ok(Json(serde_json::json!({ "ok": true, "agents": agents })))
 }
 
+async fn get_default_bots_config(State(ctx): State<AppContext>) -> ApiResult<serde_json::Value> {
+    let (config, source) = tokio::task::spawn_blocking(move || ctx.load_default_bots_config())
+        .await
+        .map_err(|err| ApiError::internal(anyhow::anyhow!("load default bots config failed: {err}")))?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "source": source,
+        "config": config,
+    })))
+}
+
+async fn get_recommended_agent_models(
+    State(ctx): State<AppContext>,
+) -> ApiResult<serde_json::Value> {
+    let (config_source, environment, plan) =
+        tokio::task::spawn_blocking(move || ctx.recommend_default_bot_models())
+            .await
+            .map_err(|err| {
+                ApiError::internal(anyhow::anyhow!("recommend models task failed: {err}"))
+            })?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "config_source": config_source,
+        "environment": environment,
+        "plan": plan,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct AutoAssignModelsBody {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn auto_assign_agent_models(
+    State(ctx): State<AppContext>,
+    body: Option<Json<AutoAssignModelsBody>>,
+) -> ApiResult<serde_json::Value> {
+    let force = body.map(|b| b.force).unwrap_or(false);
+    let ctx_bg = ctx.clone();
+    let (config_source, environment, plan, updated) =
+        tokio::task::spawn_blocking(move || ctx_bg.auto_assign_default_bot_models(force))
+            .await
+            .map_err(|err| {
+                ApiError::internal(anyhow::anyhow!("auto-assign models task failed: {err}"))
+            })?
+            .map_err(ApiError::internal)?;
+    let agents = ctx.store.list_agents().map_err(ApiError::internal)?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "config_source": config_source,
+        "updated": updated,
+        "plan": plan,
+        "environment": environment,
+        "agents": agents,
+    })))
+}
+
 async fn get_agent(
     State(ctx): State<AppContext>,
     Path(id): Path<String>,
@@ -3144,8 +3205,43 @@ struct UpsertAgentBody {
     default_permission_mode: Option<String>,
     #[serde(default)]
     default_workspace: Option<String>,
+    #[serde(default)]
+    delegation_rules: Option<Vec<BotDelegationRule>>,
     #[serde(default = "default_true")]
     enabled: bool,
+}
+
+fn sanitize_delegation_rules(rules: Vec<BotDelegationRule>) -> Vec<BotDelegationRule> {
+    let mut out = Vec::new();
+    for (idx, rule) in rules.into_iter().enumerate() {
+        let target_bot_id = rule
+            .target_bot_id
+            .trim()
+            .strip_prefix('@')
+            .unwrap_or(rule.target_bot_id.trim())
+            .trim()
+            .to_ascii_lowercase();
+        let when = rule.when.trim().to_string();
+        if target_bot_id.is_empty() || when.is_empty() {
+            continue;
+        }
+        let id = {
+            let trimmed = rule.id.trim();
+            if trimmed.is_empty() {
+                format!("rule-{}-{target_bot_id}", idx + 1)
+            } else {
+                trimmed.to_string()
+            }
+        };
+        out.push(BotDelegationRule {
+            id,
+            target_bot_id,
+            when,
+            instructions: rule.instructions.trim().to_string(),
+            enabled: rule.enabled,
+        });
+    }
+    out
 }
 
 async fn upsert_agent(
@@ -3158,6 +3254,13 @@ async fn upsert_agent(
     }
     let existing = ctx.store.get_agent(&name).map_err(ApiError::internal)?;
     let now = Utc::now();
+    let delegation_rules = match body.delegation_rules {
+        Some(rules) => sanitize_delegation_rules(rules),
+        None => existing
+            .as_ref()
+            .map(|a| a.delegation_rules.clone())
+            .unwrap_or_default(),
+    };
     let agent = LogicalAgent {
         id: existing
             .as_ref()
@@ -3182,6 +3285,7 @@ async fn upsert_agent(
             body.default_permission_mode.as_deref(),
         ),
         default_workspace: body.default_workspace.filter(|s| !s.trim().is_empty()),
+        delegation_rules,
         enabled: body.enabled,
         created_at: existing.map(|a| a.created_at).unwrap_or(now),
         updated_at: now,
@@ -4830,6 +4934,293 @@ async fn invoke_bridge_tool(
                 .map_err(ApiError::bad_request_from_err)?;
             Ok(Json(res))
         }
+        "delegate_to_bot" | "bot_delegate" => {
+            const MAX_DELEGATION_DEPTH: u64 = 2;
+
+            let raw_bot = args["bot_id"]
+                .as_str()
+                .or_else(|| args["agent_id"].as_str())
+                .or_else(|| args["bot"].as_str())
+                .map(str::trim)
+                .map(|s| s.strip_prefix('@').unwrap_or(s).trim())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::bad_request("bot_id is required"))?;
+
+            let prompt = args["prompt"]
+                .as_str()
+                .or_else(|| args["task"].as_str())
+                .or_else(|| args["message"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::bad_request("prompt is required"))?
+                .to_string();
+
+            let target_bot = ctx
+                .store
+                .get_agent(raw_bot)
+                .map_err(ApiError::internal)?
+                .ok_or_else(|| ApiError::not_found(format!("bot '{raw_bot}' not found")))?;
+            if !target_bot.enabled {
+                return Err(ApiError::bad_request(format!(
+                    "bot '{}' is disabled",
+                    target_bot.id
+                )));
+            }
+
+            let caller_session_id = args["session_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let caller_session = match caller_session_id.as_deref() {
+                Some(sid) => ctx.store.get_session(sid).map_err(ApiError::internal)?,
+                None => None,
+            };
+            let caller_agent_id = caller_session
+                .as_ref()
+                .and_then(|s| s.agent_id.clone());
+            if caller_agent_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&target_bot.id))
+            {
+                return Err(ApiError::bad_request(format!(
+                    "bot '{}' cannot delegate to itself",
+                    target_bot.id
+                )));
+            }
+            let caller_depth = caller_session
+                .as_ref()
+                .and_then(|s| s.reply_target.get("delegation_depth"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            if caller_depth >= MAX_DELEGATION_DEPTH {
+                return Err(ApiError::bad_request(format!(
+                    "bot delegation depth limit ({MAX_DELEGATION_DEPTH}) reached; complete the task directly"
+                )));
+            }
+
+            let bot_root_dir = ctx.config.bot_root_dir();
+            let effective_workspace = args["workspace_path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    target_bot
+                        .default_workspace
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .or_else(|| {
+                    // Inherit the caller session's workspace only when it points
+                    // at a real repository/directory outside Adeck's private
+                    // per-bot scratch root.
+                    caller_session
+                        .as_ref()
+                        .and_then(|s| s.default_workspace.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .filter(|ws| !std::path::Path::new(ws).starts_with(&bot_root_dir))
+                        .map(ToString::to_string)
+                });
+
+            let new_session = args["new_session"].as_bool().unwrap_or(false);
+            let explicit_target_sid = args["target_session_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let target_session = if let Some(tid) = explicit_target_sid {
+                let sess = ctx
+                    .store
+                    .get_session(tid)
+                    .map_err(ApiError::internal)?
+                    .ok_or_else(|| ApiError::not_found(format!("target session '{tid}' not found")))?;
+                if sess.agent_id.as_deref() != Some(target_bot.id.as_str()) {
+                    let _ = ctx.store.set_session_agent(&sess.id, Some(&target_bot.id));
+                }
+                sess
+            } else {
+                let session_key = if !new_session
+                    && let Some(ref csid) = caller_session_id
+                {
+                    format!("delegate:{csid}:{}", target_bot.id)
+                } else {
+                    format!("delegate:{}:{}", target_bot.id, Uuid::new_v4().simple())
+                };
+                let title = args["title"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        let snippet: String = prompt
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .chars()
+                            .take(56)
+                            .collect();
+                        if snippet.is_empty() {
+                            format!("Delegated to {}", target_bot.title)
+                        } else {
+                            format!("Delegated: {snippet}")
+                        }
+                    });
+                let reply_target = serde_json::json!({
+                    "source": "bot_delegation",
+                    "delegated_from_session_id": caller_session_id,
+                    "delegated_from_agent_id": caller_agent_id,
+                    "delegation_depth": caller_depth + 1,
+                });
+                let (sess, _) = ctx
+                    .store
+                    .resolve_or_create_session(
+                        &session_key,
+                        &[],
+                        None,
+                        ChannelKind::Cli,
+                        &reply_target,
+                        Some(&title),
+                        target_bot.default_target_id.as_deref(),
+                        effective_workspace.as_deref(),
+                        None,
+                    )
+                    .map_err(ApiError::internal)?;
+                let _ = ctx.store.set_session_agent(&sess.id, Some(&target_bot.id));
+                sess
+            };
+
+            let user_meta = serde_json::json!({
+                "source": "bot_delegation",
+                "from_session_id": caller_session_id,
+                "from_agent_id": caller_agent_id,
+                "target_bot_id": target_bot.id,
+            });
+            ctx.store
+                .append_message(&target_session.id, None, "user", &prompt, &user_meta)
+                .map_err(ApiError::internal)?;
+
+            let _ = ctx.events.emit(
+                "bot.delegated",
+                Some(&target_session.id),
+                None,
+                target_bot.default_target_id.as_deref(),
+                serde_json::json!({
+                    "from_session_id": caller_session_id,
+                    "from_agent_id": caller_agent_id,
+                    "to_bot_id": target_bot.id,
+                    "target_session_id": target_session.id,
+                }),
+            );
+
+            // Leave coordinator_cli / model / reasoning_effort / permission_mode
+            // unset so ExecutionBroker strictly resolves the target Bot's own
+            // assigned executor, model, reasoning effort, and persona.
+            let turn_req = CoordinatorTurnRequest {
+                session_id: target_session.id.clone(),
+                prompt,
+                agent_id: Some(target_bot.id.clone()),
+                coordinator_cli: None,
+                model: None,
+                reasoning_effort: None,
+                permission_mode: None,
+                workspace_path: effective_workspace,
+                bridge_control_socket: ctx.bridge_control_socket.clone(),
+                bridge_base_url: ctx.bridge_base_url.clone(),
+                adeck_daemon_bin: ctx.adeck_daemon_bin.clone(),
+            };
+
+            let wait = args["wait"].as_bool().unwrap_or(true);
+            if !wait {
+                let ctx_bg = ctx.clone();
+                let target_sid_bg = target_session.id.clone();
+                tokio::spawn(async move {
+                    match ctx_bg.broker.run_coordinator_turn(turn_req).await {
+                        Ok(res) => {
+                            let mut assistant_meta = serde_json::json!({
+                                "source": "bot_delegation",
+                                "coordinator_cli": res.coordinator_cli,
+                                "exit_code": res.exit_code,
+                            });
+                            if !res.activities.is_empty() {
+                                assistant_meta["activities"] = serde_json::json!(&res.activities);
+                            }
+                            if let Some(ref usage) = res.usage {
+                                assistant_meta["usage"] = serde_json::json!(usage);
+                            }
+                            let _ = ctx_bg.store.append_message(
+                                &target_sid_bg,
+                                None,
+                                "assistant",
+                                &res.reply,
+                                &assistant_meta,
+                            );
+                        }
+                        Err(err) => {
+                            let _ = ctx_bg.store.append_message(
+                                &target_sid_bg,
+                                None,
+                                "assistant",
+                                &format!("Delegated turn failed: {err}"),
+                                &serde_json::json!({
+                                    "source": "bot_delegation",
+                                    "error": err.to_string(),
+                                }),
+                            );
+                        }
+                    }
+                });
+                return Ok(Json(serde_json::json!({
+                    "ok": true,
+                    "status": "submitted",
+                    "bot_id": target_bot.id,
+                    "bot_title": target_bot.title,
+                    "session_id": target_session.id,
+                })));
+            }
+
+            let res = ctx
+                .broker
+                .run_coordinator_turn(turn_req)
+                .await
+                .map_err(ApiError::internal)?;
+
+            let mut assistant_meta = serde_json::json!({
+                "source": "bot_delegation",
+                "coordinator_cli": res.coordinator_cli,
+                "exit_code": res.exit_code,
+            });
+            if !res.activities.is_empty() {
+                assistant_meta["activities"] = serde_json::json!(&res.activities);
+            }
+            if let Some(ref usage) = res.usage {
+                assistant_meta["usage"] = serde_json::json!(usage);
+            }
+            let _ = ctx.store.append_message(
+                &target_session.id,
+                None,
+                "assistant",
+                &res.reply,
+                &assistant_meta,
+            );
+
+            Ok(Json(serde_json::json!({
+                "ok": true,
+                "status": "completed",
+                "bot_id": target_bot.id,
+                "bot_title": target_bot.title,
+                "session_id": target_session.id,
+                "coordinator_cli": res.coordinator_cli,
+                "exit_code": res.exit_code,
+                "reply": res.reply,
+                "activities": res.activities,
+                "usage": res.usage,
+            })))
+        }
         _ => Err(ApiError::bad_request(format!("unknown bridge tool '{tool}'"))),
     }
 }
@@ -4883,7 +5274,7 @@ mod tests {
         assert_eq!(cfg_resp["ok"], true);
         assert_eq!(cfg_resp["config"]["default_coordinator_cli"], "claude");
 
-        // Logical Agents seeded + custom upsert.
+        // Logical Agents seeded from default-bots.json (ONLY assistant & coder) with structured delegation_rules.
         let agents: serde_json::Value = client
             .get(format!("{base}/v1/agents"))
             .send()
@@ -4892,7 +5283,165 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert!(agents["agents"].as_array().unwrap().len() >= 3);
+        let seeded_agents = agents["agents"].as_array().unwrap();
+        assert_eq!(seeded_agents.len(), 2);
+        let seeded_ids: Vec<&str> = seeded_agents
+            .iter()
+            .filter_map(|a| a["id"].as_str())
+            .collect();
+        assert_eq!(seeded_ids, vec!["assistant", "coder"]);
+        let assistant_rules = seeded_agents[0]["delegation_rules"].as_array().unwrap();
+        assert_eq!(assistant_rules.len(), 1);
+        assert_eq!(assistant_rules[0]["target_bot_id"], "coder");
+        assert_eq!(assistant_rules[0]["enabled"], true);
+
+        // Active default-bots.json config is inspectable via REST API.
+        let default_cfg_resp: serde_json::Value = client
+            .get(format!("{base}/v1/agents/default-config"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(default_cfg_resp["ok"], true);
+        assert_eq!(default_cfg_resp["config"]["bots"].as_array().unwrap().len(), 2);
+
+        // Recommended models endpoint returns config-driven user-aware plan.
+        let rec_resp: serde_json::Value = client
+            .get(format!("{base}/v1/agents/recommended-models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rec_resp["ok"], true);
+        assert!(rec_resp["plan"]["assignments"].is_object());
+
+        // Inter-bot delegation guardrails: rejects self-delegation & unknown bot,
+        // and accepts async delegation from assistant session to coder.
+        let (assistant_sess, _) = ctx
+            .store
+            .resolve_or_create_session(
+                "cli:assistant-delegate-test",
+                &[],
+                None,
+                ChannelKind::Cli,
+                &serde_json::json!({}),
+                Some("Assistant Chat"),
+                Some("local"),
+                Some("/tmp"),
+                None,
+            )
+            .unwrap();
+        let _ = ctx
+            .store
+            .set_session_agent(&assistant_sess.id, Some("assistant"));
+
+        let self_delegate_status = client
+            .post(format!("{base}/v1/bridge/delegate_to_bot"))
+            .json(&serde_json::json!({
+                "bot_id": "assistant",
+                "prompt": "loop test",
+                "session_id": assistant_sess.id,
+                "wait": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(self_delegate_status, reqwest::StatusCode::BAD_REQUEST);
+
+        let missing_bot_status = client
+            .post(format!("{base}/v1/bridge/delegate_to_bot"))
+            .json(&serde_json::json!({
+                "bot_id": "nonexistent-bot",
+                "prompt": "hello",
+                "wait": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(missing_bot_status, reqwest::StatusCode::NOT_FOUND);
+
+        // Exercise async delegation & depth guard using an isolated test bot whose
+        // executor points at a non-existent CLI so unit tests never spawn real CLIs.
+        let dummy_coder: serde_json::Value = client
+            .post(format!("{base}/v1/agents"))
+            .json(&serde_json::json!({
+                "name": "test-coder",
+                "title": "Test Coder",
+                "default_executor": "__nonexistent_test_cli__"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dummy_coder["ok"], true);
+
+        let delegate_resp: serde_json::Value = client
+            .post(format!("{base}/v1/bridge/delegate_to_bot"))
+            .json(&serde_json::json!({
+                "bot_id": "@test-coder",
+                "prompt": "Fix the unit test in src/lib.rs",
+                "session_id": assistant_sess.id,
+                "wait": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(delegate_resp["ok"], true);
+        assert_eq!(delegate_resp["status"], "submitted");
+        assert_eq!(delegate_resp["bot_id"], "test-coder");
+        let delegated_sid = delegate_resp["session_id"].as_str().unwrap();
+        let delegated_sess = ctx.store.get_session(delegated_sid).unwrap().unwrap();
+        assert_eq!(delegated_sess.agent_id.as_deref(), Some("test-coder"));
+        assert_eq!(delegated_sess.reply_target["delegation_depth"], 1);
+
+        // Depth-2 session must be blocked from delegating further.
+        let (depth2_sess, _) = ctx
+            .store
+            .resolve_or_create_session(
+                "delegate:depth2-guard-test",
+                &[],
+                None,
+                ChannelKind::Cli,
+                &serde_json::json!({ "delegation_depth": 2 }),
+                Some("Depth 2"),
+                Some("local"),
+                Some("/tmp"),
+                None,
+            )
+            .unwrap();
+        let _ = ctx
+            .store
+            .set_session_agent(&depth2_sess.id, Some("test-coder"));
+        let depth_limit_status = client
+            .post(format!("{base}/v1/bridge/delegate_to_bot"))
+            .json(&serde_json::json!({
+                "bot_id": "assistant",
+                "prompt": "bounce back",
+                "session_id": depth2_sess.id,
+                "wait": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(depth_limit_status, reqwest::StatusCode::BAD_REQUEST);
+
+        let _ = client
+            .delete(format!("{base}/v1/agents/test-coder"))
+            .send()
+            .await
+            .unwrap();
 
         // Long-term memory & FTS5 search via REST and Bridge.
         let mem_resp: serde_json::Value = client
@@ -4921,6 +5470,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mem_search["memories"].as_array().unwrap().len(), 1);
+
+        // Create a custom "devops" Bot to exercise multi-bot cron filtering & reassignment.
+        let devops_bot: serde_json::Value = client
+            .post(format!("{base}/v1/agents"))
+            .json(&serde_json::json!({
+                "name": "devops",
+                "title": "DevOps",
+                "description": "Custom ops bot"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(devops_bot["ok"], true);
 
         // Cron v2 5-field expression creation, Bot filtering, update, and Bot reassignment.
         let cron_resp: serde_json::Value = client

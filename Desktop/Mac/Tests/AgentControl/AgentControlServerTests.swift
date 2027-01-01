@@ -94,15 +94,22 @@ struct AgentControlServerTests {
 
     @Test("resolveBotProfile matches @handle, id, title, prefix, and rejects disabled/unknown bots")
     func resolvesBotProfilesForDaemonTargeting() throws {
+        #expect(VaultAgentProfile.builtInDefaults.map(\.id) == ["assistant", "coder"])
+        let builtInAssistant = try #require(VaultAgentProfile.builtInDefaults.first(where: { $0.id == "assistant" }))
+        #expect(builtInAssistant.delegationRules.count == 1)
+        #expect(builtInAssistant.delegationRules.first?.targetBotID == "coder")
+        #expect(builtInAssistant.delegationRules.first?.enabled == true)
+
+        let customOps = VaultAgentProfile(id: "ops", name: "ops", title: "Operations & SSH")
         var disabled = VaultAgentProfile(id: "archived", name: "archived", title: "Archived Bot")
         disabled.enabled = false
-        let bots = VaultAgentProfile.builtInDefaults + [disabled]
+        let bots = VaultAgentProfile.builtInDefaults + [customOps, disabled]
 
         let byAtHandle = try AgentControlServer.resolveBotProfile("@coder", in: bots).get()
         #expect(byAtHandle.id == "coder")
 
         let byTitle = try AgentControlServer.resolveBotProfile("Operations & SSH", in: bots).get()
-        #expect(byTitle.id == "devops")
+        #expect(byTitle.id == "ops")
 
         let byPrefix = try AgentControlServer.resolveBotProfile("assist", in: bots).get()
         #expect(byPrefix.id == "assistant")

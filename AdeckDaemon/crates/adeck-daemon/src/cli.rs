@@ -165,7 +165,7 @@ enum Commands {
         /// Reuse an existing session ID instead of creating a new CLI session
         #[arg(long)]
         session: Option<String>,
-        /// Logical agent role ID (e.g. assistant, coder, devops)
+        /// Logical agent role ID (e.g. assistant, coder, custom)
         #[arg(long)]
         agent: Option<String>,
         /// Coordinator CLI backend override (e.g. claude, codex, opencode)
@@ -248,7 +248,7 @@ enum Commands {
         #[command(subcommand)]
         action: ChannelAction,
     },
-    /// Manage logical Agent role profiles (assistant, coder, devops, custom)
+    /// Manage logical Agent role profiles (assistant, coder, custom)
     Agent {
         #[command(subcommand)]
         action: AgentAction,
@@ -622,6 +622,9 @@ enum AgentAction {
         permission_mode: Option<String>,
         #[arg(long, alias = "cwd")]
         workspace: Option<String>,
+        /// JSON array of structured delegation rules (e.g. [{"target_bot_id":"coder","when":"..."}])
+        #[arg(long)]
+        delegation_rules: Option<String>,
         #[arg(long)]
         disabled: bool,
     },
@@ -650,6 +653,9 @@ enum AgentAction {
         permission_mode: Option<String>,
         #[arg(long, alias = "cwd")]
         workspace: Option<String>,
+        /// JSON array of structured delegation rules to replace existing rules
+        #[arg(long)]
+        delegation_rules: Option<String>,
         #[arg(long)]
         enable: bool,
         #[arg(long)]
@@ -664,10 +670,23 @@ enum AgentAction {
         clear_permission_mode: bool,
         #[arg(long)]
         clear_workspace: bool,
+        #[arg(long)]
+        clear_delegation_rules: bool,
     },
     #[command(alias = "rm")]
     Delete {
         agent: String,
+    },
+    /// Show the active declarative default-bots.json configuration and override source
+    DefaultConfig,
+    /// Inspect or apply per-user recommended models for default Bots
+    RecommendModels {
+        /// Apply the recommended models to built-in Assistant and Coder Bots
+        #[arg(long)]
+        apply: bool,
+        /// Overwrite existing per-Bot executor/model settings when used with --apply
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -1911,7 +1930,7 @@ fn merge_agent_update_payload(
         workspace.or_else(|| opt_str("default_workspace"))
     };
 
-    Ok(serde_json::json!({
+    let mut payload = serde_json::json!({
         "name": existing_name,
         "title": title.unwrap_or_else(|| existing["title"].as_str().unwrap_or(existing_name).to_string()),
         "description": description.unwrap_or_else(|| existing["description"].as_str().unwrap_or("").to_string()),
@@ -1924,7 +1943,23 @@ fn merge_agent_update_payload(
         "default_permission_mode": merged_mode,
         "default_workspace": merged_workspace,
         "enabled": enabled.unwrap_or_else(|| existing["enabled"].as_bool().unwrap_or(true)),
-    }))
+    });
+    if let Some(rules) = existing.get("delegation_rules").filter(|v| v.is_array()) {
+        payload["delegation_rules"] = rules.clone();
+    }
+    Ok(payload)
+}
+
+fn parse_cli_delegation_rules(raw: Option<String>) -> Result<Option<serde_json::Value>> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .context("failed to parse --delegation-rules as a JSON array")?;
+    if !parsed.is_array() {
+        anyhow::bail!("--delegation-rules must be a JSON array");
+    }
+    Ok(Some(parsed))
 }
 
 async fn run_agent_cmd(api_url: &str, action: AgentAction) -> Result<()> {
@@ -1944,29 +1979,30 @@ async fn run_agent_cmd(api_url: &str, action: AgentAction) -> Result<()> {
             effort,
             permission_mode,
             workspace,
+            delegation_rules,
             disabled,
         } => {
             let prompt = resolve_cli_system_prompt(system_prompt, system_prompt_file)?
                 .unwrap_or_default();
-            post_json(
-                api_url,
-                "/v1/agents",
-                &serde_json::json!({
-                    "name": name,
-                    "title": title.unwrap_or_default(),
-                    "description": description,
-                    "system_prompt": prompt,
-                    "soul": soul,
-                    "default_target_id": target.or_else(|| Some("local".to_string())),
-                    "default_executor": executor,
-                    "default_model": model,
-                    "default_reasoning_effort": effort,
-                    "default_permission_mode": permission_mode,
-                    "default_workspace": workspace,
-                    "enabled": !disabled,
-                }),
-            )
-            .await?
+            let parsed_rules = parse_cli_delegation_rules(delegation_rules)?;
+            let mut body = serde_json::json!({
+                "name": name,
+                "title": title.unwrap_or_default(),
+                "description": description,
+                "system_prompt": prompt,
+                "soul": soul,
+                "default_target_id": target.or_else(|| Some("local".to_string())),
+                "default_executor": executor,
+                "default_model": model,
+                "default_reasoning_effort": effort,
+                "default_permission_mode": permission_mode,
+                "default_workspace": workspace,
+                "enabled": !disabled,
+            });
+            if let Some(rules) = parsed_rules {
+                body["delegation_rules"] = rules;
+            }
+            post_json(api_url, "/v1/agents", &body).await?
         }
         AgentAction::Update {
             agent,
@@ -1981,6 +2017,7 @@ async fn run_agent_cmd(api_url: &str, action: AgentAction) -> Result<()> {
             effort,
             permission_mode,
             workspace,
+            delegation_rules,
             enable,
             disable,
             clear_executor,
@@ -1988,11 +2025,13 @@ async fn run_agent_cmd(api_url: &str, action: AgentAction) -> Result<()> {
             clear_effort,
             clear_permission_mode,
             clear_workspace,
+            clear_delegation_rules,
         } => {
             if enable && disable {
                 anyhow::bail!("specify either --enable or --disable, not both");
             }
             let prompt = resolve_cli_system_prompt(system_prompt, system_prompt_file)?;
+            let parsed_rules = parse_cli_delegation_rules(delegation_rules)?;
             let enabled = if enable {
                 Some(true)
             } else if disable {
@@ -2005,7 +2044,7 @@ async fn run_agent_cmd(api_url: &str, action: AgentAction) -> Result<()> {
                 .get("agent")
                 .filter(|v| v.is_object())
                 .ok_or_else(|| anyhow::anyhow!("bot '{agent}' not found"))?;
-            let payload = merge_agent_update_payload(
+            let mut payload = merge_agent_update_payload(
                 existing,
                 title,
                 description,
@@ -2024,10 +2063,28 @@ async fn run_agent_cmd(api_url: &str, action: AgentAction) -> Result<()> {
                 clear_permission_mode,
                 clear_workspace,
             )?;
+            if clear_delegation_rules {
+                payload["delegation_rules"] = serde_json::json!([]);
+            } else if let Some(rules) = parsed_rules {
+                payload["delegation_rules"] = rules;
+            }
             post_json(api_url, "/v1/agents", &payload).await?
         }
         AgentAction::Delete { agent } => {
             delete_json(api_url, &format!("/v1/agents/{agent}")).await?
+        }
+        AgentAction::DefaultConfig => get_json(api_url, "/v1/agents/default-config").await?,
+        AgentAction::RecommendModels { apply, force } => {
+            if apply {
+                post_json(
+                    api_url,
+                    "/v1/agents/auto-assign-models",
+                    &serde_json::json!({ "force": force }),
+                )
+                .await?
+            } else {
+                get_json(api_url, "/v1/agents/recommended-models").await?
+            }
         }
     };
     println!("{}", serde_json::to_string_pretty(&resp)?);

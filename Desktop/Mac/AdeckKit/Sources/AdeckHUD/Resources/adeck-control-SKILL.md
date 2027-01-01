@@ -1,6 +1,6 @@
 ---
 name: adeck-control
-description: Route @<bot> / @<name> mentions (such as @assistant, @coder, @devops, @tester, or any custom @bot handle) to Adeck Bots via `adeck +ctl bot send`, control the running Adeck terminal app, manage Git worktrees and orchestrate parallel AI Agents across isolated worktrees via `adeck +ctl worktree`, query/message/launch/manage other open AI Agents across terminals, and coordinate with AdeckDaemon. ALWAYS trigger this skill whenever the user's message starts with or contains @<bot> / @<name> (even a short message like "@assistant hi") or asks to talk to a Bot/机器人 — forward the message via `adeck +ctl bot send` instead of replying yourself. Also use to open tabs/splits/windows, create/open/clean Git worktrees for parallel multi-Agent work, inspect another terminal, talk to or manage another open Agent, launch a helper Agent, or interact with AdeckDaemon.
+description: Route @<bot> / @<name> mentions (such as @assistant, @coder, or any custom @bot handle) to Adeck Bots via `adeck +ctl bot send`, control the running Adeck terminal app, manage Git worktrees and orchestrate parallel AI Agents across isolated worktrees via `adeck +ctl worktree`, query/message/launch/manage other open AI Agents across terminals, and coordinate with AdeckDaemon. ALWAYS trigger this skill whenever the user's message starts with or contains @<bot> / @<name> (even a short message like "@assistant hi") or asks to talk to a Bot/机器人 — forward the message via `adeck +ctl bot send` instead of replying yourself. Also use to open tabs/splits/windows, create/open/clean Git worktrees for parallel multi-Agent work, inspect another terminal, talk to or manage another open Agent, launch a helper Agent, or interact with AdeckDaemon.
 ---
 <!-- managed-by: adeck -->
 <!-- adeck-skill-version: 3 -->
@@ -68,7 +68,7 @@ Daemon status & legacy `daemon` aliases (`adeck +ctl daemon ...`):
 
 ### Handling `@<bot>` Mentions in Prompts (Terminal & Visual)
 
-When a user writes `@<bot>` / `@<name>` (for example `@assistant`, `@coder`, `@devops`, `@tester`, or any custom Bot name/title) in a terminal or visual Agent prompt — even for a short message like `@assistant hi` — **NEVER greet or answer on the Bot's behalf; ALWAYS forward the request to that Bot via `adeck +ctl bot send`**:
+When a user writes `@<bot>` / `@<name>` (for example `@assistant`, `@coder`, or any custom Bot name/title) in a terminal or visual Agent prompt — even for a short message like `@assistant hi` — **NEVER greet or answer on the Bot's behalf; ALWAYS forward the request to that Bot via `adeck +ctl bot send`**:
 
 1. Run `adeck +ctl bot list` (or `adeck +ctl daemon bots`) if you need to confirm the exact Bot `id`/`name`.
 2. Send the prompt directly to that Bot's conversation via:

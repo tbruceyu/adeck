@@ -270,6 +270,7 @@ extension AgentControlServer {
         if includePrompt {
             payload["system_prompt"] = bot.systemPrompt
             payload["soul"] = bot.soul
+            payload["delegation_rules"] = bot.delegationRules.map { $0.toDictionary() }
         }
         return payload
     }

@@ -1,4 +1,5 @@
 pub mod adapters;
+pub mod bot_defaults;
 pub mod channel_capabilities;
 pub mod config;
 pub mod cron;
@@ -11,6 +12,14 @@ pub mod store;
 pub use adapters::{
     CliAdapter, CliAdapterRegistry, CoordinatorOutputFormat, DriverCapabilities, DriverProtocol,
     PromptMode, ResumeStyle, resolve_command_binary,
+};
+pub use bot_defaults::{
+    BotModelAssignment, CliLocalEvidenceConfig, DefaultBotModelPlan, DefaultBotTemplate,
+    DefaultBotsConfig, DetectedCliProfile, EMBEDDED_DEFAULT_BOTS_JSON, LegacyBotMigrationConfig,
+    ModelAllocationConfig, RoleProfileConfig, ScoringConfig, TierKeywordsConfig,
+    UserEnvironmentProfile, embedded_default_bots_config, load_default_bots_config,
+    probe_user_environment, probe_user_environment_with_installed,
+    recommend_default_bot_assignments,
 };
 pub use channel_capabilities::{
     ChannelCapabilities, ChannelCapabilityProfile, ProactivePushPolicy,
