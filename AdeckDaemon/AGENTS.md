@@ -32,7 +32,10 @@ bottom; `adeck-daemon` and `adeck-gateway` at the top).
 - **Sole owner of Agent session & transcript logic**: Implement every CLI Agent
   session discovery, `--resume`/`--continue`/PID resolution, transcript parser,
   checklist reducer, and `agents.detail`/`agents.sessions` fix here — never in
-  upper layers (`../.agents/rules/adeck-daemon-sole-agent-source.md`).
+  upper layers (`../.agents/rules/adeck-daemon-sole-agent-source.md`). Always
+  exclude Bot Coordinator and worker dispatch CLI sessions from interactive
+  Agent History listings before applying `limit`
+  (`../.agents/rules/bot-execution-history-isolation.md`).
 - **Do not block Tokio worker threads**: Wrap synchronous SQLite queries
   (`rusqlite`), filesystem scans, and large transcript reads in
   `tokio::task::spawn_blocking` (or bounded worker pools) so HTTP, SSE, and

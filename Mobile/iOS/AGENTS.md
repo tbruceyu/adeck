@@ -30,7 +30,9 @@ This file governs `Mobile/iOS/`. The repository root `AGENTS.md` also applies.
   `../../.agents/rules/open-source-sanitization.md`.
 - Never parse CLI Agent sessions or provider-specific transcript formats on iOS;
   consume typed `adeck-daemon` snapshots and paginated `agents.detail` payloads
-  only. Follow `../../.agents/rules/adeck-daemon-sole-agent-source.md`.
+  only. Follow `../../.agents/rules/adeck-daemon-sole-agent-source.md` and keep
+  AdeckDaemon Bot executions excluded from interactive Agent History Sessions
+  (`../../.agents/rules/bot-execution-history-isolation.md`).
 - Handle all user input (new-session prompts, follow-ups, Steer, and Bot chat)
   optimistically on frame 0: clear the composer and show the optimistic user
   bubble immediately, deliver asynchronously in FIFO order, reconcile

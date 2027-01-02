@@ -275,6 +275,7 @@ Adeck 采用 **“红线架构”**：**`AdeckDaemon`（`adeck-agent-core`）是
 ### 3.5 历史会话、子 Agent 树与 Resume / Fork
 
 - **SQLite 索引秒开 & 全文检索**：本地 `index.sqlite` + 跨会话全文搜索，自动过滤空会话；搜索框防后台 Tick 抖动与闪烁。
+- **Bot 执行记录与 Agent 历史会话严格隔离**（`.agents/rules/bot-execution-history-isolation.md`）：AdeckDaemon Bot（Coordinator 轮次与 Worker Dispatch）产生的底层 CLI 执行记录仅归属于专属 Bots 视图与 Bot Token 用量统计，全端（AdeckDaemon 源头、macOS 右侧「History Session」/ 独立历史窗口 / 常用目录排行、iOS 历史列表与恢复弹窗、远端 SSH 扫描）统一过滤，避免污染交互式 Agent 历史列表，同时不影响普通用户仓库（含名称包含 `bot` 的项目）。
 - **保留启动参数的 Resume 与 Fork**：`AgentSessionLaunchProfileStore` 将 `--model`、bypass/sandbox/plan 等权限参数持久化到 `state.sqlite`；历史会话支持在**当前终端 / 新终端 / Visual 模式** Resume 或 Fork，活跃会话自动隐藏破坏性的 Resume/Delete 并提供 **View in Terminal**。
 - **子 Agent 树与 FSEvents 监听**（`AgentSubagentSupport.swift`）：实时统计活跃子 Agent 数量，展开查看子 Agent 完整 Transcript，且支持在任意端一键导出对话为 Markdown。
 - **Hooks 一键诊断与修复**：运行 `adeck +ctl hooks status` 可检测所有 CLI 版本、Hook 状态、最近事件时间与策略冲突（如 `disableAllHooks`、`hooks = false`、损坏 JSON），`adeck +ctl hooks repair` 自动修复。

@@ -80,6 +80,17 @@ window code (full tab-layering & floating-pinning mechanics:
     off the hidden surface and gate window-level `performKeyEquivalent` routing
     on visible/uncovered surface focus (`hasActiveVisibleSurfaceResponder`) so
     hidden views never silently swallow shortcuts.
+  - When vertical directory auto-grouping is enabled and the left rail is
+    expanded, collapsed directory and sub-project groups
+    (`TabGroupCollapseStore`) MUST be skipped during previous/next tab cycling
+    (`⇧⌘[`/`⇧⌘]`, `⌃Tab`/`⌃⇧Tab`, `selectPreviousTab:`/`selectNextTab:`) and
+    ignored by numeric `⌘1…⌘9` / `last_tab` jumps and left-rail shortcut
+    badges (`WindowTabsModel.navigationWindowOrders` +
+    `TerminalTabNavigation.destination`). If the active tab itself lives inside
+    a collapsed group, previous/next cycling steps outward from its full visual
+    position to the nearest visible tab; when no other visible tab exists,
+    vertical-tab windows stay put without falling back to AppKit's raw
+    `NSWindow.selectNextTab`/`selectPreviousTab`.
   - `Return` activates the primary safe action, `⌘↩` submits multi-line
     composers, `↑`/`↓` navigates pickers/lists, and `Tab`/`⇧Tab` traverses
     controls predictably.

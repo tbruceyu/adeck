@@ -73,7 +73,7 @@ Full index: `Rules/README.md` (auto-synced from `.agents/rules/registry.json` vi
 | Remote access & E2EE contract | `Rules/remote-access.md` | — |
 | Visual design & macOS/iOS craft | `docs/DESIGN.md`, `.agents/rules/desktop-interaction-paradigm.md`, `brand-highlight-color.md`, `complete-feature-interactions.md`, `window-scope-and-tab-layering.md`, `window-theme-support.md`, `winc-text-rendering.md`, `secondary-window-escape.md`, `selectable-text-copy.md` | `.agents/skills/macos-ui-craft/SKILL.md` |
 | Swift 6 concurrency & safety | `.agents/rules/swift-concurrency-safety.md`, `concurrency-and-logging.md`, `single-source-of-truth-metrics.md`, `cli-configurable-settings.md` | `.agents/skills/swift-craft/SKILL.md` |
-| Rust & C-FFI safety | `.agents/rules/rust-ffi-safety.md`, `adeck-daemon-sole-agent-source.md` | `.agents/skills/rust-ffi-craft/SKILL.md` |
+| Rust & C-FFI safety | `.agents/rules/rust-ffi-safety.md`, `adeck-daemon-sole-agent-source.md`, `bot-execution-history-isolation.md` | `.agents/skills/rust-ffi-craft/SKILL.md` |
 | CLI Agents & session restore | `docs/agent-capabilities.md`, `docs/session-restore-and-agent-auto-resume.md` | — |
 | Privacy, i18n, tests & rules | `.agents/rules/open-source-sanitization.md`, `localize-all-strings.md`, `automated-test-pipeline.md`, `ios-isolated-verification.md`, `rule-maintenance-and-auto-sync.md` | `macos-verifier`, `daily-health-check` |
 

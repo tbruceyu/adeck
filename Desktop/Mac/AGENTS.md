@@ -47,6 +47,7 @@ repository-root `../../AGENTS.md`, `../../Rules/desktop-app.md`, and
 Follow the repository-root rules rather than duplicating details here:
 
 - `../../.agents/rules/adeck-daemon-sole-agent-source.md` (Red Line: zero upper-layer Agent session/transcript parsing or direct SQLite access)
+- `../../.agents/rules/bot-execution-history-isolation.md` (exclude AdeckDaemon Bot executions from interactive Agent History Sessions, caches, and project rankings across macOS, iOS, and daemon)
 - `../../.agents/rules/concurrency-and-logging.md` (no new main-thread `DispatchSemaphore` waits; use `OSLog.Logger`)
 - `../../.agents/rules/localize-all-strings.md` (`Sources/Localizable.xcstrings` + `AdeckKit/Sources/AdeckHUD/L10n.swift`; verify with `../../.agents/scripts/check-localizations.sh`)
 - `../../.agents/rules/desktop-interaction-paradigm.md` & `../../.agents/rules/window-scope-and-tab-layering.md`

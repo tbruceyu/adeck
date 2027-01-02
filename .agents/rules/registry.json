@@ -376,6 +376,42 @@
       ]
     },
     {
+      "id": "R-BOT-HISTORY-ISOLATION",
+      "title": "Bot Execution Isolation from Interactive Agent History Sessions",
+      "category": "architecture",
+      "path": ".agents/rules/bot-execution-history-isolation.md",
+      "watched_globs": [
+        "AdeckDaemon/crates/adeck-agent-core/src/project_catalog.rs",
+        "AdeckDaemon/crates/adeck-daemon-core/src/store.rs",
+        "AdeckDaemon/crates/adeck-daemon/src/agent_api.rs",
+        "AdeckDaemon/crates/adeck-daemon/src/api.rs",
+        "AdeckDaemon/crates/adeck-daemon/src/remote_host.rs",
+        "AdeckDaemon/crates/adeck-daemon/src/session_search.rs",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionSupport.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentHistorySidebar.swift",
+        "Desktop/Mac/Sources/Features/Terminal/AgentSessionHistory.swift",
+        "Desktop/Mac/Sources/Features/Terminal/UnifiedSessionSearch.swift",
+        "Desktop/Mac/Sources/Features/RemoteAccess/RemoteAccessController.swift",
+        "Desktop/Mac/Sources/Helpers/WorkspaceTarget.swift",
+        "Mobile/iOS/AdeckMobile/Models/AgentModels.swift",
+        "Mobile/iOS/AdeckMobile/Networking/MobileAgentObserver.swift",
+        "Mobile/iOS/AdeckMobile/Features/CodexWorkspaceShellView.swift",
+        "Mobile/iOS/AdeckMobile/Features/RemoteHistoryResumeSheet.swift"
+      ],
+      "update_triggers": [
+        "Bot Coordinator prompt preambles, managed daemon directories, or state.db Bot CLI session tracking columns change",
+        "A new CLI Agent history/session listing endpoint, cache, sidebar, resume picker, or remote scan path is added across AdeckDaemon, macOS, iOS, or Web"
+      ],
+      "mirrors": [
+        "AGENTS.md",
+        "Desktop/AGENTS.md",
+        "Desktop/Mac/AGENTS.md",
+        "AdeckDaemon/AGENTS.md",
+        "Mobile/iOS/AGENTS.md",
+        "docs/agent-capabilities.md"
+      ]
+    },
+    {
       "id": "R-CONCURRENCY-LOGGING",
       "title": "Concurrency, Main-Thread Responsiveness & Logging Discipline",
       "category": "architecture",

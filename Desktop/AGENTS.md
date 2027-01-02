@@ -67,6 +67,7 @@ Adeck's AI-agent modules (grouped by responsibility):
 Use the root rule files instead of duplicating local copies:
 
 - `../.agents/rules/adeck-daemon-sole-agent-source.md`
+- `../.agents/rules/bot-execution-history-isolation.md`
 - `../.agents/rules/concurrency-and-logging.md`
 - `../.agents/rules/cli-configurable-settings.md`
 - `../.agents/rules/automated-test-pipeline.md`
