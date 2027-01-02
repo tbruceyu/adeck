@@ -148,7 +148,13 @@ struct VerticalTabRailTests {
             agentExecutionStatus: nil,
             hasBell: false,
             hasUnseenAgentCompletion: true
-        ) == TabRailAdaptiveColor.bellColor)
+        ) == TabRailAdaptiveColor.runningGreenColor)
+        #expect(TabRailCompactMetrics.statusColor(
+            hasAgentAttention: false,
+            agentExecutionStatus: nil,
+            hasBell: true,
+            hasUnseenAgentCompletion: true
+        ) == TabRailAdaptiveColor.runningGreenColor)
         #expect(TabRailCompactMetrics.statusColor(
             hasAgentAttention: false,
             agentExecutionStatus: .waiting,

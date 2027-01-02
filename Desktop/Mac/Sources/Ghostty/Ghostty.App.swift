@@ -1799,26 +1799,27 @@ extension Ghostty {
             requireFocus: Bool = true,
             fromTerminalOSC: Bool = true) {
             Task { @MainActor in
+                let isViewed = surfaceView.isActivelyViewedInKeyWindow
                 let shouldSuppress = AdeckHUDManager.shared.shouldSuppressTerminalAgentNotification(
                     surfaceId: surfaceView.id.uuidString,
                     isAgentEvent: kind.isAgentEvent,
                     isAgentIdentified: agent != .unknown,
                     isCompletionEvent: kind == .turnComplete,
                     isFromTerminalOSC: fromTerminalOSC,
-                    isSurfaceFocused: surfaceView.focused
+                    isSurfaceFocused: isViewed
                 )
                 guard !shouldSuppress else { return }
 
                 // Update per-tab terminal indicators immediately so unfocused tabs
                 // still reflect OSC notifications even if macOS Notification Center
                 // permission is denied or disabled. Urgent events (confirmation /
-                // error) use the red attention dot; completion events use the yellow
-                // bell/completion dot.
-                if !surfaceView.focused {
+                // error) use the red attention dot; normal agent completions use
+                // the green completion dot.
+                if !isViewed {
                     if kind == .needsConfirmation || kind == .error {
                         Ghostty.AgentAttentionCenter.shared.mark(surfaceView.id)
                     } else if kind == .turnComplete {
-                        surfaceView.markUnseenCompletionBell()
+                        surfaceView.markUnseenAgentCompletion()
                     }
                 }
 

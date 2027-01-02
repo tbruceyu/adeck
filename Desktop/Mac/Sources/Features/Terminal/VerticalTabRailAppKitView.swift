@@ -5396,7 +5396,10 @@ final class VerticalCompactTabCellView: NSTableCellView {
             case .attention:
                 statusDot.isHidden = false
                 statusDot.layer?.backgroundColor = TabRailAdaptiveColor.attentionRedNSColor.cgColor
-            case .unseenOrBell:
+            case .completed:
+                statusDot.isHidden = false
+                statusDot.layer?.backgroundColor = TabRailAdaptiveColor.runningGreenNSColor.cgColor
+            case .bell:
                 statusDot.isHidden = false
                 statusDot.layer?.backgroundColor = TabRailAdaptiveColor.bellNSColor.cgColor
             case .hibernated:

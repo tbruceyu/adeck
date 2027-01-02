@@ -223,6 +223,10 @@ extension Ghostty {
         /// True when the bell is active. This is set inactive on focus or event.
         @Published private(set) var bell: Bool = false
 
+        /// True when an unfocused Agent running in this surface finished a turn
+        /// normally via terminal OSC notification and has not yet been viewed.
+        @Published private(set) var unseenAgentCompletion: Bool = false
+
         /// A clipboard confirmation waiting to be handled by its controller.
         @Published var pendingClipboardConfirmation: ClipboardConfirmationRequest? {
             didSet {
@@ -1204,8 +1208,9 @@ extension Ghostty {
                 // On macOS 13+ we can store our continuous clock...
                 focusInstant = ContinuousClock.now
 
-                // We unset our bell state if we gained focus
+                // We unset our bell and unseen-completion state if we gained focus
                 bell = false
+                unseenAgentCompletion = false
 
                 // Remove any notifications for this surface once we gain focus.
                 if !notificationIdentifiers.isEmpty {
@@ -1607,17 +1612,60 @@ extension Ghostty {
             }
         }
 
+        /// True when the user is actively viewing this surface in the active key
+        /// window — either directly focused as a terminal or presented via a
+        /// Visual Agent overlay covering this pane.
+        var isActivelyViewedInKeyWindow: Bool {
+            if focused { return true }
+            guard NSApp.isActive, let window, window.isKeyWindow else { return false }
+            if let controller = window.windowController as? BaseTerminalController {
+                let isBotCovering = AdeckDaemonRailWorkspaceStore.shared.presentedConversationID(for: window) != nil
+                    && AdeckDaemonRailWorkspaceStore.shared.isPresentingGraphicalOnly(for: window)
+                if isBotCovering || controller.isTerminalCoveredByToolTab {
+                    return false
+                }
+                return controller.isPaneShowingVisualAgent(id) || !isHiddenOrHasHiddenAncestor
+            }
+            return false
+        }
+
+        /// Clears all unseen per-tab status indicators (`bell`,
+        /// `unseenAgentCompletion`, `AgentAttentionCenter`, and delivered user
+        /// notifications) when the user selects or views this surface's tab.
+        func clearUnseenAlertsForViewing() {
+            if bell {
+                bell = false
+            }
+            if unseenAgentCompletion {
+                unseenAgentCompletion = false
+            }
+            if !notificationIdentifiers.isEmpty {
+                UNUserNotificationCenter.current()
+                    .removeDeliveredNotifications(
+                        withIdentifiers: Array(notificationIdentifiers))
+                self.notificationIdentifiers = []
+            }
+            Ghostty.AgentAttentionCenter.shared.clear(self.id)
+        }
+
         @objc private func ghosttyBellDidRing(_ notification: SwiftUI.Notification) {
+            // When this surface is hidden behind an actively viewed Visual Agent
+            // overlay in the active key window, BellBorderOverlay isn't visible
+            // and the user is already looking at the session — avoid stranding a
+            // yellow bell dot on the selected tab.
+            if !focused && isActivelyViewedInKeyWindow {
+                return
+            }
             // Bell state goes to true
             bell = true
         }
 
-        /// Marks the surface's yellow bell/completion indicator without replaying
-        /// audio bell features (used when a terminal OSC completion notification
-        /// arrives on an unfocused surface).
-        func markUnseenCompletionBell() {
-            guard !focused else { return }
-            bell = true
+        /// Marks the surface's unseen agent-completion indicator (green dot)
+        /// without replaying audio bell features (used when a terminal OSC
+        /// completion notification arrives on a surface that isn't actively viewed).
+        func markUnseenAgentCompletion() {
+            guard !isActivelyViewedInKeyWindow else { return }
+            unseenAgentCompletion = true
         }
 
         @objc private func windowDidChangeScreen(notification: SwiftUI.Notification) {
@@ -2091,8 +2139,9 @@ extension Ghostty {
                 return
             }
 
-            // On any keyDown event we unset our bell state
+            // On any keyDown event we unset our bell and unseen-completion state
             bell = false
+            unseenAgentCompletion = false
 
             // Detect interactive Ctrl+C or bare Esc so stuck agent spinners
             // (CLIs that omit Stop on cancel) converge cleanly after quiet window.
@@ -3072,11 +3121,11 @@ extension Ghostty {
                     }
 
                     self.notificationIdentifiers.insert(uuid)
-                    if !self.focused {
+                    if !self.isActivelyViewedInKeyWindow {
                         if isUrgentAgentEvent {
                             Ghostty.AgentAttentionCenter.shared.mark(self.id)
                         } else if isCompletionEvent {
-                            self.markUnseenCompletionBell()
+                            self.markUnseenAgentCompletion()
                         }
                     }
 
@@ -3389,6 +3438,7 @@ extension Ghostty {
                 return false
             case .insertResumeCommand(let command):
                 bell = false
+                unseenAgentCompletion = false
                 model.sendText(command)
                 return true
             case .clearAndPassThrough:
@@ -3400,6 +3450,7 @@ extension Ghostty {
                 return false
             case .clearOnly:
                 bell = false
+                unseenAgentCompletion = false
                 model.sendKeyEvent(.init(
                     key: .u,
                     mods: .ctrl,

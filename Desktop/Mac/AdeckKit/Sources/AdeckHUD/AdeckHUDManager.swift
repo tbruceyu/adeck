@@ -1034,18 +1034,30 @@ public final class AdeckHUDManager {
 
     /// Publish exact terminal focus from an Adeck window. A nil focus only
     /// clears the current surface when it belongs to the reporting controller.
+    ///
+    /// Pass `forceActiveApp: true` when the user explicitly selects a tab in an
+    /// Adeck window right before `NSApp.activate` finishes flipping `NSApp.isActive`,
+    /// so unseen completion dots clear on frame 0 without waiting for a second pass.
     public func updateTerminalFocus(
         focusedSurfaceId: String?,
         surfaceIds: [String],
-        visibleSurfaceIds: [String]? = nil
+        visibleSurfaceIds: [String]? = nil,
+        forceActiveApp: Bool = false
     ) {
-        if let focusedSurfaceId, NSApp.isActive {
-            self.focusedTerminalSurfaceId = focusedSurfaceId
-            if let visibleSurfaceIds {
-                self.visibleTerminalSurfaceIds = Set(visibleSurfaceIds).union([focusedSurfaceId])
-            } else {
-                self.visibleTerminalSurfaceIds = [focusedSurfaceId]
+        let isAppActive = forceActiveApp || (NSApp?.isActive == true)
+        let trimmedFocus = focusedSurfaceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validFocus = (trimmedFocus?.isEmpty == false) ? trimmedFocus : nil
+        let nonEmptyVisible = (visibleSurfaceIds ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        if isAppActive, (validFocus != nil || !nonEmptyVisible.isEmpty) {
+            self.focusedTerminalSurfaceId = validFocus ?? nonEmptyVisible.first
+            var visible = Set(nonEmptyVisible)
+            if let validFocus {
+                visible.insert(validFocus)
             }
+            self.visibleTerminalSurfaceIds = visible
         } else {
             if let current = self.focusedTerminalSurfaceId, surfaceIds.contains(current) {
                 self.focusedTerminalSurfaceId = nil

@@ -355,4 +355,31 @@ struct TabGroupTabsStoreTests {
         #expect(tabClaude.title == expectedTitle)
         #expect(tabClaude.surfaceTitles.first?.title == expectedTitle)
     }
+
+    @Test func prepareSelectionSynchronouslyRefreshesClearedAlertsOnTargetTab() throws {
+        let (windowA, controllerA) = try makeLiveTabWindow(title: "TabA")
+        let (windowB, controllerB) = try makeLiveTabWindow(title: "TabB")
+        defer {
+            controllerB.close()
+            controllerA.close()
+        }
+
+        _ = windowA.addTabbedWindowSafely(windowB, ordered: .above)
+
+        let modelA = try #require(controllerA.tabsModel)
+        let modelB = try #require(controllerB.tabsModel)
+        modelA.rebuild(assumingSelected: windowA)
+
+        // When selecting Tab B after alerts are acknowledged, prepareSelection
+        // refreshes the live alert flags on frame 0 without a full rebuild.
+        let rebuildsBefore = TabSwitchProfiler.shared.totalFullRebuilds
+        let changed = modelB.prepareForPresentation(selectedWindow: windowB)
+        #expect(changed)
+        #expect(TabSwitchProfiler.shared.totalFullRebuilds == rebuildsBefore)
+        let selectedB = try #require(modelB.tabs.first(where: { $0.window === windowB }))
+        #expect(selectedB.isSelected)
+        #expect(!selectedB.hasBell)
+        #expect(!selectedB.hasAgentAttention)
+        #expect(!selectedB.hasUnseenAgentCompletion)
+    }
 }

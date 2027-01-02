@@ -479,7 +479,8 @@ enum UnifiedSessionCollector {
                     liveStatus = TabRailVisualStatus.resolve(
                         hasAgentAttention: controller.hasAgentAttention || s.status == .waitingApproval || s.status == .waitingQuestion,
                         hasBell: controller.bell,
-                        hasUnseenAgentCompletion: AdeckHUDManager.shared.hasUnseenCompletion(forSurfaceId: sid),
+                        hasUnseenAgentCompletion: surface.unseenAgentCompletion
+                            || AdeckHUDManager.shared.hasUnseenCompletion(forSurfaceId: sid),
                         executionStatus: execStatus,
                         residencyState: .live,
                         tabColor: .none
@@ -499,7 +500,7 @@ enum UnifiedSessionCollector {
                     liveStatus = TabRailVisualStatus.resolve(
                         hasAgentAttention: controller.hasAgentAttention || oscStatus == .waiting,
                         hasBell: controller.bell,
-                        hasUnseenAgentCompletion: false,
+                        hasUnseenAgentCompletion: surface.unseenAgentCompletion,
                         executionStatus: oscStatus,
                         residencyState: .live,
                         tabColor: .none

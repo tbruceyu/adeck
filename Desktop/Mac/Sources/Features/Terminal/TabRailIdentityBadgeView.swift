@@ -18,8 +18,8 @@ import SwiftUI
 /// - **Directly below icon (3-dot whisper wave)**: Calm GPU-composited opacity wave
 ///   for `.working` tabs (no spinning halo, honors Reduce Motion).
 /// - **Bottom-left corner badge** (expanded rows): Static red dot (`.attention`),
-///   yellow/amber dot (`.unseenOrBell`), custom tab-color dot, or indigo moon /
-///   muted clock for reclaimed tabs.
+///   green dot (`.completed`), yellow/amber dot (`.bell`), custom tab-color dot,
+///   or indigo moon / muted clock for reclaimed tabs.
 @MainActor
 final class TabRailIdentityBadgeView: NSView {
     enum Style {
@@ -86,6 +86,10 @@ final class TabRailIdentityBadgeView: NSView {
 
     var cornerDotFrameForTesting: CGRect {
         cornerDotLayer.frame
+    }
+
+    var cornerDotBackgroundColorForTesting: CGColor? {
+        cornerDotLayer.backgroundColor
     }
 
     var workingDotsFrameForTesting: CGRect {
@@ -316,7 +320,14 @@ final class TabRailIdentityBadgeView: NSView {
             cornerDotLayer.borderColor = cutoutColor
             cornerBadgeBackdrop.isHidden = true
 
-        case .unseenOrBell:
+        case .completed:
+            cornerDotLayer.isHidden = false
+            cornerDotLayer.backgroundColor = TabRailAdaptiveColor.runningGreenNSColor.cgColor
+            cornerDotLayer.borderWidth = 1.3
+            cornerDotLayer.borderColor = cutoutColor
+            cornerBadgeBackdrop.isHidden = true
+
+        case .bell:
             cornerDotLayer.isHidden = false
             cornerDotLayer.backgroundColor = TabRailAdaptiveColor.bellNSColor.cgColor
             cornerDotLayer.borderWidth = 1.3

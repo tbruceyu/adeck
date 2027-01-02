@@ -2206,6 +2206,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // `super.windowDidBecomeKey` runs focus restoration, so native tab bar
         // and Window-menu tab switches detect the sibling switch and restore
         // focus against the final chrome/overlay state.
+        if NSApp.isActive {
+            acknowledgeVisibleTabAlertsForViewing()
+        }
         tabsModel?.prepareForPresentation(selectedWindow: window)
         if let window {
             TabGroupChromeCoordinatorRegistry.shared.activate(controller: self, in: window)
@@ -2785,6 +2788,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let targetController {
+            targetController.acknowledgeVisibleTabAlertsForViewing(assumingActiveApp: true)
             _ = targetController.tabsModel?.prepareForPresentation(selectedWindow: targetWindow)
             TabGroupChromeCoordinatorRegistry.shared.activate(controller: targetController, in: targetWindow)
             targetController.markPendingExplicitTabSwitchFocus()

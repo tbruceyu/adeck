@@ -342,8 +342,10 @@ final class ALController: BaseTerminalController, TerminalTabNavigationHandling 
             }
             let hasBell = leaves.contains { $0.bell }
             let hasUnseenCompletion = leaves.contains {
-                !$0.processExited
-                    && AdeckHUDManager.shared.hasUnseenCompletion(forSurfaceId: $0.id.uuidString)
+                !$0.processExited && (
+                    $0.unseenAgentCompletion
+                        || AdeckHUDManager.shared.hasUnseenCompletion(forSurfaceId: $0.id.uuidString)
+                )
             }
             let executionStatus = WindowTabsModel.combinedExecutionStatus(
                 leaves.map { WindowTabsModel.agentPresentation(for: $0).executionStatus }

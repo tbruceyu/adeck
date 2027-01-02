@@ -253,11 +253,26 @@ final class TabGroupTabsStore: ObservableObject {
         rebuild()
     }
 
+    /// True when any live surface in `controller` has an unseen normal Agent
+    /// completion (either from a hook-tracked session or an OSC `turnComplete`
+    /// notification).
+    static func hasUnseenCompletion(for controller: BaseTerminalController?) -> Bool {
+        guard let controller else { return false }
+        return controller.surfaceTree.contains { surface in
+            !surface.processExited && (
+                surface.unseenAgentCompletion
+                    || AdeckHUDManager.shared.hasUnseenCompletion(forSurfaceId: surface.id.uuidString)
+            )
+        }
+    }
+
     /// Fast-path selection update for tab switching.
     ///
     /// When the set and order of live windows in this group already match `tabs`,
-    /// updates only the `isSelected` flag on the previous and next tab in O(1)
-    /// without tearing down observers or scanning agent/SSH metadata across all tabs.
+    /// updates only the `isSelected` flag (plus live alert flags on the target
+    /// tab so cleared bell/completion/attention dots vanish on frame 0 without
+    /// waiting for the 60ms debounced rebuild) in O(1) without tearing down
+    /// observers or scanning agent/SSH metadata across all tabs.
     /// Falls back to a full `rebuild(assumingSelected:)` only when the tab topology
     /// actually changed (e.g., new tab, closed tab, reordered tab, or initial build).
     func prepareSelection(targetWindow: NSWindow) {
@@ -274,12 +289,30 @@ final class TabGroupTabsStore: ObservableObject {
             // Preserve any pending debounced or visibility-deferred rebuild
             // (e.g. a recent `cd`/title update) so directory-grouped visual
             // ordering does not go stale.
+            let oldTarget = tabs.first(where: { $0.id == targetID })
+            let targetController = (
+                oldTarget?.hasBell == true
+                    || oldTarget?.hasAgentAttention == true
+                    || oldTarget?.hasUnseenAgentCompletion == true
+            ) ? (targetWindow.windowController as? BaseTerminalController) : nil
+            let liveTargetHasBell = (oldTarget?.hasBell == true)
+                ? (targetController?.bell ?? false)
+                : false
+            let liveTargetHasAttention = (oldTarget?.hasAgentAttention == true)
+                ? (targetController?.hasAgentAttention ?? false)
+                : false
+            let liveTargetHasUnseenCompletion = (oldTarget?.hasUnseenAgentCompletion == true)
+                ? Self.hasUnseenCompletion(for: targetController)
+                : false
 
             if selectedWindowID == targetID,
                let idx = tabs.firstIndex(where: { $0.id == targetID }),
-               tabs[idx].isSelected {
-                // Already synced to this exact selection (e.g., `select(_:)` already ran
-                // right before `windowDidBecomeKey` fired).
+               tabs[idx].isSelected,
+               tabs[idx].hasBell == liveTargetHasBell,
+               tabs[idx].hasAgentAttention == liveTargetHasAttention,
+               tabs[idx].hasUnseenAgentCompletion == liveTargetHasUnseenCompletion {
+                // Already synced to this exact selection and alert state (e.g.,
+                // `select(_:)` already ran right before `windowDidBecomeKey` fired).
                 return
             }
 
@@ -287,15 +320,21 @@ final class TabGroupTabsStore: ObservableObject {
             var changed = false
             for i in updated.indices {
                 let shouldSelect = updated[i].id == targetID
-                if updated[i].isSelected != shouldSelect {
-                    let old = updated[i]
+                let old = updated[i]
+                let nextHasBell = shouldSelect ? liveTargetHasBell : old.hasBell
+                let nextHasAttention = shouldSelect ? liveTargetHasAttention : old.hasAgentAttention
+                let nextHasUnseenCompletion = shouldSelect ? liveTargetHasUnseenCompletion : old.hasUnseenAgentCompletion
+                if old.isSelected != shouldSelect
+                    || old.hasBell != nextHasBell
+                    || old.hasAgentAttention != nextHasAttention
+                    || old.hasUnseenAgentCompletion != nextHasUnseenCompletion {
                     updated[i] = WindowTabsModel.Tab(
                         id: old.id,
                         title: old.title,
                         surfaceTitles: old.surfaceTitles,
                         isSelected: shouldSelect,
-                        hasBell: old.hasBell,
-                        hasAgentAttention: old.hasAgentAttention,
+                        hasBell: nextHasBell,
+                        hasAgentAttention: nextHasAttention,
                         tabColor: old.tabColor,
                         window: old.window,
                         pwd: old.pwd,
@@ -305,7 +344,7 @@ final class TabGroupTabsStore: ObservableObject {
                         remotePromptDirectory: old.remotePromptDirectory,
                         agentSessionTitle: old.agentSessionTitle,
                         agentExecutionStatus: old.agentExecutionStatus,
-                        hasUnseenAgentCompletion: old.hasUnseenAgentCompletion,
+                        hasUnseenAgentCompletion: nextHasUnseenCompletion,
                         agentSource: old.agentSource,
                         isVisualAgent: old.isVisualAgent
                     )
@@ -402,6 +441,10 @@ final class TabGroupTabsStore: ObservableObject {
                         .sink { [weak self] _ in Task { @MainActor in self?.scheduleRebuild() } }
                         .store(in: &controllerCancellables)
                     surface.$title
+                        .dropFirst()
+                        .sink { [weak self] _ in Task { @MainActor in self?.scheduleRebuild() } }
+                        .store(in: &controllerCancellables)
+                    surface.$unseenAgentCompletion
                         .dropFirst()
                         .sink { [weak self] _ in Task { @MainActor in self?.scheduleRebuild() } }
                         .store(in: &controllerCancellables)
@@ -519,10 +562,7 @@ final class TabGroupTabsStore: ObservableObject {
                     deferredWorkingDirectory: terminalController?.deferredWorkingDirectory
                 )
             }()
-            let resolvedHasUnseenCompletion = controller?.surfaceTree.contains { surface in
-                !surface.processExited
-                    && AdeckHUDManager.shared.hasUnseenCompletion(forSurfaceId: surface.id.uuidString)
-            } ?? false
+            let resolvedHasUnseenCompletion = Self.hasUnseenCompletion(for: controller)
             return WindowTabsModel.Tab(
                 id: ObjectIdentifier(w),
                 title: resolvedTitle,
@@ -647,10 +687,7 @@ final class TabGroupTabsStore: ObservableObject {
                     )
                 }
             )
-            let resolvedHasUnseenCompletion = liveSurfaces.contains { surface in
-                !surface.processExited
-                    && AdeckHUDManager.shared.hasUnseenCompletion(forSurfaceId: surface.id.uuidString)
-            }
+            let resolvedHasUnseenCompletion = Self.hasUnseenCompletion(for: controller)
             if resolvedTabAgentTitle != tab.agentSessionTitle
                 || resolvedTabAgentSource != tab.agentSource
                 || resolvedIsVisualAgent != tab.isVisualAgent

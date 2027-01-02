@@ -495,6 +495,7 @@ final class WindowTabsModel: ObservableObject {
         // Sync selection on the shared store in O(1) and reparent the single shared
         // left/right chrome views into the destination window before ordering front.
         if let targetController {
+            targetController.acknowledgeVisibleTabAlertsForViewing(assumingActiveApp: true)
             _ = targetController.tabsModel?.prepareForPresentation(selectedWindow: tab.window)
             TabGroupChromeCoordinatorRegistry.shared.activate(controller: targetController, in: tab.window)
             targetController.markPendingExplicitTabSwitchFocus()
@@ -741,7 +742,8 @@ enum TabRailCompactMetrics {
     ) -> NSColor? {
         if hasAgentAttention { return TabRailAdaptiveColor.attentionRedNSColor }
         if agentExecutionStatus == .waiting { return TabRailAdaptiveColor.waitingOrangeNSColor }
-        if hasBell || hasUnseenAgentCompletion { return TabRailAdaptiveColor.bellNSColor }
+        if hasUnseenAgentCompletion { return TabRailAdaptiveColor.runningGreenNSColor }
+        if hasBell { return TabRailAdaptiveColor.bellNSColor }
         if agentExecutionStatus == .working { return TabRailAdaptiveColor.runningGreenNSColor }
         if let tabDisplayColor { return tabDisplayColor }
         return nil
@@ -4340,7 +4342,13 @@ private struct TabRow: View {
                         .frame(width: 6.5, height: 6.5)
                         .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.2))
                         .offset(x: -2, y: 1.5)
-                case .unseenOrBell:
+                case .completed:
+                    Circle()
+                        .fill(TabRailAdaptiveColor.runningGreenColor)
+                        .frame(width: 6.5, height: 6.5)
+                        .overlay(Circle().stroke(Color(nsColor: .underPageBackgroundColor), lineWidth: 1.2))
+                        .offset(x: -2, y: 1.5)
+                case .bell:
                     Circle()
                         .fill(TabRailAdaptiveColor.bellColor)
                         .frame(width: 6.5, height: 6.5)
@@ -4654,7 +4662,8 @@ private struct TabRow: View {
     /// High-priority notification dots that take precedence over residency icons.
     private var priorityAttentionDotColor: Color? {
         if tab.hasAgentAttention { return TabRailAdaptiveColor.attentionRedColor }
-        if tab.hasBell || tab.hasUnseenAgentCompletion { return TabRailAdaptiveColor.bellColor }
+        if tab.hasUnseenAgentCompletion { return TabRailAdaptiveColor.runningGreenColor }
+        if tab.hasBell { return TabRailAdaptiveColor.bellColor }
         return nil
     }
 }

@@ -1102,6 +1102,41 @@ class BaseTerminalController: NSWindowController,
         syncSurfaceTreeOcclusionState()
     }
 
+    /// Synchronously clears unseen per-tab status indicators (`bell`, OSC
+    /// `unseenAgentCompletion`, `AgentAttentionCenter`, and hook-tracked
+    /// `hasUnseenCompletion`) for all visible surfaces in this tab when the user
+    /// explicitly selects or views this tab (including Visual Agent and split panes).
+    func acknowledgeVisibleTabAlertsForViewing(assumingActiveApp: Bool = false) {
+        guard let window else { return }
+        let isBotCoveringTerminal = AdeckDaemonRailWorkspaceStore.shared.presentedConversationID(for: window) != nil
+            && AdeckDaemonRailWorkspaceStore.shared.isPresentingGraphicalOnly(for: window)
+        guard !isBotCoveringTerminal, !isTerminalCoveredByToolTab else { return }
+
+        let liveSurfaces = Array(surfaceTree)
+        guard !liveSurfaces.isEmpty else { return }
+
+        for surface in liveSurfaces {
+            surface.clearUnseenAlertsForViewing()
+        }
+        if bell {
+            bell = false
+            NotificationCenter.default.post(
+                name: .terminalWindowBellDidChangeNotification,
+                object: self,
+                userInfo: [Notification.Name.terminalWindowHasBellKey: false]
+            )
+        }
+
+        let surfaceIds = liveSurfaces.map { $0.id.uuidString }
+        let activeSurfaceID = (focusedSurface ?? liveSurfaces.first)?.id.uuidString
+        AdeckHUDManager.shared.updateTerminalFocus(
+            focusedSurfaceId: activeSurfaceID,
+            surfaceIds: surfaceIds,
+            visibleSurfaceIds: surfaceIds,
+            forceActiveApp: assumingActiveApp
+        )
+    }
+
     /// Update all surfaces with the focus state. This ensures that libghostty has an accurate view about
     /// what surface is focused. This must be called whenever a surface OR window changes focus.
     func syncFocusToSurfaceTree() {
@@ -1126,10 +1161,29 @@ class BaseTerminalController: NSWindowController,
             : nil
         let isBotCoveringTerminal = presentingBotID != nil
             && AdeckDaemonRailWorkspaceStore.shared.isPresentingGraphicalOnly(for: window)
-        let activeFocusSurface = (isKeyWindow && !isBotCoveringTerminal)
-            ? (newlyFocused ?? focusedSurface)
+        let isViewingTabContent = isKeyWindow && !isBotCoveringTerminal && !terminalHiddenBehindOverlay
+        let hadPendingTabAlerts = isViewingTabContent && NSApp.isActive && (
+            bell || hasAgentAttention || TabGroupTabsStore.hasUnseenCompletion(for: self)
+        )
+
+        if isViewingTabContent && NSApp.isActive {
+            for surfaceView in surfaceTree {
+                surfaceView.clearUnseenAlertsForViewing()
+            }
+            if bell {
+                bell = false
+                NotificationCenter.default.post(
+                    name: .terminalWindowBellDidChangeNotification,
+                    object: self,
+                    userInfo: [Notification.Name.terminalWindowHasBellKey: false]
+                )
+            }
+        }
+
+        let activeFocusSurface = isViewingTabContent
+            ? (newlyFocused ?? focusedSurface ?? surfaceTree.first)
             : nil
-        let visibleIds = (isKeyWindow && !isBotCoveringTerminal)
+        let visibleIds = isViewingTabContent
             ? surfaceTree.map { $0.id.uuidString }
             : []
         AdeckHUDManager.shared.updateTerminalFocus(
@@ -1139,6 +1193,9 @@ class BaseTerminalController: NSWindowController,
         )
         if isKeyWindow {
             AdeckHUDManager.shared.updateVisibleBotConversation(id: presentingBotID)
+        }
+        if hadPendingTabAlerts, let window {
+            (self as? TerminalController)?.tabsModel?.prepareForPresentation(selectedWindow: window)
         }
 
         if let newlyFocused {

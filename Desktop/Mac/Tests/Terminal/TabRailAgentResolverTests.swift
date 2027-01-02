@@ -108,17 +108,28 @@ struct TabRailAgentResolverTests {
                 tabColor: .blue
             ) == .attention
         )
-        // 2. Unseen completion / BEL beats working
+        // 2. Unseen normal Agent completion beats BEL and working (green corner dot)
+        #expect(
+            TabRailVisualStatus.resolve(
+                hasAgentAttention: false,
+                hasBell: true,
+                hasUnseenAgentCompletion: true,
+                executionStatus: .working,
+                residencyState: .live,
+                tabColor: .none
+            ) == .completed
+        )
         #expect(
             TabRailVisualStatus.resolve(
                 hasAgentAttention: false,
                 hasBell: false,
                 hasUnseenAgentCompletion: true,
-                executionStatus: .working,
+                executionStatus: nil,
                 residencyState: .live,
                 tabColor: .none
-            ) == .unseenOrBell
+            ) == .completed
         )
+        // 3. Plain terminal BEL (yellow/amber corner dot) beats working
         #expect(
             TabRailVisualStatus.resolve(
                 hasAgentAttention: false,
@@ -127,7 +138,7 @@ struct TabRailAgentResolverTests {
                 executionStatus: nil,
                 residencyState: .live,
                 tabColor: .none
-            ) == .unseenOrBell
+            ) == .bell
         )
         // 3. Working drives orbital ring
         #expect(
@@ -357,6 +368,79 @@ struct TabRailAgentResolverTests {
         #expect(badge.cornerDotFrameForTesting.midX < badge.iconFrameForTesting.midX)
         #expect(badge.terminalStampFrameForTesting.midX > badge.iconFrameForTesting.midX)
         #expect(!badge.cornerDotFrameForTesting.intersects(badge.terminalStampFrameForTesting))
+
+        // 4b. Unseen normal Agent completion renders a bottom-left GREEN dot;
+        //     plain terminal BEL renders a bottom-left YELLOW dot.
+        let completedVisualAgent = WindowTabsModel.Tab(
+            id: ObjectIdentifier(window),
+            title: "Finished refactoring",
+            surfaceTitles: [],
+            isSelected: false,
+            hasBell: true,
+            hasAgentAttention: false,
+            tabColor: .none,
+            window: window,
+            pwd: "/tmp/adeck",
+            hasUnseenAgentCompletion: true,
+            agentSource: "antigravity",
+            isVisualAgent: true
+        )
+        rowCell.configure(
+            tab: completedVisualAgent,
+            groupColor: nil,
+            shortcutHint: nil,
+            isIndented: true,
+            isSubGroup: false,
+            isSelected: false,
+            isHovered: false,
+            insets: .init(),
+            spinnerFrameIndex: 0,
+            onClose: {}
+        )
+        rowCell.layoutSubtreeIfNeeded()
+        #expect(badge.visualStatus == .completed)
+        #expect(badge.isShowingCornerDotForTesting)
+        #expect(!badge.isShowingWorkingDotsForTesting)
+        var expectedGreen: CGColor?
+        badge.effectiveAppearance.performAsCurrentDrawingAppearance {
+            expectedGreen = TabRailAdaptiveColor.runningGreenNSColor.cgColor
+        }
+        #expect(badge.cornerDotBackgroundColorForTesting == expectedGreen)
+
+        let bellTerminal = WindowTabsModel.Tab(
+            id: ObjectIdentifier(window),
+            title: "xcodebuild test",
+            surfaceTitles: [],
+            isSelected: false,
+            hasBell: true,
+            hasAgentAttention: false,
+            tabColor: .none,
+            window: window,
+            pwd: "/tmp/adeck",
+            hasUnseenAgentCompletion: false,
+            agentSource: nil,
+            isVisualAgent: false
+        )
+        rowCell.configure(
+            tab: bellTerminal,
+            groupColor: nil,
+            shortcutHint: nil,
+            isIndented: true,
+            isSubGroup: false,
+            isSelected: false,
+            isHovered: false,
+            insets: .init(),
+            spinnerFrameIndex: 0,
+            onClose: {}
+        )
+        rowCell.layoutSubtreeIfNeeded()
+        #expect(badge.visualStatus == .bell)
+        #expect(badge.isShowingCornerDotForTesting)
+        var expectedYellow: CGColor?
+        badge.effectiveAppearance.performAsCurrentDrawingAppearance {
+            expectedYellow = TabRailAdaptiveColor.bellNSColor.cgColor
+        }
+        #expect(badge.cornerDotBackgroundColorForTesting == expectedYellow)
 
         // 5. Hibernated Terminal-mode Cursor tab preserves brand + >_ stamp AND bottom-left moon symbol
         let hibernatedCursor = WindowTabsModel.Tab(

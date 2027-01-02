@@ -936,4 +936,41 @@ final class AgentStatusPresentationPolicyTests: XCTestCase {
         XCTAssertEqual(orderedAfterTick, [keyA, keyB])
         XCTAssertEqual(manager.appState.sessions[keyA]?.lastUserPromptAt, promptA)
     }
+
+    @MainActor
+    func testUpdateTerminalFocusClearsUnseenCompletionWithVisibleSurfacesAndForceActiveApp() {
+        let manager = AdeckHUDManager.shared
+        let surfaceID = "SURF-FORCE-CLEAR-\(UUID().uuidString)"
+        let sessionID = "antigravity-force-clear-\(UUID().uuidString)"
+        defer {
+            manager.appState.sessions.removeValue(forKey: sessionID)
+            manager.updateTerminalFocus(
+                focusedSurfaceId: nil,
+                surfaceIds: [surfaceID],
+                visibleSurfaceIds: []
+            )
+        }
+
+        var session = SessionSnapshot()
+        session.source = "antigravity"
+        session.adeckSurfaceId = surfaceID
+        session.status = .idle
+        session.turnEndedAt = Date(timeIntervalSince1970: 3_000)
+        manager.appState.sessions[sessionID] = session
+
+        XCTAssertTrue(manager.appState.hasUnseenCompletion(forSurfaceId: surfaceID))
+
+        // Even when focusedSurfaceId is nil (e.g. a Visual Agent overlay hiding
+        // the underlying terminal) and NSApp.isActive has not flipped yet during
+        // an explicit click, `forceActiveApp: true` + `visibleSurfaceIds` must
+        // synchronously mark the completion viewed.
+        manager.updateTerminalFocus(
+            focusedSurfaceId: nil,
+            surfaceIds: [surfaceID],
+            visibleSurfaceIds: [surfaceID],
+            forceActiveApp: true
+        )
+
+        XCTAssertFalse(manager.appState.hasUnseenCompletion(forSurfaceId: surfaceID))
+    }
 }

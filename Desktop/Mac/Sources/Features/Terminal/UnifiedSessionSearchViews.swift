@@ -54,7 +54,13 @@ struct UnifiedSessionIdentityBadge: View {
                         .frame(width: 6, height: 6)
                         .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.2))
                         .offset(x: -2, y: 1.5)
-                } else if status == .unseenOrBell {
+                } else if status == .completed {
+                    Circle()
+                        .fill(TabRailAdaptiveColor.runningGreenColor)
+                        .frame(width: 6, height: 6)
+                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.2))
+                        .offset(x: -2, y: 1.5)
+                } else if status == .bell {
                     Circle()
                         .fill(TabRailAdaptiveColor.bellColor)
                         .frame(width: 6, height: 6)

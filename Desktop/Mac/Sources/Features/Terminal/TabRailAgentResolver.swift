@@ -11,8 +11,10 @@ import Foundation
 enum TabRailVisualStatus: Equatable, Sendable {
     /// Waiting for user approval or input (bottom-left red corner dot).
     case attention
-    /// Unseen background Agent completion or terminal BEL (bottom-left yellow/amber corner dot).
-    case unseenOrBell
+    /// Unseen background Agent normal completion (bottom-left green corner dot).
+    case completed
+    /// Unseen terminal BEL notification (bottom-left yellow/amber corner dot).
+    case bell
     /// Actively thinking or running tools (calm 3-dot whisper wave directly below icon).
     case working
     /// Idle Agent tab sleeping with reclaimed PTY resources (dimmed icon + bottom-left indigo moon badge).
@@ -35,8 +37,11 @@ enum TabRailVisualStatus: Equatable, Sendable {
         if hasAgentAttention || executionStatus == .waiting {
             return .attention
         }
-        if hasBell || hasUnseenAgentCompletion {
-            return .unseenOrBell
+        if hasUnseenAgentCompletion {
+            return .completed
+        }
+        if hasBell {
+            return .bell
         }
         if executionStatus == .working {
             return .working

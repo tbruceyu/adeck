@@ -1212,6 +1212,16 @@ class AppDelegate: NSObject,
                 undoManager.enableUndoRegistration()
             }
         }
+
+        // Re-sync active window focus and synchronously clear any unseen tab
+        // alerts that arrived while Adeck was in the background (`didResignActive`
+        // cleared `AdeckHUDManager`'s active surface tracking).
+        if let keyWindow = NSApp.keyWindow,
+           let controller = keyWindow.windowController as? BaseTerminalController {
+            controller.acknowledgeVisibleTabAlertsForViewing(assumingActiveApp: true)
+            (controller as? TerminalController)?.tabsModel?.prepareForPresentation(selectedWindow: keyWindow)
+            controller.syncFocusToSurfaceTree()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
