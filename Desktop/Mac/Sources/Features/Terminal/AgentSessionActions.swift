@@ -1084,6 +1084,40 @@ enum AgentSessionActions {
         enqueuePromptAction(for: surface) { targetSurface in
             guard let model = targetSurface.surfaceModel else { return }
 
+            let moveCursor: (Int, Int) async -> Bool = { from, to in
+                let delta = to - from
+                let steps = abs(delta)
+                let arrowKey: Ghostty.Input.Key = delta >= 0 ? .arrowDown : .arrowUp
+                for step in 0..<steps {
+                    if step > 0 {
+                        try? await Task.sleep(for: .milliseconds(28))
+                        guard !targetSurface.processExited else { return false }
+                    }
+                    model.sendKeyEvent(.init(key: arrowKey))
+                }
+                if steps > 0 {
+                    try? await Task.sleep(for: .milliseconds(48))
+                    guard !targetSurface.processExited else { return false }
+                }
+                return true
+            }
+
+            let waitForScreenTransition: (String) async -> Bool = { previousScreen in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !targetSurface.processExited else { return false }
+                for _ in 0..<5 {
+                    let currentScreen = targetSurface.visibleContentsSnapshot() ?? ""
+                    if currentScreen != previousScreen {
+                        // Allow one extra paint frame for Ink/TUI to finish drawing options.
+                        try? await Task.sleep(for: .milliseconds(60))
+                        return !targetSurface.processExited
+                    }
+                    try? await Task.sleep(for: .milliseconds(65))
+                    guard !targetSurface.processExited else { return false }
+                }
+                return !targetSurface.processExited
+            }
+
             for (qIdx, answer) in answers.enumerated() {
                 guard !targetSurface.processExited else { return }
 
@@ -1109,24 +1143,6 @@ enum AgentSessionActions {
                     currentIndex = 0
                     freeTextIndex = max(0, answer.optionCount)
                     freeTextLabel = "Other"
-                }
-
-                let moveCursor: (Int, Int) async -> Bool = { from, to in
-                    let delta = to - from
-                    let steps = abs(delta)
-                    let arrowKey: Ghostty.Input.Key = delta >= 0 ? .arrowDown : .arrowUp
-                    for step in 0..<steps {
-                        if step > 0 {
-                            try? await Task.sleep(for: .milliseconds(28))
-                            guard !targetSurface.processExited else { return false }
-                        }
-                        model.sendKeyEvent(.init(key: arrowKey))
-                    }
-                    if steps > 0 {
-                        try? await Task.sleep(for: .milliseconds(48))
-                        guard !targetSurface.processExited else { return false }
-                    }
-                    return true
                 }
 
                 let normalizedCustom = answer.customText?
@@ -1159,6 +1175,9 @@ enum AgentSessionActions {
                         try? await Task.sleep(for: .milliseconds(65))
                         guard !targetSurface.processExited else { return }
                         model.sendKeyEvent(.init(key: .enter))
+                    } else if let confirmIdx = AgentTerminalPromptParser.multiSelectConfirmOptionIndex(in: parsedPrompt) {
+                        guard await moveCursor(cursor, confirmIdx) else { return }
+                        model.sendKeyEvent(.init(key: .enter))
                     } else {
                         model.sendKeyEvent(.init(key: .enter))
                     }
@@ -1185,18 +1204,35 @@ enum AgentSessionActions {
                 }
 
                 if qIdx + 1 < answers.count {
-                    try? await Task.sleep(for: .milliseconds(190))
+                    guard await waitForScreenTransition(screen) else { return }
                 }
             }
 
-            // If the TUI transitioned to a final multi-question Review/Submit
-            // confirmation view, confirm once with Enter to submit all answers.
-            try? await Task.sleep(for: .milliseconds(220))
-            guard !targetSurface.processExited else { return }
-            let finalScreen = targetSurface.visibleContentsSnapshot() ?? ""
-            if case .review(_, let canSubmitAll, _) = AgentTerminalPromptParser.parse(viewportText: finalScreen)?.kind,
-               canSubmitAll {
-                model.sendKeyEvent(.init(key: .enter))
+            // Poll briefly for a final multi-question Review/Submit confirmation screen
+            // (e.g. Claude Code's `Submit` tab with `1. Submit answers` / `2. Cancel`,
+            // or Antigravity's `[Review]` with `enter Submit All`) and confirm it.
+            try? await Task.sleep(for: .milliseconds(150))
+            for attempt in 0..<8 {
+                guard !targetSurface.processExited else { return }
+                let finalScreen = targetSurface.visibleContentsSnapshot() ?? ""
+                if let submitAction = AgentTerminalPromptParser.finalSubmitAction(in: finalScreen) {
+                    switch submitAction {
+                    case .pressEnter:
+                        model.sendKeyEvent(.init(key: .enter))
+                    case .selectNumberedOption(let targetIndex, let currentIndex):
+                        if targetIndex != currentIndex {
+                            guard await moveCursor(currentIndex, targetIndex) else { return }
+                        }
+                        model.sendKeyEvent(.init(key: .enter))
+                    }
+                    return
+                }
+                // If no interactive prompt remains after the initial paint window
+                // (e.g. a single-question picker already auto-submitted), stop early.
+                if attempt >= 2 && AgentTerminalPromptParser.parse(viewportText: finalScreen) == nil {
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
         return true

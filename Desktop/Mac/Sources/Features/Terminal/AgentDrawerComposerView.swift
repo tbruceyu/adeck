@@ -385,6 +385,18 @@ struct AgentTerminalPrompt: Equatable {
 enum AgentTerminalPromptParser {
     private static let cursorCharacters: Set<Character> = ["❯", "›", "▸", ">", "●"]
 
+    /// Action required to auto-confirm a multi-question TUI's final Review/Submit
+    /// confirmation screen after all individual questions have been answered.
+    enum FinalSubmitAction: Equatable, Sendable {
+        /// A Review screen (e.g. Antigravity `[Review]` with `enter Submit All`)
+        /// where a single Enter confirms and submits all answers.
+        case pressEnter
+        /// A numbered confirmation menu (e.g. Claude Code's `Submit` tab showing
+        /// `1. Submit answers` / `2. Cancel`) where moving the cursor to
+        /// `targetIndex` and pressing Enter submits all answers.
+        case selectNumberedOption(targetIndex: Int, currentIndex: Int)
+    }
+
     static func parse(viewportText: String, expectingReview: Bool = false) -> AgentTerminalPrompt? {
         let rawLines = viewportText
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -558,7 +570,9 @@ enum AgentTerminalPromptParser {
                   combinedFooterLower.contains("enter to confirm")
                     || combinedFooterLower.contains("esc to cancel")
                     || combinedFooterLower.contains("enter select")
-                    || combinedFooterLower.contains("enter to select") {
+                    || combinedFooterLower.contains("enter to select")
+                    || combinedFooterLower.contains("enter submit")
+                    || combinedFooterLower.contains("enter to submit") {
             selectedIndex = 0
         } else {
             return nil
@@ -752,6 +766,124 @@ enum AgentTerminalPromptParser {
         return nil
     }
 
+    /// Detects whether `viewportText` is showing a final multi-question Review or
+    /// Submit confirmation screen (such as Antigravity's `[Review]` with
+    /// `enter Submit All` or Claude Code's `Submit` tab with `1. Submit answers`
+    /// / `2. Cancel`) and returns the exact keystroke action needed to submit.
+    static func finalSubmitAction(in viewportText: String) -> FinalSubmitAction? {
+        guard let prompt = parse(viewportText: viewportText) else { return nil }
+        switch prompt.kind {
+        case .review(_, let canSubmitAll, _):
+            return canSubmitAll ? .pressEnter : nil
+
+        case .numberedChoice(let options, let selectedIndex):
+            // Never treat an ordinary question page (free-text "Other" / "Type something"
+            // option or multi-select checkboxes) as a final submit confirmation screen.
+            guard !options.isEmpty,
+                  !options.contains(where: \.opensFreeTextInput),
+                  !options.contains(where: { $0.isChecked != nil }) else {
+                return nil
+            }
+
+            let headerLower = ([prompt.title] + prompt.details)
+                .joined(separator: " ")
+                .lowercased()
+            let hasCancelOrBackOption = options.contains { isCancelOrBackOptionLabel($0.label) }
+
+            for (idx, option) in options.enumerated() {
+                let normalized = normalizeConfirmationOptionLabel(option.label)
+                if isExplicitFinalSubmitLabel(normalized) {
+                    return .selectNumberedOption(targetIndex: idx, currentIndex: selectedIndex)
+                }
+                if isShortFinalSubmitLabel(normalized),
+                   options.count <= 3,
+                   hasCancelOrBackOption
+                    || headerLower.contains("submit")
+                    || headerLower.contains("review")
+                    || headerLower.contains("✓") {
+                    return .selectNumberedOption(targetIndex: idx, currentIndex: selectedIndex)
+                }
+            }
+            return nil
+
+        case .yesNo:
+            return nil
+        }
+    }
+
+    /// Returns the index of a trailing action row (such as `"Next"` or `"Submit"`)
+    /// in a multi-select numbered prompt when the CLI requires selecting that row
+    /// with Enter to advance rather than pressing Enter on a checkbox item.
+    static func multiSelectConfirmOptionIndex(in prompt: AgentTerminalPrompt?) -> Int? {
+        guard case let .numberedChoice(options, _)? = prompt?.kind,
+              options.contains(where: { $0.isChecked != nil }) else {
+            return nil
+        }
+        return options.lastIndex { option in
+            guard option.isChecked == nil, !option.opensFreeTextInput else { return false }
+            let normalized = normalizeConfirmationOptionLabel(option.label)
+            return normalized == "next"
+                || normalized == "continue"
+                || normalized == "done"
+                || normalized == "confirm"
+                || normalized == "submit"
+                || isExplicitFinalSubmitLabel(normalized)
+        }
+    }
+
+    private static func normalizeConfirmationOptionLabel(_ label: String) -> String {
+        label
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".…!。！"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    private static func isExplicitFinalSubmitLabel(_ normalized: String) -> Bool {
+        switch normalized {
+        case "submit answers",
+             "submit answer",
+             "submit all",
+             "submit all answers",
+             "submit response",
+             "submit responses",
+             "confirm & submit",
+             "confirm and submit",
+             "confirm answers",
+             "提交回答",
+             "提交答案",
+             "提交全部",
+             "确认提交":
+            return true
+        default:
+            return normalized.hasPrefix("submit answers")
+                || normalized.hasPrefix("submit all")
+        }
+    }
+
+    private static func isShortFinalSubmitLabel(_ normalized: String) -> Bool {
+        normalized == "submit" || normalized == "提交"
+    }
+
+    private static func isCancelOrBackOptionLabel(_ label: String) -> Bool {
+        let normalized = normalizeConfirmationOptionLabel(label)
+        switch normalized {
+        case "cancel",
+             "back",
+             "go back",
+             "edit",
+             "edit answers",
+             "review",
+             "discard",
+             "取消",
+             "返回",
+             "修改":
+            return true
+        default:
+            return normalized.hasPrefix("cancel") || normalized.hasPrefix("go back")
+        }
+    }
+
     private static func parseYesNoPrompt(from lines: [String]) -> AgentTerminalPrompt? {
         guard let lastLine = lines.last?.trimmingCharacters(in: .whitespaces), !lastLine.isEmpty else {
             return nil
@@ -817,6 +949,7 @@ enum AgentTerminalPromptParser {
         let hasEnterAction = lower.contains("enter select")
             || lower.contains("enter confirm")
             || lower.contains("enter submit")
+            || lower.contains("enter to submit")
             || lower.contains("enter to select")
             || lower.contains("space toggle")
         let hasEscapeOrReview = lower.contains("esc skip")

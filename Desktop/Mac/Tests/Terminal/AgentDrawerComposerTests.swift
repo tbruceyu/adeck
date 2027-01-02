@@ -317,6 +317,76 @@ struct AgentDrawerComposerTests {
     }
 
     @Test
+    func detectsClaudeMultiQuestionFinalSubmitScreenAndIgnoresNormalPrompts() {
+        let claudeSubmitViewport = """
+        ────────────────────────────────────────────────────────────────────
+        Ask   落地平台 ✓   执行方式 ✓   上下文 ✓   持久化 ✓   Submit
+
+        落地平台: 先做 macOS（推荐）
+        执行方式: 两者结合
+        上下文: 自动带最近上下文（推荐）
+        持久化: 临时但可重试（推荐）
+
+        ❯ 1. Submit answers
+          2. Cancel
+
+        ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+        """
+
+        #expect(
+            AgentTerminalPromptParser.finalSubmitAction(in: claudeSubmitViewport)
+                == .selectNumberedOption(targetIndex: 0, currentIndex: 0)
+        )
+
+        // If cursor is currently on Cancel, finalSubmitAction reports currentIndex = 1
+        // so the runner moves up to Submit answers before pressing Enter.
+        let claudeCursorOnCancel = claudeSubmitViewport
+            .replacingOccurrences(of: "❯ 1. Submit answers", with: "  1. Submit answers")
+            .replacingOccurrences(of: "  2. Cancel", with: "❯ 2. Cancel")
+        #expect(
+            AgentTerminalPromptParser.finalSubmitAction(in: claudeCursorOnCancel)
+                == .selectNumberedOption(targetIndex: 0, currentIndex: 1)
+        )
+
+        // Antigravity Review screen still returns .pressEnter.
+        let agyReviewViewport = """
+        ────────────────────────────────────────────────────────
+        [Review]
+        1. Scope: Visual Agent Prompts
+
+          enter Submit All · ctrl+r Back
+        """
+        #expect(AgentTerminalPromptParser.finalSubmitAction(in: agyReviewViewport) == .pressEnter)
+
+        // Ordinary question prompts (with Type something / Other) must NEVER trigger auto-submit.
+        let normalQuestionViewport = """
+        ────────────────────────────────────────────────────────
+        Ask   落地平台   执行方式   上下文   持久化   Submit
+
+        这个 BTW 侧聊功能先做哪个平台？
+
+        ❯ 1. 先做 macOS（推荐）
+          2. macOS + iOS 一起做
+          3. Type something.
+
+        ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+        """
+        #expect(AgentTerminalPromptParser.finalSubmitAction(in: normalQuestionViewport) == nil)
+
+        // Ordinary tool approval / switch-model dialogs must NEVER trigger auto-submit.
+        let approvalViewport = """
+        ──────────────────────────
+        Do you want to proceed?
+        ❯ 1. Yes
+          2. Yes, and don't ask again
+          3. Type here to tell Claude what to change
+
+        Enter to confirm · Esc to cancel
+        """
+        #expect(AgentTerminalPromptParser.finalSubmitAction(in: approvalViewport) == nil)
+    }
+
+    @Test
     func loadsClaudeSettingsAndGatewayModelsCatalog() throws {
         let tempHome = FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-drawer-claude-\(UUID().uuidString)", isDirectory: true)
