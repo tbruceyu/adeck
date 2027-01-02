@@ -196,21 +196,29 @@ public struct ChannelAgentLaunchRequest: Sendable {
 
 public struct ChannelTerminalQuestionAnswer: Equatable, Sendable {
     public let optionIndices: [Int]
+    public let selectedLabels: [String]
     public let customText: String?
     public let isMultiSelect: Bool
     public let optionCount: Int
 
     public init(
         optionIndices: [Int],
+        selectedLabels: [String] = [],
         customText: String? = nil,
         isMultiSelect: Bool = false,
         optionCount: Int = 0
     ) {
         self.optionIndices = optionIndices
+        self.selectedLabels = selectedLabels
         self.customText = customText
         self.isMultiSelect = isMultiSelect
         self.optionCount = optionCount
     }
+}
+
+public enum ChannelTerminalQuestionSubmitResult: Equatable, Sendable {
+    case submitted
+    case rejected(code: String)
 }
 
 public enum ChannelRemoteActionOutcome: Sendable {
@@ -241,6 +249,10 @@ public final class ChannelIntegration {
     /// picker (such as Antigravity `ask_question` or non-blocking Claude Code
     /// `AskUserQuestion`) by driving the bound PTY cleanly.
     public var answerTerminalQuestion: ((String, Int, Int, String, String, [ChannelTerminalQuestionAnswer]) -> Bool)?
+    /// Detailed variant of `answerTerminalQuestion` returning a structured
+    /// rejection code (such as `"question_terminal_required"` or
+    /// `"question_prompt_not_visible"`) when safe PTY replay cannot proceed.
+    public var answerTerminalQuestionDetailed: ((String, Int, Int, String, String, [ChannelTerminalQuestionAnswer]) -> ChannelTerminalQuestionSubmitResult)?
     public var closeAgent: ((String, Int, Int) -> Bool)?
     /// Notifies the desktop host that a terminal surface's live conversation was
     /// explicitly reset (e.g. via `/clear`, `/new`, or `/reset`) so it can clear

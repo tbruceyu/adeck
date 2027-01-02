@@ -1937,9 +1937,24 @@ struct RemoteAgentPendingQuestion: Codable, Equatable, Sendable, Identifiable {
 
 struct RemoteTerminalQuestionAnswerPayload: Equatable, Sendable {
     let optionIndices: [Int]
+    let selectedLabels: [String]
     let customText: String?
     let isMultiSelect: Bool
     let optionCount: Int
+
+    init(
+        optionIndices: [Int],
+        selectedLabels: [String] = [],
+        customText: String? = nil,
+        isMultiSelect: Bool = false,
+        optionCount: Int = 0
+    ) {
+        self.optionIndices = optionIndices
+        self.selectedLabels = selectedLabels
+        self.customText = customText
+        self.isMultiSelect = isMultiSelect
+        self.optionCount = optionCount
+    }
 
     var dictionary: [String: Any] {
         var dict: [String: Any] = [
@@ -1947,6 +1962,9 @@ struct RemoteTerminalQuestionAnswerPayload: Equatable, Sendable {
             "is_multi_select": isMultiSelect,
             "option_count": optionCount,
         ]
+        if !selectedLabels.isEmpty {
+            dict["selected_labels"] = selectedLabels
+        }
         if let customText, !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             dict["custom_text"] = customText.trimmingCharacters(in: .whitespacesAndNewlines)
         }

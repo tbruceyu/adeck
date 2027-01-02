@@ -1203,6 +1203,8 @@ private struct CodexThreadDetailView: View {
     @State private var resolvingPromptIDs: Set<String> = []
     @State private var submittingPendingQuestionID: String?
     @State private var submittedPendingQuestionID: String?
+    @State private var pendingQuestionError: String?
+    @State private var pendingQuestionErrorToolID: String?
     @State private var suppressBackgroundDismissUntil: Date = .distantPast
 
     init(
@@ -2679,8 +2681,13 @@ private struct CodexThreadDetailView: View {
                 CodexPendingQuestionCard(
                     pendingQuestion: pendingQuestion,
                     busy: submittingPendingQuestionID == pendingQuestion.tool_id,
+                    errorMessage: pendingQuestionErrorToolID == pendingQuestion.tool_id ? pendingQuestionError : nil,
                     onOpenTerminal: agent.terminal_id.map { tid in
-                        { onOpenTerminal(agent.device_id, tid) }
+                        {
+                            pendingQuestionError = nil
+                            pendingQuestionErrorToolID = nil
+                            onOpenTerminal(agent.device_id, tid)
+                        }
                     }
                 ) { answers in
                     Task { await submitPendingQuestion(pendingQuestion, answers: answers, for: agent) }
@@ -3505,6 +3512,8 @@ private struct CodexThreadDetailView: View {
     ) async {
         guard submittingPendingQuestionID == nil else { return }
         submittingPendingQuestionID = pendingQuestion.tool_id
+        pendingQuestionError = nil
+        pendingQuestionErrorToolID = nil
         do {
             try await observer.answerTerminalQuestion(answers, for: agent)
             actionError = nil
@@ -3515,7 +3524,8 @@ private struct CodexThreadDetailView: View {
             submittingPendingQuestionID = nil
         } catch {
             submittingPendingQuestionID = nil
-            actionError = error.localizedDescription
+            pendingQuestionError = error.localizedDescription
+            pendingQuestionErrorToolID = pendingQuestion.tool_id
             MobileHaptics.error()
         }
     }

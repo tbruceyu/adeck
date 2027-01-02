@@ -838,19 +838,55 @@ final class ChannelCoordinator: ObservableObject {
                 if let customText, customText.utf8.count > 4096 {
                     return .rejected(code: "invalid_agent_answer")
                 }
+                let selectedLabels: [String]
+                if let rawLabels = item["selected_labels"] as? [String] {
+                    selectedLabels = rawLabels
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty && $0.utf8.count <= 1024 }
+                } else {
+                    selectedLabels = []
+                }
                 let isMulti = (item["is_multi_select"] as? Bool) == true
                 let optionCount = (item["option_count"] as? Int)
                     ?? (item["option_count"] as? NSNumber)?.intValue
                     ?? max(0, (sanitizedIndices.max() ?? -1) + 1)
-                guard !sanitizedIndices.isEmpty || (customText?.isEmpty == false) else {
+                guard !sanitizedIndices.isEmpty || !selectedLabels.isEmpty || (customText?.isEmpty == false) else {
                     return .rejected(code: "invalid_agent_answer")
                 }
                 parsedAnswers.append(ChannelTerminalQuestionAnswer(
                     optionIndices: sanitizedIndices,
+                    selectedLabels: selectedLabels,
                     customText: (customText?.isEmpty == false) ? customText : nil,
                     isMultiSelect: isMulti,
                     optionCount: max(0, optionCount)
                 ))
+            }
+            // Prefer native protocol resolution (OpenCode HTTP plugin, Codex
+            // app-server JSON-RPC, or blocking Claude hook) whenever AdeckHUD
+            // already holds a live QuestionRequest for this session.
+            let candidateIDs = [agent.hookSessionID, agent.id, sessionID]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if appState?.answerPendingQuestionForSession(
+                candidateSessionIDs: candidateIDs,
+                answers: parsedAnswers
+            ) == true {
+                return .accepted(delivery: "native_question_resolved")
+            }
+            if let detailedHandler = integration.answerTerminalQuestionDetailed {
+                switch detailedHandler(
+                    agent.coreSurfaceID,
+                    agent.foregroundPID,
+                    agent.agentPID,
+                    agent.source,
+                    agent.hookSessionID ?? agent.id,
+                    parsedAnswers
+                ) {
+                case .submitted:
+                    return .accepted(delivery: "terminal_question_submitted")
+                case .rejected(let code):
+                    return .rejected(code: code)
+                }
             }
             let submitted = integration.answerTerminalQuestion?(
                 agent.coreSurfaceID,

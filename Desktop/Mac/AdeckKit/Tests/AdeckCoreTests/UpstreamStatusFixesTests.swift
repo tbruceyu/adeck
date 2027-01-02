@@ -1478,4 +1478,61 @@ final class UpstreamStatusFixesTests: XCTestCase {
         XCTAssertFalse(state.isSurfaceConversationCleared(surfaceID))
         XCTAssertNotNil(state.sessions["new-local"])
     }
+
+    @MainActor
+    func testNativePendingQuestionResolutionSupportsOpenCodePrefixAndMultiSelectLabels() async throws {
+        XCTAssertTrue(HookEvent.isQuestionToolName("AskQuestion"))
+        XCTAssertTrue(HookEvent.isQuestionToolName("question"))
+        XCTAssertTrue(HookEvent.isQuestionToolName("ask_question"))
+        XCTAssertTrue(HookEvent.isQuestionToolName("AskUserQuestion"))
+        XCTAssertTrue(HookEvent.isQuestionToolName("request_user_input"))
+        XCTAssertTrue(HookEvent.isQuestionToolName("ask_user"))
+        XCTAssertFalse(HookEvent.isQuestionToolName("Bash"))
+
+        let state = AppState()
+        let eventData = try JSONSerialization.data(withJSONObject: [
+            "hook_event_name": "PermissionRequest",
+            "session_id": "opencode-sess-42",
+            "_source": "opencode",
+            "tool_name": "AskUserQuestion",
+            "tool_input": [
+                "questions": [
+                    [
+                        "header": "Targets",
+                        "question": "Select build targets",
+                        "multiSelect": true,
+                        "options": [
+                            ["label": "Debug", "description": "Fast"],
+                            ["label": "Release", "description": "Optimized"],
+                        ],
+                    ]
+                ]
+            ],
+        ])
+        let hookEvent = try XCTUnwrap(HookEvent(from: eventData))
+
+        let responseData: Data = await withCheckedContinuation { continuation in
+            state.handleAskUserQuestion(hookEvent, continuation: continuation)
+            let resolved = state.answerPendingQuestionForSession(
+                candidateSessionIDs: ["sess-42"],
+                answers: [
+                    ChannelTerminalQuestionAnswer(
+                        optionIndices: [0, 1],
+                        selectedLabels: ["Debug", "Release"],
+                        customText: nil,
+                        isMultiSelect: true,
+                        optionCount: 2
+                    )
+                ]
+            )
+            XCTAssertTrue(resolved)
+        }
+
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: responseData) as? [String: Any])
+        let hookOut = try XCTUnwrap(json["hookSpecificOutput"] as? [String: Any])
+        let decision = try XCTUnwrap(hookOut["decision"] as? [String: Any])
+        let updatedInput = try XCTUnwrap(decision["updatedInput"] as? [String: Any])
+        let answerLists = try XCTUnwrap(updatedInput["answerLists"] as? [[String]])
+        XCTAssertEqual(answerLists, [["Debug", "Release"]])
+    }
 }

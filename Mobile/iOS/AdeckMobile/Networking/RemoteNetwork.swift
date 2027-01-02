@@ -275,6 +275,12 @@ struct RemoteAPIError: Error, LocalizedError {
             return String(localized: "The Agent moved or restarted. Return to the Agent list and try again.")
         case "agent_input_rejected":
             return String(localized: "The instruction could not be delivered. Your text has been kept for retrying.")
+        case "question_terminal_required":
+            return String(localized: "This Agent’s interactive prompt needs to be answered directly in Terminal.")
+        case "question_prompt_not_visible":
+            return String(localized: "The interactive prompt is no longer visible in Terminal. Open Terminal to verify or answer.")
+        case "invalid_agent_answer":
+            return String(localized: "Please select an option or enter an answer before submitting.")
         case "agent_launch_failed", "invalid_agent_launch":
             return String(localized: "The Agent could not be started with the selected execution permissions.")
         case "agent_close_failed":

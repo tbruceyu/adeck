@@ -3232,6 +3232,22 @@
         }
       }
     },
+    "Close Search": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭搜索"
+          }
+        }
+      }
+    },
     "Close direction pad": {
       "localizations": {
         "en": {
@@ -5126,6 +5142,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "设备"
+          }
+        }
+      }
+    },
+    "Diff": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diff"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "变更"
           }
         }
       }
@@ -8260,6 +8292,22 @@
         }
       }
     },
+    "Match %lld/%lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match %lld/%lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命中 %lld/%lld"
+          }
+        }
+      }
+    },
     "Max": {
       "localizations": {
         "en": {
@@ -8799,6 +8847,22 @@
         }
       }
     },
+    "Next Match": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Match"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一处命中"
+          }
+        }
+      }
+    },
     "No Agent CLIs detected on this Mac.": {
       "localizations": {
         "en": {
@@ -8974,6 +9038,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有匹配的 Bot 或线程"
+          }
+        }
+      }
+    },
+    "No matching sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到匹配的会话"
           }
         }
       }
@@ -9566,6 +9646,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "前往设置"
+          }
+        }
+      }
+    },
+    "Open Terminal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开终端"
           }
         }
       }
@@ -10214,6 +10311,23 @@
         }
       }
     },
+    "Please select an option or enter an answer before submitting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please select an option or enter an answer before submitting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交前请先选择选项或输入回答。"
+          }
+        }
+      }
+    },
     "Please wait a moment before requesting another code.": {
       "localizations": {
         "en": {
@@ -10326,6 +10440,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "上一张图片"
+          }
+        }
+      }
+    },
+    "Previous Match": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Match"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一处命中"
           }
         }
       }
@@ -11998,6 +12128,22 @@
         }
       }
     },
+    "Running Agents": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running Agents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中 Agent"
+          }
+        }
+      }
+    },
     "Runs: %@": {
       "localizations": {
         "en": {
@@ -12322,6 +12468,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜索模型…"
+          }
+        }
+      }
+    },
+    "Search running agents, Bots & sessions…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search running agents, Bots & sessions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索运行中 Agent、Bots 与会话…"
           }
         }
       }
@@ -13335,22 +13497,6 @@
         }
       }
     },
-    "Show full output": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show full output"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示完整输出"
-          }
-        }
-      }
-    },
     "Show Git diff summary.": {
       "localizations": {
         "en": {
@@ -13479,6 +13625,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看上下文用量分布。"
+          }
+        }
+      }
+    },
+    "Show full output": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show full output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示完整输出"
           }
         }
       }
@@ -15265,6 +15427,23 @@
         }
       }
     },
+    "The interactive prompt is no longer visible in Terminal. Open Terminal to verify or answer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The interactive prompt is no longer visible in Terminal. Open Terminal to verify or answer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端中已找不到该交互提问界面，请打开终端确认或直接作答。"
+          }
+        }
+      }
+    },
     "The operation could not be confirmed. Refresh the terminal list before trying again.": {
       "extractionState": "stale",
       "localizations": {
@@ -15476,6 +15655,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "第三方登录失败，请重试。"
+          }
+        }
+      }
+    },
+    "This Agent’s interactive prompt needs to be answered directly in Terminal.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Agent’s interactive prompt needs to be answered directly in Terminal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 Agent 的交互提问需要在终端中直接回答。"
           }
         }
       }
@@ -16419,6 +16615,22 @@
         }
       }
     },
+    "Try another keyword or switch scope.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try another keyword or switch scope."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换个关键词或切换筛选范围试试。"
+          }
+        }
+      }
+    },
     "Turns": {
       "extractionState": "manual",
       "localizations": {
@@ -16482,6 +16694,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入自定义回答…"
+          }
+        }
+      }
+    },
+    "Type your answer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type your answer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入你的回答"
+          }
+        }
+      }
+    },
+    "Type your answer…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type your answer…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入你的回答…"
           }
         }
       }
@@ -17837,6 +18083,22 @@
         }
       }
     },
+    "now": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "now"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚刚"
+          }
+        }
+      }
+    },
     "or": {
       "localizations": {
         "en": {
@@ -17939,167 +18201,7 @@
         }
       }
     },
-    "−%@": {},
-    "Running Agents": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running Agents"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行中 Agent"
-          }
-        }
-      }
-    },
-    "Diff": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Diff"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "变更"
-          }
-        }
-      }
-    },
-    "Search running agents, Bots & sessions…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search running agents, Bots & sessions…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索运行中 Agent、Bots 与会话…"
-          }
-        }
-      }
-    },
-    "No matching sessions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No matching sessions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未找到匹配的会话"
-          }
-        }
-      }
-    },
-    "Try another keyword or switch scope.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Try another keyword or switch scope."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "换个关键词或切换筛选范围试试。"
-          }
-        }
-      }
-    },
-    "now": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "now"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刚刚"
-          }
-        }
-      }
-    },
-    "Match %lld/%lld": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Match %lld/%lld"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命中 %lld/%lld"
-          }
-        }
-      }
-    },
-    "Previous Match": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Previous Match"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上一处命中"
-          }
-        }
-      }
-    },
-    "Next Match": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Next Match"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下一处命中"
-          }
-        }
-      }
-    },
-    "Close Search": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close Search"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭搜索"
-          }
-        }
-      }
-    }
+    "−%@": {}
   },
   "version": "1.0"
 }

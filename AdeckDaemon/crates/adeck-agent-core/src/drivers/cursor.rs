@@ -644,6 +644,13 @@ fn extract_cursor_tool_input(
     description: Option<&str>,
 ) -> Option<String> {
     if let Some(args) = args {
+        if variant_key == "askQuestionToolCall"
+            && let Ok(full_json) = serde_json::to_string(args)
+            && !full_json.is_empty()
+            && full_json != "{}"
+        {
+            return Some(full_json);
+        }
         if variant_key == "shellToolCall"
             && let Some(cmd) = json_non_empty_str(args, &["command", "cmd"])
         {

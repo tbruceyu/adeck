@@ -813,7 +813,7 @@ pub fn parse_opencode(path: &Path) -> Vec<ToolUseRecord> {
         return Vec::new();
     };
     let Ok(mut stmt) = conn.prepare(
-        "SELECT p.id, p.data, p.time_created \
+        "SELECT p.id, p.message_id, p.data, p.time_created \
          FROM part p \
          WHERE p.session_id = ?1 \
          ORDER BY p.time_created ASC \
@@ -829,10 +829,11 @@ pub fn parse_opencode(path: &Path) -> Vec<ToolUseRecord> {
         let Ok(id) = row.get::<_, String>(0) else {
             continue;
         };
-        let Ok(raw_json) = row.get::<_, String>(1) else {
+        let message_id: String = row.get(1).unwrap_or_default();
+        let Ok(raw_json) = row.get::<_, String>(2) else {
             continue;
         };
-        let time_ms: i64 = row.get(2).unwrap_or(0);
+        let time_ms: i64 = row.get(3).unwrap_or(0);
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
             continue;
         };
@@ -856,7 +857,7 @@ pub fn parse_opencode(path: &Path) -> Vec<ToolUseRecord> {
             .to_ascii_lowercase();
         let status = match raw_status.as_str() {
             "error" | "failed" => "failed",
-            "running" => "running",
+            "running" | "pending" => "running",
             _ => "completed",
         };
         tools.push(ToolUseRecord {
@@ -865,7 +866,7 @@ pub fn parse_opencode(path: &Path) -> Vec<ToolUseRecord> {
             input,
             output,
             status: status.to_string(),
-            turn_id: None,
+            turn_id: (!message_id.is_empty()).then_some(message_id),
             timestamp_secs: if time_ms > 0 {
                 Some(time_ms as f64 / 1000.0)
             } else {

@@ -2655,7 +2655,8 @@ final class AppState {
     @discardableResult
     func answerQuestionMulti(
         id: UUID? = nil,
-        _ answers: [(question: String, answer: String)]
+        _ answers: [(question: String, answer: String)],
+        answerLists: [[String]]? = nil
     ) -> Bool {
         guard let index = id.flatMap({ target in questionQueue.firstIndex { $0.id == target } })
                 ?? questionQueue.indices.first else { return false }
@@ -2665,12 +2666,17 @@ final class AppState {
             var answersByKey: [String: [String]] = [:]
             if let askState = pending.askUserQuestionState {
                 // Match by position — the wizard collects answers in item order.
-                for (index, item) in askState.items.enumerated() where index < answers.count {
-                    answersByKey[item.answerKey] = [answers[index].answer]
+                for (itemIdx, item) in askState.items.enumerated() where itemIdx < answers.count {
+                    if let list = answerLists, itemIdx < list.count, !list[itemIdx].isEmpty {
+                        answersByKey[item.answerKey] = list[itemIdx]
+                    } else {
+                        answersByKey[item.answerKey] = [answers[itemIdx].answer]
+                    }
                 }
             } else {
                 let answerKey = pending.question.header ?? "answer"
-                answersByKey[answerKey] = [answers.first?.answer ?? ""]
+                let firstList = answerLists?.first.flatMap { $0.isEmpty ? nil : $0 }
+                answersByKey[answerKey] = firstList ?? [answers.first?.answer ?? ""]
             }
             pending.resolveCodexAppServer(answersByKey)
             let sessionId = pending.event.sessionId ?? "default"
@@ -2685,21 +2691,24 @@ final class AppState {
             var answersDict: [String: String] = [:]
             if let askState = pending.askUserQuestionState {
                 // Match by position — wizard collects answers in the same order as items
-                for (index, item) in askState.items.enumerated() {
-                    if index < answers.count {
-                        answersDict[item.answerKey] = answers[index].answer
+                for (itemIdx, item) in askState.items.enumerated() {
+                    if itemIdx < answers.count {
+                        answersDict[item.answerKey] = answers[itemIdx].answer
                     }
                 }
             } else {
                 let answerKey = pending.question.header ?? "answer"
                 answersDict[answerKey] = answers.first?.answer ?? ""
             }
-            let updatedInput = askUserQuestionUpdatedInput(
+            var updatedInput = askUserQuestionUpdatedInput(
                 event: pending.event,
                 answers: answersDict,
                 answer: answers.first?.answer,
                 originalQuestions: pending.event.toolInput?["questions"] as? [[String: Any]]
             )
+            if let answerLists, !answerLists.isEmpty {
+                updatedInput["answerLists"] = answerLists
+            }
             let obj: [String: Any] = [
                 "hookSpecificOutput": [
                     "hookEventName": "PermissionRequest",
@@ -2726,6 +2735,74 @@ final class AppState {
         showNextPending()
         refreshDerivedState()
         return true
+    }
+
+    /// Resolves a queued native `QuestionRequest` (OpenCode HTTP plugin, Codex
+    /// app-server JSON-RPC, or Claude Code blocking hook) matching any of
+    /// `candidateSessionIDs` using structured remote answers, avoiding fragile
+    /// PTY keystroke replay whenever a native channel is already open.
+    @discardableResult
+    public func answerPendingQuestionForSession(
+        candidateSessionIDs: [String],
+        answers: [ChannelTerminalQuestionAnswer]
+    ) -> Bool {
+        guard !answers.isEmpty, !candidateSessionIDs.isEmpty else { return false }
+        let normalizedCandidates = Set(candidateSessionIDs.flatMap { Self.normalizedQuestionSessionTokens($0) })
+        guard !normalizedCandidates.isEmpty else { return false }
+
+        guard let request = questionQueue.first(where: { req in
+            var requestTokens = Set<String>()
+            if let sid = req.event.sessionId {
+                requestTokens.formUnion(Self.normalizedQuestionSessionTokens(sid))
+                if let providerID = sessions[sid]?.providerSessionId {
+                    requestTokens.formUnion(Self.normalizedQuestionSessionTokens(providerID))
+                }
+            }
+            return !requestTokens.isDisjoint(with: normalizedCandidates)
+        }) else {
+            return false
+        }
+
+        let items = request.askUserQuestionState?.items
+        var pairs: [(question: String, answer: String)] = []
+        var lists: [[String]] = []
+        pairs.reserveCapacity(answers.count)
+        lists.reserveCapacity(answers.count)
+
+        for (idx, answer) in answers.enumerated() {
+            let item = (items != nil && idx < items!.count) ? items![idx] : nil
+            let questionText = item?.payload.question ?? request.question.question
+            var chosen: [String] = []
+            if !answer.selectedLabels.isEmpty {
+                chosen.append(contentsOf: answer.selectedLabels)
+            } else if let options = item?.payload.options ?? (idx == 0 ? request.question.options : nil) {
+                for optIdx in answer.optionIndices where optIdx >= 0 && optIdx < options.count {
+                    chosen.append(options[optIdx])
+                }
+            }
+            if let custom = answer.customText?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !custom.isEmpty {
+                chosen.append(custom)
+            }
+            guard !chosen.isEmpty else { return false }
+            lists.append(chosen)
+            pairs.append((question: questionText, answer: chosen.joined(separator: ", ")))
+        }
+
+        return answerQuestionMulti(id: request.id, pairs, answerLists: lists)
+    }
+
+    private static func normalizedQuestionSessionTokens(_ raw: String) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var tokens = [trimmed]
+        for prefix in ["opencode-", AppState.codexAppSessionPrefix] {
+            if trimmed.hasPrefix(prefix) {
+                let stripped = String(trimmed.dropFirst(prefix.count))
+                if !stripped.isEmpty { tokens.append(stripped) }
+            }
+        }
+        return tokens
     }
 
     private func askUserQuestionUpdatedInput(

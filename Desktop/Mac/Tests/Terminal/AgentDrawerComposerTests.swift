@@ -1366,4 +1366,103 @@ struct AgentDrawerComposerTests {
         )
         #expect(spaced.first?.insertionText == "@\"Release Bot\" ")
     }
+
+    @Test("AgentTerminalPromptParser parses Cursor unnumbered checkboxes, Codex/TraeCLI footers & unanswered submit, Gemini Review, and preflight guards")
+    func parsesCursorCodexGeminiPromptsAndPreflightRefusesUnsafePTYAgents() throws {
+        // 1. Cursor CLI `ask-question-form.tsx` unnumbered checkboxes (multi-select + inline Other:)
+        let cursorViewport = """
+        Clarifying Questions
+        Question 1 of 2
+        1. Which platforms should we update? (multi-select)
+          › [ ] macOS
+            [x] iOS
+            [ ] Other: (type to answer)
+        ↑/↓ option · ←/→ question · Space select · Enter next/submit · Esc to skip
+        """
+        let cursorPrompt = try #require(AgentTerminalPromptParser.parse(viewportText: cursorViewport))
+        #expect(cursorPrompt.questionProgress == .init(current: 1, total: 2))
+        #expect(cursorPrompt.navigationHints.isMultiSelect == true)
+        #expect(cursorPrompt.navigationHints.canGoNext == true)
+        #expect(cursorPrompt.navigationHints.escapeSkipsQuestion == true)
+        if case let .numberedChoice(options, selectedIndex) = cursorPrompt.kind {
+            #expect(options.count == 3)
+            #expect(selectedIndex == 0)
+            #expect(options[0].label == "macOS")
+            #expect(options[0].isChecked == false)
+            #expect(options[1].label == "iOS")
+            #expect(options[1].isChecked == true)
+            #expect(options[2].opensFreeTextInput == true)
+            #expect(AgentTerminalPromptParser.freeTextOptionNeedsEnterToOpen(options[2].label) == false)
+        } else {
+            Issue.record("Expected numberedChoice for Cursor CLI checkbox prompt")
+        }
+
+        // Cursor single-select omits `(multi-select)` even though `[ ]` checkboxes are shown.
+        let cursorSingleViewport = """
+        Clarifying Questions
+        Question 1 of 1
+        1. Pick deployment target
+          › [ ] Staging
+            [ ] Production
+        ↑/↓ option · ←/→ question · Space select · Enter next/submit · Esc to skip
+        """
+        let cursorSingle = try #require(AgentTerminalPromptParser.parse(viewportText: cursorSingleViewport))
+        #expect(cursorSingle.navigationHints.isMultiSelect == false)
+
+        // 2. Codex / TraeCLI `request_user_input` footer + `None of the above` + unanswered confirm
+        let codexViewport = """
+        Question 1/2 (1 unanswered)
+        Which database engine should we use?
+        ❯ 1. SQLite
+          2. PostgreSQL
+          3. None of the above
+        enter to submit answer · esc to dismiss
+        """
+        let codexPrompt = try #require(AgentTerminalPromptParser.parse(viewportText: codexViewport))
+        #expect(codexPrompt.questionProgress == .init(current: 1, total: 2))
+        if case let .numberedChoice(options, selectedIndex) = codexPrompt.kind {
+            #expect(options.count == 3)
+            #expect(selectedIndex == 0)
+            #expect(options[2].opensFreeTextInput == true)
+            #expect(AgentTerminalPromptParser.freeTextOptionNeedsEnterToOpen(options[2].label) == true)
+        } else {
+            Issue.record("Expected numberedChoice for Codex request_user_input")
+        }
+        #expect(AgentTerminalPromptParser.finalSubmitAction(in: codexViewport) == nil)
+
+        let codexUnansweredConfirm = """
+        ────────────────────────────────────────
+        Submit with 1 unanswered?
+        enter to submit all · esc to cancel
+        """
+        #expect(AgentTerminalPromptParser.finalSubmitAction(in: codexUnansweredConfirm) == .pressEnter)
+
+        // 3. Gemini CLI multi-question Review & Submit confirmation screen
+        let geminiReview = """
+        ────────────────────────────────────────
+        Review your answers
+        Tests: Yes
+        Branch: main
+        Press Enter to submit · Esc to cancel
+        """
+        #expect(AgentTerminalPromptParser.finalSubmitAction(in: geminiReview) == .pressEnter)
+
+        // 4. Preflight safety guard refuses blind PTY replay for OpenCode & unknown unrecognized CLIs
+        #expect(AgentSessionActions.preflightTerminalQuestionSupport(
+            agentID: "opencode",
+            viewportText: "Confirm · Enter to submit"
+        ) == "question_terminal_required")
+        #expect(AgentSessionActions.preflightTerminalQuestionSupport(
+            agentID: "custom-unknown-cli",
+            viewportText: "some unrecognized custom tui"
+        ) == "question_terminal_required")
+        #expect(AgentSessionActions.preflightTerminalQuestionSupport(
+            agentID: "codex",
+            viewportText: codexViewport
+        ) == nil)
+        #expect(AgentSessionActions.preflightTerminalQuestionSupport(
+            agentID: "cursor",
+            viewportText: cursorViewport
+        ) == nil)
+    }
 }

@@ -1141,6 +1141,22 @@
         }
       }
     },
+    "%lld matched excerpts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld matched excerpts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配到 %lld 段内容"
+          }
+        }
+      }
+    },
     "%lld msgs": {
       "localizations": {
         "zh-Hans": {
@@ -2876,6 +2892,22 @@
         }
       }
     },
+    "Account sign-in guidance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account sign-in guidance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号登录引导"
+          }
+        }
+      }
+    },
     "Action": {
       "localizations": {
         "zh-Hans": {
@@ -3178,6 +3210,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加批注…"
+          }
+        }
+      }
+    },
+    "Add Rule": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加规则"
           }
         }
       }
@@ -4087,6 +4135,22 @@
         }
       }
     },
+    "Agent Hooks setup guidance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent Hooks setup guidance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent Hooks 配置引导"
+          }
+        }
+      }
+    },
     "Agent Profiles": {
       "extractionState": "manual",
       "localizations": {
@@ -4436,6 +4500,22 @@
         }
       }
     },
+    "Agents & Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agents & Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 与 Bots"
+          }
+        }
+      }
+    },
     "Aggregated token consumption and estimated API cost across all agents.": {
       "localizations": {
         "zh-Hans": {
@@ -4452,6 +4532,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部"
+          }
+        }
+      }
+    },
+    "All %lld sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All %lld sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部 %lld 个会话"
           }
         }
       }
@@ -4494,22 +4590,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "该 Bot 的全部会话"
-          }
-        }
-      }
-    },
-    "All %lld sessions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "All %lld sessions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全部 %lld 个会话"
           }
         }
       }
@@ -10560,6 +10640,16 @@
         }
       }
     },
+    "Collapse Project": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折叠项目"
+          }
+        }
+      }
+    },
     "Collapse Sessions": {
       "localizations": {
         "en": {
@@ -10675,6 +10765,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "命令面板命令"
+          }
+        }
+      }
+    },
+    "Command Palette guidance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command Palette guidance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令面板引导"
           }
         }
       }
@@ -11201,6 +11307,22 @@
         }
       }
     },
+    "Configure Agent Hooks": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure Agent Hooks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置 Agent Hooks"
+          }
+        }
+      }
+    },
     "Configure Agent, Model & Permissions": {
       "localizations": {
         "zh-Hans": {
@@ -11496,6 +11618,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接"
+          }
+        }
+      }
+    },
+    "Connect %d detected Agent CLIs for live status & approvals": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect %d detected Agent CLIs for live status & approvals"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接入已检测的 %d 个 Agent，开启实时状态与审批"
           }
         }
       }
@@ -16390,6 +16528,22 @@
         }
       }
     },
+    "Delegate to": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delegate to"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "委派给"
+          }
+        }
+      }
+    },
     "Delegate web browsing or UI checks to browser agent": {
       "localizations": {
         "en": {
@@ -17424,6 +17578,23 @@
         }
       }
     },
+    "Direct submission is unavailable for this prompt here. Open Terminal to answer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct submission is unavailable for this prompt here. Open Terminal to answer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前界面暂不支持直接提交该提问，请前往终端作答。"
+          }
+        }
+      }
+    },
     "Directories scanned when matching project names in your instructions.": {
       "localizations": {
         "zh-Hans": {
@@ -17525,6 +17696,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "禁用"
+          }
+        }
+      }
+    },
+    "Disable All Guidance Bubbles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disable All Guidance Bubbles"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭全部引导气泡"
           }
         }
       }
@@ -18044,6 +18231,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "双击"
+          }
+        }
+      }
+    },
+    "Double-click a cell or triple-click to copy table as Markdown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Double-click a cell or triple-click to copy table as Markdown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双击选单元格，三击整表复制为 Markdown"
           }
         }
       }
@@ -18936,6 +19139,22 @@
         }
       }
     },
+    "Enable Agent Hooks for live status & approvals": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Agent Hooks for live status & approvals"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启 Agent Hooks，获取实时状态与审批"
+          }
+        }
+      }
+    },
     "Enable Agent Hooks to view live Agent status and receive completion notifications.": {
       "localizations": {
         "en": {
@@ -19043,6 +19262,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "开启 Hook"
+          }
+        }
+      }
+    },
+    "Enable Remote SSH Hooks for live status & approvals": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Remote SSH Hooks for live status & approvals"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启远程 SSH Hooks，获取实时状态与审批"
+          }
+        }
+      }
+    },
+    "Enable Remote SSH Hooks on %@ for live status": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Remote SSH Hooks on %@ for live status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为远程主机 %@ 开启 SSH Hooks 实时状态"
           }
         }
       }
@@ -20217,6 +20468,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "展开文件夹"
+          }
+        }
+      }
+    },
+    "Expand Project": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开项目"
           }
         }
       }
@@ -23296,6 +23557,22 @@
         }
       }
     },
+    "Handoff instructions (optional)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Handoff instructions (optional)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交接说明（可选）"
+          }
+        }
+      }
+    },
     "Head": {
       "localizations": {
         "zh-Hans": {
@@ -24760,6 +25037,22 @@
         }
       }
     },
+    "Inline review annotations guidance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inline review annotations guidance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行内批注引导"
+          }
+        }
+      }
+    },
     "Input": {
       "localizations": {
         "zh-Hans": {
@@ -25897,6 +26190,22 @@
         }
       }
     },
+    "Jump visually →": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jump visually →"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可视化跳转 →"
+          }
+        }
+      }
+    },
     "Just now": {
       "localizations": {
         "zh-Hans": {
@@ -26534,22 +26843,6 @@
         }
       }
     },
-    "Last run failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last run failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次执行失败"
-          }
-        }
-      }
-    },
     "Last Two Thirds": {
       "localizations": {
         "zh-Hans": {
@@ -26566,6 +26859,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近复制时间"
+          }
+        }
+      }
+    },
+    "Last run failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last run failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次执行失败"
           }
         }
       }
@@ -28157,6 +28466,22 @@
         }
       }
     },
+    "Matched tasks are automatically routed to the target Bot using its own model and workspace.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matched tasks are automatically routed to the target Bot using its own model and workspace."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配的任务会自动路由给目标机器人，并使用目标机器人自身的模型和工作区执行。"
+          }
+        }
+      }
+    },
     "Max": {
       "localizations": {
         "en": {
@@ -29607,6 +29932,22 @@
         }
       }
     },
+    "Never show this tip again": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Never show this tip again"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不再显示此提示"
+          }
+        }
+      }
+    },
     "Never sleep": {
       "localizations": {
         "en": {
@@ -30011,26 +30352,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "新会话"
-          }
-        }
-      }
-    },
-    "Collapse Project": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "折叠项目"
-          }
-        }
-      }
-    },
-    "Expand Project": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展开项目"
           }
         }
       }
@@ -30790,6 +31111,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无数据"
+          }
+        }
+      }
+    },
+    "No delegation rules configured. Add a rule to route matching tasks to another Bot automatically.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No delegation rules configured. Add a rule to route matching tasks to another Bot automatically."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未配置委派规则。添加规则后，匹配的任务将自动交由其他机器人处理。"
           }
         }
       }
@@ -32613,6 +32950,22 @@
         }
       }
     },
+    "Open Account Settings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Account Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开账号设置"
+          }
+        }
+      }
+    },
     "Open Adeck Cloud": {
       "extractionState": "manual",
       "localizations": {
@@ -32722,6 +33075,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新打开浏览器"
+          }
+        }
+      }
+    },
+    "Open Command Palette": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Command Palette"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开命令面板"
+          }
+        }
+      }
+    },
+    "Open Command Palette & shortcuts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Command Palette & shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开命令面板与快捷键"
           }
         }
       }
@@ -33033,6 +33418,38 @@
         }
       }
     },
+    "Open QuickPalette": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open QuickPalette"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 QuickPalette"
+          }
+        }
+      }
+    },
+    "Open QuickPalette global search": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open QuickPalette global search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 QuickPalette 全局搜索"
+          }
+        }
+      }
+    },
     "Open Quota": {
       "localizations": {
         "en": {
@@ -33076,6 +33493,22 @@
         }
       }
     },
+    "Open Remote SSH Settings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Remote SSH Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开远程 SSH 设置"
+          }
+        }
+      }
+    },
     "Open Resources": {
       "localizations": {
         "en": {
@@ -33104,6 +33537,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开复用会话"
+          }
+        }
+      }
+    },
+    "Open Review Annotations": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Review Annotations"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开行内批注"
           }
         }
       }
@@ -33315,6 +33764,22 @@
         }
       }
     },
+    "Open Visual View": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Visual View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可视化打开"
+          }
+        }
+      }
+    },
     "Open Windows": {
       "localizations": {
         "en": {
@@ -33440,6 +33905,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开图像 %lld：%@"
+          }
+        }
+      }
+    },
+    "Open in Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Bots 中打开"
           }
         }
       }
@@ -36876,6 +37357,22 @@
         }
       }
     },
+    "QuickPalette search guidance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QuickPalette search guidance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QuickPalette 搜索引导"
+          }
+        }
+      }
+    },
     "Quicklinks": {
       "localizations": {
         "zh-Hans": {
@@ -38089,6 +38586,22 @@
         }
       }
     },
+    "Remote SSH Hooks guidance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote SSH Hooks guidance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 SSH Hooks 引导"
+          }
+        }
+      }
+    },
     "Remote Server connected": {
       "localizations": {
         "en": {
@@ -38484,6 +38997,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除远程仓库..."
+          }
+        }
+      }
+    },
+    "Remove Rule": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除规则"
           }
         }
       }
@@ -39169,6 +39698,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已替换 %lld 处"
+          }
+        }
+      }
+    },
+    "Replay Onboarding Tips": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replay Onboarding Tips"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重播引导气泡"
           }
         }
       }
@@ -39937,6 +40482,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "恢复为生效"
+          }
+        }
+      }
+    },
+    "Restored resume command shortcut hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored resume command shortcut hint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复命令快捷键提示"
           }
         }
       }
@@ -41209,6 +41770,22 @@
         }
       }
     },
+    "Run staged resume command": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run staged resume command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行暂存的恢复命令"
+          }
+        }
+      }
+    },
     "Running": {
       "localizations": {
         "zh-Hans": {
@@ -41247,6 +41824,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "运行中（PID %d）"
+          }
+        }
+      }
+    },
+    "Running Agents": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running Agents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中 Agent"
           }
         }
       }
@@ -42655,6 +43248,22 @@
         }
       }
     },
+    "Search Sessions & Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Sessions & Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索会话与 Bots"
+          }
+        }
+      }
+    },
     "Search Snippets": {
       "localizations": {
         "zh-Hans": {
@@ -42888,6 +43497,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜索快捷链接…"
+          }
+        }
+      }
+    },
+    "Search running agents, Bots, and historical sessions across directories.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search running agents, Bots, and historical sessions across directories."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨目录检索运行中 Agent、Bots 与历史会话。"
+          }
+        }
+      }
+    },
+    "Search running agents, Bots, and sessions…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search running agents, Bots, and sessions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索运行中 Agent、Bots 与会话…"
+          }
+        }
+      }
+    },
+    "Search running agents, Bots, prompts, and responses…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search running agents, Bots, prompts, and responses…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索运行中 Agent、Bots、提问与回复…"
           }
         }
       }
@@ -43359,6 +44016,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "派发前请选择提供方。"
+          }
+        }
+      }
+    },
+    "Select a session to preview matches": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a session to preview matches"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择会话以预览命中片段"
           }
         }
       }
@@ -44362,6 +45035,22 @@
         }
       }
     },
+    "Sessions & Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sessions & Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话与 Bots"
+          }
+        }
+      }
+    },
     "Sessions & Bots Ready for Restart": {
       "localizations": {
         "en": {
@@ -45356,6 +46045,22 @@
         }
       }
     },
+    "Sign in to sync settings & control Agents remotely": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to sync settings & control Agents remotely"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录账号，开启多端远程控制与同步"
+          }
+        }
+      }
+    },
     "Sign in to your Adeck account first.": {
       "extractionState": "manual",
       "localizations": {
@@ -46242,6 +46947,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "语音识别当前不可用"
+          }
+        }
+      }
+    },
+    "Split": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Split"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分屏"
           }
         }
       }
@@ -48210,6 +48931,38 @@
         }
       }
     },
+    "Switch Split": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch Split"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换分屏"
+          }
+        }
+      }
+    },
+    "Switch Tab": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换标签"
+          }
+        }
+      }
+    },
     "Switch Terminal Target": {
       "localizations": {
         "en": {
@@ -48238,6 +48991,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换窗口"
+          }
+        }
+      }
+    },
+    "Switch Window Tab": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch Window Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换标签页"
           }
         }
       }
@@ -48384,6 +49153,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换到计划模式"
+          }
+        }
+      }
+    },
+    "Switch to Visual Agent View": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to Visual Agent View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到 Visual 视图"
           }
         }
       }
@@ -49196,6 +49981,22 @@
         }
       }
     },
+    "Task Delegation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task Delegation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务委派"
+          }
+        }
+      }
+    },
     "Task Graph": {
       "localizations": {
         "en": {
@@ -49602,6 +50403,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "终端运行时不可用。"
+          }
+        }
+      }
+    },
+    "Terminal table copy guidance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal table copy guidance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端表格复制引导"
           }
         }
       }
@@ -55001,6 +55818,38 @@
         }
       }
     },
+    "Visual Agent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visual Agent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 视图"
+          }
+        }
+      }
+    },
+    "Visual Agent view guidance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visual Agent view guidance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visual 视图引导"
+          }
+        }
+      }
+    },
     "Visual Fork": {
       "localizations": {
         "en": {
@@ -55764,6 +56613,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "描述这个 Bot 擅长的领域或职责"
+          }
+        }
+      }
+    },
+    "When to delegate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When to delegate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "触发条件"
           }
         }
       }
@@ -56870,6 +57735,22 @@
         }
       }
     },
+    "anywhere to open QuickPalette search": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "anywhere to open QuickPalette search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "随时打开 QuickPalette 全局搜索"
+          }
+        }
+      }
+    },
     "attempt %lld": {
       "localizations": {
         "en": {
@@ -56898,6 +57779,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "例如 --max-turns 8 或 -c key=value"
+          }
+        }
+      }
+    },
+    "e.g. Coding, debugging, code review, or running tests": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. Coding, debugging, code review, or running tests"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：编写代码、排查 Bug、代码审查或运行测试"
           }
         }
       }
@@ -56940,6 +57837,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "例如：运维机器人、代码评审、调研助手"
+          }
+        }
+      }
+    },
+    "e.g. Pass repo path and summarize the result": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. Pass repo path and summarize the result"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：附带仓库路径并总结执行结果"
           }
         }
       }
@@ -56992,6 +57905,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "feature/worktree-branch"
+          }
+        }
+      }
+    },
+    "for Command Palette & shortcuts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "for Command Palette & shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开命令面板与快捷键"
           }
         }
       }
@@ -57281,6 +58210,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "可 @机器人"
+          }
+        }
+      }
+    },
+    "to annotate lines and send notes to Agent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "to annotate lines and send notes to Agent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加行内批注，一键发给 Agent"
+          }
+        }
+      }
+    },
+    "to switch to Visual Agent view": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "to switch to Visual Agent view"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到 Visual 视图"
           }
         }
       }
@@ -57579,950 +58540,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "🚀 已确认计划，已派发 %lld 个任务（工作区：`%@`）。"
-          }
-        }
-      }
-    },
-    "Add Rule": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add Rule"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加规则"
-          }
-        }
-      }
-    },
-    "Delegate to": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delegate to"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "委派给"
-          }
-        }
-      }
-    },
-    "Handoff instructions (optional)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Handoff instructions (optional)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "交接说明（可选）"
-          }
-        }
-      }
-    },
-    "Matched tasks are automatically routed to the target Bot using its own model and workspace.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Matched tasks are automatically routed to the target Bot using its own model and workspace."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "匹配的任务会自动路由给目标机器人，并使用目标机器人自身的模型和工作区执行。"
-          }
-        }
-      }
-    },
-    "No delegation rules configured. Add a rule to route matching tasks to another Bot automatically.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No delegation rules configured. Add a rule to route matching tasks to another Bot automatically."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂未配置委派规则。添加规则后，匹配的任务将自动交由其他机器人处理。"
-          }
-        }
-      }
-    },
-    "Remove Rule": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove Rule"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "移除规则"
-          }
-        }
-      }
-    },
-    "Task Delegation": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Task Delegation"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "任务委派"
-          }
-        }
-      }
-    },
-    "When to delegate": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When to delegate"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "触发条件"
-          }
-        }
-      }
-    },
-    "e.g. Coding, debugging, code review, or running tests": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e.g. Coding, debugging, code review, or running tests"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "例如：编写代码、排查 Bug、代码审查或运行测试"
-          }
-        }
-      }
-    },
-    "e.g. Pass repo path and summarize the result": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e.g. Pass repo path and summarize the result"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "例如：附带仓库路径并总结执行结果"
-          }
-        }
-      }
-    },
-    "Split": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Split"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分屏"
-          }
-        }
-      }
-    },
-    "Switch Split": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch Split"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换分屏"
-          }
-        }
-      }
-    },
-    "Switch Tab": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch Tab"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换标签"
-          }
-        }
-      }
-    },
-    "Switch Window Tab": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch Window Tab"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换标签页"
-          }
-        }
-      }
-    },
-    "Visual Agent": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Visual Agent"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent 视图"
-          }
-        }
-      }
-    },
-    "Replay Onboarding Tips": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Replay Onboarding Tips"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重播引导气泡"
-          }
-        }
-      }
-    },
-    "Never show this tip again": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Never show this tip again"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不再显示此提示"
-          }
-        }
-      }
-    },
-    "Disable All Guidance Bubbles": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Disable All Guidance Bubbles"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭全部引导气泡"
-          }
-        }
-      }
-    },
-    "Connect %d detected Agent CLIs for live status & approvals": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect %d detected Agent CLIs for live status & approvals"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接入已检测的 %d 个 Agent，开启实时状态与审批"
-          }
-        }
-      }
-    },
-    "Enable Agent Hooks for live status & approvals": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable Agent Hooks for live status & approvals"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启 Agent Hooks，获取实时状态与审批"
-          }
-        }
-      }
-    },
-    "Configure Agent Hooks": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Configure Agent Hooks"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配置 Agent Hooks"
-          }
-        }
-      }
-    },
-    "Agent Hooks setup guidance": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent Hooks setup guidance"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent Hooks 配置引导"
-          }
-        }
-      }
-    },
-    "Enable Remote SSH Hooks on %@ for live status": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable Remote SSH Hooks on %@ for live status"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为远程主机 %@ 开启 SSH Hooks 实时状态"
-          }
-        }
-      }
-    },
-    "Enable Remote SSH Hooks for live status & approvals": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable Remote SSH Hooks for live status & approvals"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启远程 SSH Hooks，获取实时状态与审批"
-          }
-        }
-      }
-    },
-    "Open Remote SSH Settings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Remote SSH Settings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开远程 SSH 设置"
-          }
-        }
-      }
-    },
-    "Remote SSH Hooks guidance": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote SSH Hooks guidance"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程 SSH Hooks 引导"
-          }
-        }
-      }
-    },
-    "to annotate lines and send notes to Agent": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "to annotate lines and send notes to Agent"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加行内批注，一键发给 Agent"
-          }
-        }
-      }
-    },
-    "Open Review Annotations": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Review Annotations"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开行内批注"
-          }
-        }
-      }
-    },
-    "Inline review annotations guidance": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inline review annotations guidance"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "行内批注引导"
-          }
-        }
-      }
-    },
-    "to switch to Visual Agent view": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "to switch to Visual Agent view"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换到 Visual 视图"
-          }
-        }
-      }
-    },
-    "Switch to Visual Agent View": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch to Visual Agent View"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换到 Visual 视图"
-          }
-        }
-      }
-    },
-    "Visual Agent view guidance": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Visual Agent view guidance"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Visual 视图引导"
-          }
-        }
-      }
-    },
-    "anywhere to open QuickPalette search": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "anywhere to open QuickPalette search"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "随时打开 QuickPalette 全局搜索"
-          }
-        }
-      }
-    },
-    "Open QuickPalette global search": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open QuickPalette global search"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开 QuickPalette 全局搜索"
-          }
-        }
-      }
-    },
-    "Open QuickPalette": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open QuickPalette"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开 QuickPalette"
-          }
-        }
-      }
-    },
-    "QuickPalette search guidance": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "QuickPalette search guidance"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "QuickPalette 搜索引导"
-          }
-        }
-      }
-    },
-    "Double-click a cell or triple-click to copy table as Markdown": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Double-click a cell or triple-click to copy table as Markdown"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "双击选单元格，三击整表复制为 Markdown"
-          }
-        }
-      }
-    },
-    "Terminal table copy guidance": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Terminal table copy guidance"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端表格复制引导"
-          }
-        }
-      }
-    },
-    "for Command Palette & shortcuts": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "for Command Palette & shortcuts"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开命令面板与快捷键"
-          }
-        }
-      }
-    },
-    "Open Command Palette & shortcuts": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Command Palette & shortcuts"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开命令面板与快捷键"
-          }
-        }
-      }
-    },
-    "Open Command Palette": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Command Palette"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开命令面板"
-          }
-        }
-      }
-    },
-    "Command Palette guidance": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Command Palette guidance"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令面板引导"
-          }
-        }
-      }
-    },
-    "Sign in to sync settings & control Agents remotely": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign in to sync settings & control Agents remotely"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "登录账号，开启多端远程控制与同步"
-          }
-        }
-      }
-    },
-    "Open Account Settings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Account Settings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开账号设置"
-          }
-        }
-      }
-    },
-    "Account sign-in guidance": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Account sign-in guidance"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "账号登录引导"
-          }
-        }
-      }
-    },
-    "Run staged resume command": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Run staged resume command"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行暂存的恢复命令"
-          }
-        }
-      }
-    },
-    "Restored resume command shortcut hint": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restored resume command shortcut hint"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复命令快捷键提示"
-          }
-        }
-      }
-    },
-    "Open Visual View": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Visual View"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可视化打开"
-          }
-        }
-      }
-    },
-    "Open in Bots": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open in Bots"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在 Bots 中打开"
-          }
-        }
-      }
-    },
-    "Search running agents, Bots, and sessions…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search running agents, Bots, and sessions…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索运行中 Agent、Bots 与会话…"
-          }
-        }
-      }
-    },
-    "Sessions & Bots": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sessions & Bots"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "会话与 Bots"
-          }
-        }
-      }
-    },
-    "Search Sessions & Bots": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search Sessions & Bots"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索会话与 Bots"
-          }
-        }
-      }
-    },
-    "Agents & Bots": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agents & Bots"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent 与 Bots"
-          }
-        }
-      }
-    },
-    "Search running agents, Bots, and historical sessions across directories.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search running agents, Bots, and historical sessions across directories."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "跨目录检索运行中 Agent、Bots 与历史会话。"
-          }
-        }
-      }
-    },
-    "Search running agents, Bots, prompts, and responses…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search running agents, Bots, prompts, and responses…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索运行中 Agent、Bots、提问与回复…"
-          }
-        }
-      }
-    },
-    "Running Agents": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running Agents"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行中 Agent"
-          }
-        }
-      }
-    },
-    "Select a session to preview matches": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select a session to preview matches"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择会话以预览命中片段"
-          }
-        }
-      }
-    },
-    "%lld matched excerpts": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld matched excerpts"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "匹配到 %lld 段内容"
-          }
-        }
-      }
-    },
-    "Jump visually →": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Jump visually →"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可视化跳转 →"
           }
         }
       }

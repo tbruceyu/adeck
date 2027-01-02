@@ -474,13 +474,14 @@ enum AgentTerminalPromptParser {
         let minScanIdx = max(0, footerIdx - 40)
         var skippedNonOptionsAfterFooter = 0
         var pendingBlankLines = 0
+        var unnumberedCheckboxMode = false
 
         while scanIdx >= minScanIdx {
             let rawLine = lines[scanIdx]
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty {
                 if !parsedOptions.isEmpty {
-                    if parsedOptions.last?.number == 1 { break }
+                    if !unnumberedCheckboxMode && parsedOptions.last?.number == 1 { break }
                     pendingBlankLines += 1
                     if pendingBlankLines > 1 { break }
                 }
@@ -498,7 +499,7 @@ enum AgentTerminalPromptParser {
                 return nil
             }
 
-            if let parsed = parseOptionLine(rawLine) {
+            if !unnumberedCheckboxMode, let parsed = parseOptionLine(rawLine) {
                 if let lastOption = parsedOptions.last, parsed.number != lastOption.number - 1 {
                     break
                 }
@@ -520,10 +521,35 @@ enum AgentTerminalPromptParser {
                 if parsed.number == 1 {
                     break
                 }
+            } else if (parsedOptions.isEmpty || unnumberedCheckboxMode),
+                      let checkboxParsed = parseUnnumberedCheckboxOptionLine(rawLine) {
+                // Cursor CLI `ask-question-form.tsx` renders options as unnumbered
+                // checkbox rows (`› [ ] Option`, `  [x] Option`, `  [ ] Other: (type to answer)`).
+                unnumberedCheckboxMode = true
+                let attached = attachContinuations(
+                    baseLabel: checkboxParsed.label,
+                    labelStartColumn: checkboxParsed.labelStartColumn,
+                    continuations: Array(pendingContinuations.reversed())
+                )
+                pendingContinuations.removeAll(keepingCapacity: true)
+                pendingBlankLines = 0
+                parsedOptions.append(ParsedOptionLine(
+                    lineIndex: scanIdx,
+                    number: 0,
+                    label: attached.label,
+                    detail: attached.detail,
+                    hasCursor: checkboxParsed.hasCursor,
+                    isChecked: checkboxParsed.isChecked
+                ))
             } else if !parsedOptions.isEmpty {
+                // In unnumbered checkbox mode, a numbered question line like
+                // `1. Which platforms? (multi-select)` belongs to the header, not an option.
+                if unnumberedCheckboxMode && parseOptionLine(rawLine) != nil {
+                    break
+                }
                 // Only lines between option N and option N-1 can be continuations
                 // or indented descriptions of option N-1.
-                if parsedOptions.last?.number == 1
+                if (!unnumberedCheckboxMode && parsedOptions.last?.number == 1)
                     || pendingContinuations.count >= 6
                     || isQuestionHeaderLine(trimmed)
                     || isConfirmationFooter(rawLine) {
@@ -557,9 +583,22 @@ enum AgentTerminalPromptParser {
         guard parsedOptions.count >= 2 && parsedOptions.count <= 8 else { return nil }
         parsedOptions.reverse()
 
-        // Require sequential numbering starting at 1.
-        for (idx, item) in parsedOptions.enumerated() where item.number != idx + 1 {
-            return nil
+        if unnumberedCheckboxMode {
+            parsedOptions = parsedOptions.enumerated().map { idx, item in
+                ParsedOptionLine(
+                    lineIndex: item.lineIndex,
+                    number: idx + 1,
+                    label: item.label,
+                    detail: item.detail,
+                    hasCursor: item.hasCursor,
+                    isChecked: item.isChecked
+                )
+            }
+        } else {
+            // Require sequential numbering starting at 1.
+            for (idx, item) in parsedOptions.enumerated() where item.number != idx + 1 {
+                return nil
+            }
         }
 
         let cursorMatches = parsedOptions.enumerated().filter { $0.element.hasCursor }
@@ -569,10 +608,15 @@ enum AgentTerminalPromptParser {
         } else if cursorMatches.isEmpty,
                   combinedFooterLower.contains("enter to confirm")
                     || combinedFooterLower.contains("esc to cancel")
+                    || combinedFooterLower.contains("esc to skip")
+                    || combinedFooterLower.contains("esc to dismiss")
                     || combinedFooterLower.contains("enter select")
                     || combinedFooterLower.contains("enter to select")
                     || combinedFooterLower.contains("enter submit")
-                    || combinedFooterLower.contains("enter to submit") {
+                    || combinedFooterLower.contains("enter to submit")
+                    || combinedFooterLower.contains("enter next/submit")
+                    || combinedFooterLower.contains("to submit answer")
+                    || combinedFooterLower.contains("to submit all") {
             selectedIndex = 0
         } else {
             return nil
@@ -634,6 +678,7 @@ enum AgentTerminalPromptParser {
         let navigationHints = parseNavigationHints(
             from: combinedFooterLower,
             hasCheckboxes: hasCheckboxes,
+            unnumberedCheckboxMode: unnumberedCheckboxMode,
             questionProgress: questionProgress,
             headerTextLower: headerTextLower
         )
@@ -677,13 +722,20 @@ enum AgentTerminalPromptParser {
             || tailLower.contains("review answers")
             || tailLower.contains("review your answers")
             || tailLower.contains("artifact review")
+            || (tailLower.contains("submit with ") && tailLower.contains("unanswered"))
+            || tailLower.contains("submit with unanswered questions")
         let hasReviewControl = tailLower.contains("submit all")
             || tailLower.contains("enter submit")
             || tailLower.contains("enter to submit")
+            || tailLower.contains("press enter to submit")
+            || tailLower.contains("to submit all")
+            || tailLower.contains("to submit answer")
             || tailLower.contains("ctrl+r")
             || tailLower.contains("esc back")
             || tailLower.contains("esc close")
             || tailLower.contains("esc return")
+            || tailLower.contains("esc to cancel")
+            || tailLower.contains("esc to dismiss")
 
         guard expectingReview || (hasReviewHeader && hasReviewControl) else {
             return nil
@@ -712,6 +764,11 @@ enum AgentTerminalPromptParser {
         let canSubmitAll = blockLower.contains("submit all")
             || lowerFooter.contains("enter submit")
             || lowerFooter.contains("enter to submit")
+            || blockLower.contains("press enter to submit")
+            || blockLower.contains("to submit all")
+            || blockLower.contains("to submit answer")
+            || (blockLower.contains("submit with ") && blockLower.contains("unanswered"))
+            || blockLower.contains("submit with unanswered questions")
 
         // Antigravity's `ctrl+r` opens Review as a toggle while its bottom bar
         // still shows `esc to cancel` (which aborts the AskQuestion turn). Only
@@ -789,10 +846,16 @@ enum AgentTerminalPromptParser {
                 .joined(separator: " ")
                 .lowercased()
             let hasCancelOrBackOption = options.contains { isCancelOrBackOptionLabel($0.label) }
+            let isUnansweredConfirmHeader = headerLower.contains("submit with ") && headerLower.contains("unanswered")
+                || headerLower.contains("submit with unanswered questions")
 
             for (idx, option) in options.enumerated() {
                 let normalized = normalizeConfirmationOptionLabel(option.label)
                 if isExplicitFinalSubmitLabel(normalized) {
+                    return .selectNumberedOption(targetIndex: idx, currentIndex: selectedIndex)
+                }
+                if isUnansweredConfirmHeader,
+                   (normalized == "yes" || normalized == "submit" || normalized.hasPrefix("submit")) {
                     return .selectNumberedOption(targetIndex: idx, currentIndex: selectedIndex)
                 }
                 if isShortFinalSubmitLabel(normalized),
@@ -935,7 +998,11 @@ enum AgentTerminalPromptParser {
         let lower = hint.lowercased()
         guard !lower.isEmpty, lower.count <= 160 else { return false }
         if lower.contains("enter to confirm") { return true }
-        if lower.contains("esc to cancel") || lower.contains("escape to cancel") { return true }
+        if lower.contains("esc to cancel")
+            || lower.contains("escape to cancel")
+            || lower.contains("esc to dismiss") {
+            return true
+        }
         if lower.contains("press enter") && (lower.contains("confirm") || lower.contains("select") || lower.contains("submit")) {
             return true
         }
@@ -943,16 +1010,30 @@ enum AgentTerminalPromptParser {
             return true
         }
         if lower.contains("tab to amend") && lower.contains("cancel") { return true }
-        // Antigravity CLI `ask_question` and similar compact key-hint footers:
+        // Codex / TraeCLI `request_user_input` footers:
+        // e.g. "enter to submit answer", "enter to submit all", "space to toggle",
+        // "Optionally, add details in notes (tab)"
+        if lower.contains("to submit answer")
+            || lower.contains("to submit all")
+            || lower.contains("to next question")
+            || lower.contains("space to toggle")
+            || lower.contains("enter next/submit") {
+            return true
+        }
+        // Antigravity CLI `ask_question`, Cursor CLI `askQuestion`, and similar compact key-hint footers:
         // e.g. "↑/↓ Navigate · → Next · enter Select · esc Skip · ctrl+r Review"
+        // e.g. "↑/↓ option · ←/→ question · Space select · Enter next/submit · Esc to skip"
         let hasNavigation = lower.contains("↑/↓") || lower.contains("navigate")
         let hasEnterAction = lower.contains("enter select")
             || lower.contains("enter confirm")
             || lower.contains("enter submit")
             || lower.contains("enter to submit")
             || lower.contains("enter to select")
+            || lower.contains("enter next/submit")
             || lower.contains("space toggle")
+            || lower.contains("space select")
         let hasEscapeOrReview = lower.contains("esc skip")
+            || lower.contains("esc to skip")
             || lower.contains("esc cancel")
             || lower.contains("esc back")
             || (lower.contains("ctrl+r") && lower.contains("review"))
@@ -968,6 +1049,7 @@ enum AgentTerminalPromptParser {
     private static func parseNavigationHints(
         from lowerFooter: String,
         hasCheckboxes: Bool = false,
+        unnumberedCheckboxMode: Bool = false,
         questionProgress: AgentTerminalPrompt.QuestionProgress? = nil,
         headerTextLower: String = ""
     ) -> AgentTerminalPrompt.NavigationHints {
@@ -989,13 +1071,23 @@ enum AgentTerminalPromptParser {
         let canReview = lowerFooter.contains("ctrl+r") && lowerFooter.contains("review")
         let footerMultiSelect = lowerFooter.contains("space")
             && (lowerFooter.contains("toggle")
-                || lowerFooter.contains("select")
                 || lowerFooter.contains("check")
-                || lowerFooter.contains("mark"))
-        let isMultiSelect = hasCheckboxes
-            || footerMultiSelect
-            || headerTextLower.contains("select all")
-        let escapeSkips = lowerFooter.contains("esc skip")
+                || lowerFooter.contains("mark")
+                || (lowerFooter.contains("select") && !unnumberedCheckboxMode))
+        // Cursor CLI renders `[ ]` checkboxes even for single-select questions and
+        // marks multi-select explicitly with `(multi-select)` in the question header.
+        let isMultiSelect: Bool
+        if unnumberedCheckboxMode {
+            isMultiSelect = headerTextLower.contains("multi-select")
+                || headerTextLower.contains("select all")
+                || footerMultiSelect
+        } else {
+            isMultiSelect = hasCheckboxes
+                || footerMultiSelect
+                || headerTextLower.contains("select all")
+                || headerTextLower.contains("multi-select")
+        }
+        let escapeSkips = lowerFooter.contains("esc skip") || lowerFooter.contains("esc to skip")
         return AgentTerminalPrompt.NavigationHints(
             canGoPrevious: canPrev,
             canGoNext: canNext,
@@ -1003,6 +1095,41 @@ enum AgentTerminalPromptParser {
             isMultiSelect: isMultiSelect,
             escapeSkipsQuestion: escapeSkips
         )
+    }
+
+    /// Parses an unnumbered checkbox option line rendered by Cursor CLI's
+    /// `ask-question-form.tsx` (e.g. `"  › [ ] Option A"` or `"    [x] Other: (type to answer)"`).
+    private static func parseUnnumberedCheckboxOptionLine(
+        _ rawLine: String
+    ) -> (label: String, hasCursor: Bool, isChecked: Bool, labelStartColumn: Int)? {
+        let leadingSpaces = leadingSpacesCount(rawLine)
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+        var rest = Substring(trimmed)
+        var hasCursor = false
+
+        if let first = rest.first, cursorCharacters.contains(first) {
+            hasCursor = true
+            rest = rest.dropFirst().drop(while: { $0.isWhitespace })
+        }
+
+        let uncheckedPrefixes = ["[ ] ", "( ) ", "☐ ", "□ ", "◯ ", "○ "]
+        let checkedPrefixes = ["[x] ", "[X] ", "[✓] ", "[✔] ", "[●] ", "(x) ", "(●) ", "☑ ", "☒ ", "■ ", "◉ "]
+        let isChecked: Bool
+        if let prefix = uncheckedPrefixes.first(where: { rest.hasPrefix($0) }) {
+            isChecked = false
+            rest = rest.dropFirst(prefix.count)
+        } else if let prefix = checkedPrefixes.first(where: { rest.hasPrefix($0) }) {
+            isChecked = true
+            rest = rest.dropFirst(prefix.count)
+        } else {
+            return nil
+        }
+
+        let offsetInTrimmed = trimmed.distance(from: trimmed.startIndex, to: rest.startIndex)
+        let labelStartColumn = leadingSpaces + offsetInTrimmed
+        let label = rest.trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty else { return nil }
+        return (label, hasCursor, isChecked, labelStartColumn)
     }
 
     private static func parseOptionLine(
@@ -1152,20 +1279,44 @@ enum AgentTerminalPromptParser {
     }
 
     private static func isFreeTextOption(_ label: String) -> Bool {
-        let lower = label.lowercased()
+        let lower = label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         return lower.hasPrefix("type here")
             || lower.hasPrefix("type something")
             || lower.hasPrefix("type your")
             || lower.hasPrefix("enter custom")
             || lower.hasPrefix("write-in")
             || lower.hasPrefix("write in")
+            || lower == "none of the above"
+            || lower.hasPrefix("none of the above")
+            || lower.hasPrefix("other:")
+            || lower == "other"
             || lower == "other..."
             || lower == "other…"
+            || lower == "other (type to answer)"
             || lower == "其他..."
             || lower == "其他…"
             || lower.hasPrefix("自定义")
             || lower.hasPrefix("手动输入")
             || (lower.contains("tell ") && lower.contains("what to"))
+    }
+
+    /// Returns whether focusing a free-text option row requires pressing `Enter`
+    /// first to open the text input before sending characters.
+    ///
+    /// - Claude Code (`"Type something."` / `"Type here..."`) and Cursor CLI
+    ///   (`"Other: (type to answer)"`) accept typing immediately on focus;
+    ///   sending an activation Enter would submit empty or skip the question.
+    /// - Antigravity (`"Write-in..."`), Codex/TraeCLI (`"None of the above"`),
+    ///   and generic `"Other..."` rows open an inline reply field on Enter.
+    static func freeTextOptionNeedsEnterToOpen(_ label: String) -> Bool {
+        let lower = label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if lower.hasPrefix("type here")
+            || lower.hasPrefix("type something")
+            || lower.hasPrefix("other:")
+            || lower.contains("(type to answer)") {
+            return false
+        }
+        return true
     }
 
     /// Cross-references a parsed terminal prompt against structured question tool
@@ -4458,6 +4609,11 @@ struct AgentDrawerComposerView: View {
                 .help(String(localized: "Focus live terminal"))
             }
 
+            Text(String(localized: "Direct submission is unavailable for this prompt here. Open Terminal to answer."))
+                .font(.system(size: 10.5))
+                .foregroundStyle(palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(questions.enumerated()), id: \.offset) { qIdx, item in
@@ -6049,12 +6205,25 @@ struct AgentDrawerComposerView: View {
             || prompt.navigationHints.canReview
             || (prompt.questionProgress.map { $0.current < $0.total } ?? false)
         promptTransitionGraceUntil = Date().addingTimeInterval(staysInWizard ? 1.2 : 0.6)
-        if AgentSessionActions.sendTerminalPromptKey(
-            .enter,
-            agentID: agentID,
-            sessionID: record.id,
-            liveSurfaceID: record.boundLiveSurfaceID
-        ) {
+        let delivered: Bool
+        if let confirmIdx = AgentTerminalPromptParser.multiSelectConfirmOptionIndex(in: prompt),
+           case let .numberedChoice(_, currentIndex) = prompt.kind {
+            delivered = AgentSessionActions.selectTerminalPromptOption(
+                agentID: agentID,
+                sessionID: record.id,
+                liveSurfaceID: record.boundLiveSurfaceID,
+                targetIndex: confirmIdx,
+                currentIndex: currentIndex
+            )
+        } else {
+            delivered = AgentSessionActions.sendTerminalPromptKey(
+                .enter,
+                agentID: agentID,
+                sessionID: record.id,
+                liveSurfaceID: record.boundLiveSurfaceID
+            )
+        }
+        if delivered {
             activeWriteInOptionID = nil
             writeInDraft = ""
             if !staysInWizard {

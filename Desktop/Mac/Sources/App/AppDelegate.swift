@@ -680,6 +680,18 @@ class AppDelegate: NSObject,
                     liveSurfaceID: surfaceID
                 )
             }
+            integration.answerTerminalQuestionDetailed = { surfaceID, expectedPID, agentPID, agentSource, sessionID, answers in
+                guard Self.channelAgentIsCurrent(
+                    processGroupID: expectedPID,
+                    agentPID: agentPID
+                ) else { return .rejected(code: "agent_target_changed") }
+                return AgentSessionActions.submitTerminalQuestionAnswersDetailed(
+                    answers,
+                    agentID: AgentLiveModelCatalogLoader.normalizedID(agentSource),
+                    sessionID: sessionID,
+                    liveSurfaceID: surfaceID
+                )
+            }
             integration.closeAgent = { [weak self] surfaceID, expectedPID, agentPID in
                 guard let self,
                       Self.channelAgentIsCurrent(

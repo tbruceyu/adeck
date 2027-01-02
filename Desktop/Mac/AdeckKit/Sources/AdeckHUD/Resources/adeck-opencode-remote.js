@@ -436,8 +436,12 @@ export default {
         return;
       }
       const answers = decision?.updatedInput?.answers;
-      if (!answers) return;
-      await replyQuestion(requestId, Object.values(answers).map(v => [v]));
+      const answerLists = decision?.updatedInput?.answerLists;
+      if (!answers && !Array.isArray(answerLists)) return;
+      const answerArray = Array.isArray(answerLists) && answerLists.length > 0
+        ? answerLists.map(entry => Array.isArray(entry) ? entry.map(String) : [String(entry)])
+        : Object.values(answers).map(v => [v]);
+      await replyQuestion(requestId, answerArray);
     }
 
     return {

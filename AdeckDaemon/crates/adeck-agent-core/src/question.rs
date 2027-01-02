@@ -4,7 +4,10 @@
 //! into a single `PendingQuestion` model served by `AdeckDaemon`:
 //! - Antigravity (`agy`): `ask_question` (`questions: [{question, options, is_multi_select}]`)
 //! - Claude Code: `AskUserQuestion` (`questions: [{header, question, options: [{label, description}], multiSelect}]`)
-//! - Codex / generic CLIs: `request_user_input`, `ask_user`
+//! - Codex / TraeCLI: `request_user_input` (`questions: [{id, header, question, options, multiSelect}]`)
+//! - Cursor CLI: `askQuestion` (`questions: [{id, prompt, options, allowMultiple}]`)
+//! - Gemini CLI: `ask_user` (`questions: [{question, header, type, options, multiSelect}]`)
+//! - OpenCode: `question` (`questions: [{question, header, options, multiple}]`)
 //!
 //! Runs directly on the full untruncated `ToolUseRecord` inputs inside
 //! `adeck-agent-core` (including Antigravity `transcript_full.jsonl` recovery),
@@ -64,7 +67,7 @@ fn strip_tool_namespace(raw_name: &str) -> String {
 pub fn is_question_tool_name(raw_name: &str) -> bool {
     matches!(
         strip_tool_namespace(raw_name).as_str(),
-        "askquestion" | "askuserquestion" | "requestuserinput" | "askuser"
+        "askquestion" | "askuserquestion" | "requestuserinput" | "askuser" | "question"
     )
 }
 
@@ -145,6 +148,8 @@ fn parse_single_question(obj: &serde_json::Map<String, Value>) -> Option<Pending
         .or_else(|| obj.get("multiSelect"))
         .or_else(|| obj.get("multi_select"))
         .or_else(|| obj.get("allow_multiple"))
+        .or_else(|| obj.get("allowMultiple"))
+        .or_else(|| obj.get("multiple"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
@@ -154,11 +159,32 @@ fn parse_single_question(obj: &serde_json::Map<String, Value>) -> Option<Pending
         Some(other) => Some(other.clone()),
         None => None,
     };
-    let options = parsed_options_value
+    let mut options: Vec<PendingQuestionOption> = parsed_options_value
         .as_ref()
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(parse_option).collect())
         .unwrap_or_default();
+
+    // Synthesize standard Yes/No choices for Gemini CLI `ask_user` `type: "yesno"`
+    // prompts when the tool schema omits an explicit `options` array.
+    if options.is_empty()
+        && let Some(kind) = first_non_empty_str(obj, &["type", "kind", "input_type"])
+        && matches!(
+            kind.to_ascii_lowercase().as_str(),
+            "yesno" | "yes_no" | "yes-no" | "boolean" | "confirm"
+        )
+    {
+        options = vec![
+            PendingQuestionOption {
+                label: "Yes".to_string(),
+                description: None,
+            },
+            PendingQuestionOption {
+                label: "No".to_string(),
+                description: None,
+            },
+        ];
+    }
 
     Some(PendingQuestionItem {
         header,
@@ -340,5 +366,98 @@ mod tests {
             },
         ];
         assert!(extract_pending_question(&superseded).is_none());
+    }
+
+    #[test]
+    fn extracts_cursor_gemini_and_opencode_question_variants() {
+        // Cursor CLI `askQuestion` uses `prompt` and camelCase `allowMultiple`.
+        let cursor_tools = vec![ToolUseRecord {
+            id: "cursor-q1".to_string(),
+            name: "AskQuestion".to_string(),
+            input: serde_json::json!({
+                "title": "Clarifying Questions",
+                "questions": [{
+                    "id": "q1",
+                    "prompt": "Which platforms should we update?",
+                    "allowMultiple": true,
+                    "options": [
+                        {"id": "mac", "label": "macOS"},
+                        {"id": "ios", "label": "iOS"}
+                    ]
+                }]
+            })
+            .to_string(),
+            output: None,
+            status: "completed".to_string(),
+            turn_id: Some("cursor-turn-1".to_string()),
+            timestamp_secs: None,
+        }];
+        let cursor_pq = extract_pending_question(&cursor_tools).expect("cursor question");
+        assert_eq!(cursor_pq.items.len(), 1);
+        assert_eq!(cursor_pq.items[0].question, "Which platforms should we update?");
+        assert!(cursor_pq.items[0].is_multi_select);
+        assert_eq!(cursor_pq.items[0].options.len(), 2);
+
+        // Gemini CLI `ask_user` supports `type: "yesno"` (synthesizing Yes/No) and `type: "text"`.
+        let gemini_tools = vec![ToolUseRecord {
+            id: "gem-q1".to_string(),
+            name: "ask_user".to_string(),
+            input: serde_json::json!({
+                "questions": [
+                    {
+                        "header": "Tests",
+                        "question": "Run integration tests?",
+                        "type": "yesno"
+                    },
+                    {
+                        "header": "Branch",
+                        "question": "Target branch name?",
+                        "type": "text"
+                    }
+                ]
+            })
+            .to_string(),
+            output: None,
+            status: "running".to_string(),
+            turn_id: Some("gem-turn-1".to_string()),
+            timestamp_secs: None,
+        }];
+        let gemini_pq = extract_pending_question(&gemini_tools).expect("gemini question");
+        assert_eq!(gemini_pq.items.len(), 2);
+        assert_eq!(
+            gemini_pq.items[0]
+                .options
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Yes", "No"]
+        );
+        assert!(gemini_pq.items[1].options.is_empty());
+
+        // OpenCode built-in `question` tool uses `multiple: true`.
+        let opencode_tools = vec![ToolUseRecord {
+            id: "oc-q1".to_string(),
+            name: "question".to_string(),
+            input: serde_json::json!({
+                "questions": [{
+                    "header": "Targets",
+                    "question": "Select build targets",
+                    "multiple": true,
+                    "options": [
+                        {"label": "Debug", "description": "Fast local build"},
+                        {"label": "Release", "description": "Optimized binary"}
+                    ]
+                }]
+            })
+            .to_string(),
+            output: None,
+            status: "running".to_string(),
+            turn_id: Some("msg-1".to_string()),
+            timestamp_secs: None,
+        }];
+        let opencode_pq = extract_pending_question(&opencode_tools).expect("opencode question");
+        assert_eq!(opencode_pq.tool_name, "question");
+        assert!(opencode_pq.items[0].is_multi_select);
+        assert_eq!(opencode_pq.items[0].options.len(), 2);
     }
 }

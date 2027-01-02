@@ -972,12 +972,7 @@ enum AgentSessionActions {
         let delta = targetIndex - currentIndex
         let steps = abs(delta)
         let arrowKey: Ghostty.Input.Key = delta >= 0 ? .arrowDown : .arrowUp
-        let lowerLabel = optionLabel.lowercased()
-        // Claude's "Type something." / "Type here..." Ink rows accept text immediately
-        // on focus without an activation Enter, whereas Antigravity's "Write-in..."
-        // and Codex's "Other..." open an input line when Enter is pressed on the item.
-        let needsEnterToOpenInput = !lowerLabel.hasPrefix("type here")
-            && !lowerLabel.hasPrefix("type something")
+        let needsEnterToOpenInput = AgentTerminalPromptParser.freeTextOptionNeedsEnterToOpen(optionLabel)
 
         enqueuePromptAction(for: surface) { targetSurface in
             guard let model = targetSurface.surfaceModel else {
@@ -1006,6 +1001,8 @@ enum AgentSessionActions {
                 let snapshot = (targetSurface.visibleContentsSnapshot() ?? "").lowercased()
                 let alreadyInWriteIn = snapshot.contains("write-in reply")
                     || snapshot.contains("esc to discard")
+                    || snapshot.contains("enter an answer")
+                    || snapshot.contains("type your own answer")
                 if !alreadyInWriteIn {
                     model.sendKeyEvent(.init(key: .enter))
                     try? await Task.sleep(for: .milliseconds(90))
@@ -1059,26 +1056,69 @@ enum AgentSessionActions {
         return true
     }
 
+    /// Agents whose interactive TUI question picker keystrokes have been
+    /// explicitly verified for safe PTY replay when no native protocol handler
+    /// (Hook / HTTP plugin / JSON-RPC) is active.
+    private nonisolated static let verifiedPTYQuestionAgentIDs: Set<String> = [
+        "claude", "agy", "codex", "traecli", "cursor", "gemini"
+    ]
+
+    /// Evaluates whether PTY replay is safe for `agentID` given the current
+    /// visible terminal snapshot, returning `nil` when allowed or a structured
+    /// rejection code (`"question_terminal_required"` / `"question_prompt_not_visible"`)
+    /// when the user should be guided to answer directly in Terminal instead of
+    /// firing blind keystrokes into an incompatible TUI.
+    nonisolated static func preflightTerminalQuestionSupport(
+        agentID: String,
+        viewportText: String
+    ) -> String? {
+        let canonical = AgentResumeCommand.canonicalAgentID(agentID)
+        // OpenCode's TUI uses Enter to toggle multi-select, Tab to switch tabs,
+        // and a textarea that captures Enter for newlines. When the native HTTP
+        // plugin (`adeck-opencode.js`) did not intercept the question, refuse
+        // fragile PTY replay cleanly instead of corrupting terminal input.
+        if canonical == "opencode" {
+            return "question_terminal_required"
+        }
+        if !verifiedPTYQuestionAgentIDs.contains(canonical)
+            && AgentTerminalPromptParser.parse(viewportText: viewportText) == nil {
+            return "question_terminal_required"
+        }
+        return nil
+    }
+
     /// Submits structured single- or multi-question answers from a remote client
     /// (iOS/Web) to a live terminal-owned interactive picker (such as Antigravity
-    /// `ask_question` or non-blocking Claude Code `AskUserQuestion`) using the
-    /// same serialized PTY keystroke choreography as macOS Visual Agent mode.
+    /// `ask_question`, Claude Code `AskUserQuestion`, Codex/TraeCLI `request_user_input`,
+    /// Cursor `askQuestion`, or Gemini `ask_user`) using serialized PTY keystroke
+    /// choreography, or returns a structured rejection code when safe PTY replay
+    /// is unsupported.
     @discardableResult
-    static func submitTerminalQuestionAnswers(
+    static func submitTerminalQuestionAnswersDetailed(
         _ answers: [ChannelTerminalQuestionAnswer],
         agentID: String,
         sessionID: String,
         liveSurfaceID: String? = nil
-    ) -> Bool {
-        guard !answers.isEmpty,
-              let surface = liveSurface(
-                  agentID: agentID,
-                  sessionID: sessionID,
-                  liveSurfaceID: liveSurfaceID
-              ),
+    ) -> ChannelTerminalQuestionSubmitResult {
+        guard !answers.isEmpty else {
+            return .rejected(code: "invalid_agent_answer")
+        }
+        guard let surface = liveSurface(
+            agentID: agentID,
+            sessionID: sessionID,
+            liveSurfaceID: liveSurfaceID
+        ),
               !surface.processExited,
               surface.surfaceModel != nil else {
-            return false
+            return .rejected(code: "question_prompt_not_visible")
+        }
+
+        let initialScreen = surface.visibleContentsSnapshot() ?? ""
+        if let rejectionCode = preflightTerminalQuestionSupport(
+            agentID: agentID,
+            viewportText: initialScreen
+        ) {
+            return .rejected(code: rejectionCode)
         }
 
         enqueuePromptAction(for: surface) { targetSurface in
@@ -1130,7 +1170,9 @@ enum AgentSessionActions {
                 let currentIndex: Int
                 let freeTextIndex: Int
                 let freeTextLabel: String
+                let isNumberedPrompt: Bool
                 if case let .numberedChoice(options, selectedIndex) = parsedPrompt?.kind {
+                    isNumberedPrompt = true
                     currentIndex = selectedIndex
                     if let idx = options.firstIndex(where: \.opensFreeTextInput) {
                         freeTextIndex = idx
@@ -1140,6 +1182,7 @@ enum AgentSessionActions {
                         freeTextLabel = "Other"
                     }
                 } else {
+                    isNumberedPrompt = false
                     currentIndex = 0
                     freeTextIndex = max(0, answer.optionCount)
                     freeTextLabel = "Other"
@@ -1151,7 +1194,18 @@ enum AgentSessionActions {
                     .replacingOccurrences(of: "\r", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
 
-                if answer.isMultiSelect {
+                // Pure free-text question with zero choice options (e.g. Gemini CLI
+                // `ask_user` `type: "text"` or optionless `request_user_input`):
+                // type directly into the active text field and submit with Enter.
+                if answer.optionCount == 0,
+                   !isNumberedPrompt,
+                   let normalizedCustom,
+                   !normalizedCustom.isEmpty {
+                    model.sendText(normalizedCustom)
+                    try? await Task.sleep(for: .milliseconds(65))
+                    guard !targetSurface.processExited else { return }
+                    model.sendKeyEvent(.init(key: .enter))
+                } else if answer.isMultiSelect {
                     var cursor = currentIndex
                     let uniqueIndices = Array(Set(answer.optionIndices)).sorted()
                     for idx in uniqueIndices {
@@ -1163,13 +1217,16 @@ enum AgentSessionActions {
                     }
                     if let normalizedCustom, !normalizedCustom.isEmpty {
                         guard await moveCursor(cursor, freeTextIndex) else { return }
-                        let lowerLabel = freeTextLabel.lowercased()
-                        let needsEnterToOpen = !lowerLabel.hasPrefix("type here")
-                            && !lowerLabel.hasPrefix("type something")
-                        if needsEnterToOpen {
-                            model.sendKeyEvent(.init(key: .enter))
-                            try? await Task.sleep(for: .milliseconds(90))
-                            guard !targetSurface.processExited else { return }
+                        if AgentTerminalPromptParser.freeTextOptionNeedsEnterToOpen(freeTextLabel) {
+                            let snap = (targetSurface.visibleContentsSnapshot() ?? "").lowercased()
+                            if !snap.contains("write-in reply")
+                                && !snap.contains("esc to discard")
+                                && !snap.contains("enter an answer")
+                                && !snap.contains("type your own answer") {
+                                model.sendKeyEvent(.init(key: .enter))
+                                try? await Task.sleep(for: .milliseconds(90))
+                                guard !targetSurface.processExited else { return }
+                            }
                         }
                         model.sendText(normalizedCustom)
                         try? await Task.sleep(for: .milliseconds(65))
@@ -1183,12 +1240,12 @@ enum AgentSessionActions {
                     }
                 } else if let normalizedCustom, !normalizedCustom.isEmpty {
                     guard await moveCursor(currentIndex, freeTextIndex) else { return }
-                    let lowerLabel = freeTextLabel.lowercased()
-                    let needsEnterToOpen = !lowerLabel.hasPrefix("type here")
-                        && !lowerLabel.hasPrefix("type something")
-                    if needsEnterToOpen {
+                    if AgentTerminalPromptParser.freeTextOptionNeedsEnterToOpen(freeTextLabel) {
                         let snap = (targetSurface.visibleContentsSnapshot() ?? "").lowercased()
-                        if !snap.contains("write-in reply") && !snap.contains("esc to discard") {
+                        if !snap.contains("write-in reply")
+                            && !snap.contains("esc to discard")
+                            && !snap.contains("enter an answer")
+                            && !snap.contains("type your own answer") {
                             model.sendKeyEvent(.init(key: .enter))
                             try? await Task.sleep(for: .milliseconds(90))
                             guard !targetSurface.processExited else { return }
@@ -1209,8 +1266,8 @@ enum AgentSessionActions {
             }
 
             // Poll briefly for a final multi-question Review/Submit confirmation screen
-            // (e.g. Claude Code's `Submit` tab with `1. Submit answers` / `2. Cancel`,
-            // or Antigravity's `[Review]` with `enter Submit All`) and confirm it.
+            // (Claude Code `1. Submit answers`, Antigravity `[Review]`, Codex/TraeCLI
+            // `Submit with N unanswered`, or Gemini `Review` screen) and confirm it.
             try? await Task.sleep(for: .milliseconds(150))
             for attempt in 0..<8 {
                 guard !targetSurface.processExited else { return }
@@ -1235,7 +1292,22 @@ enum AgentSessionActions {
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
-        return true
+        return .submitted
+    }
+
+    @discardableResult
+    static func submitTerminalQuestionAnswers(
+        _ answers: [ChannelTerminalQuestionAnswer],
+        agentID: String,
+        sessionID: String,
+        liveSurfaceID: String? = nil
+    ) -> Bool {
+        submitTerminalQuestionAnswersDetailed(
+            answers,
+            agentID: agentID,
+            sessionID: sessionID,
+            liveSurfaceID: liveSurfaceID
+        ) == .submitted
     }
 
     /// Responds to a simple `[Y/n]` / `(y/n)` interactive terminal prompt.

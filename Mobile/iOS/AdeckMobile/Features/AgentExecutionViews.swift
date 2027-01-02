@@ -1287,6 +1287,7 @@ struct CodexInlinePromptCard: View {
 struct CodexPendingQuestionCard: View {
     let pendingQuestion: RemoteAgentPendingQuestion
     let busy: Bool
+    var errorMessage: String? = nil
     let onOpenTerminal: (() -> Void)?
     let onSubmit: ([RemoteTerminalQuestionAnswerPayload]) -> Void
 
@@ -1441,44 +1442,51 @@ struct CodexPendingQuestionCard: View {
                             .buttonStyle(.plain)
                         }
 
-                        // Optional custom free-text ("Other") row
-                        let otherActive = customActiveByQuestion.contains(activeIndex)
+                        // Optional custom free-text ("Other") row — or direct input
+                        // when the question has no predefined options (e.g. Gemini `type: "text"`).
+                        let isPureFreeText = item.options.isEmpty
+                        let otherActive = isPureFreeText
+                            || customActiveByQuestion.contains(activeIndex)
                             || !(customTextByQuestion[activeIndex] ?? "").isEmpty
                         VStack(alignment: .leading, spacing: 6) {
-                            Button {
-                                if otherActive && (customTextByQuestion[activeIndex] ?? "").isEmpty {
-                                    customActiveByQuestion.remove(activeIndex)
-                                } else {
-                                    customActiveByQuestion.insert(activeIndex)
-                                    if !item.is_multi_select {
-                                        selectedByQuestion[activeIndex] = []
+                            if !isPureFreeText {
+                                Button {
+                                    if otherActive && (customTextByQuestion[activeIndex] ?? "").isEmpty {
+                                        customActiveByQuestion.remove(activeIndex)
+                                    } else {
+                                        customActiveByQuestion.insert(activeIndex)
+                                        if !item.is_multi_select {
+                                            selectedByQuestion[activeIndex] = []
+                                        }
+                                        customFieldFocused = true
                                     }
-                                    customFieldFocused = true
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: otherActive ? "pencil.circle.fill" : "pencil.circle")
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(otherActive ? Theme.accentForeground : Theme.textTertiary)
+                                        Text("Other…")
+                                            .font(.system(size: 12.5, weight: otherActive ? .semibold : .regular))
+                                            .foregroundStyle(Theme.textPrimary)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(otherActive ? Theme.accent.opacity(0.12) : Theme.surface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(otherActive ? Theme.accent.opacity(0.4) : Theme.border, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: otherActive ? "pencil.circle.fill" : "pencil.circle")
-                                        .font(.system(size: 14, weight: .medium))
-                                        .foregroundStyle(otherActive ? Theme.accentForeground : Theme.textTertiary)
-                                    Text("Other…")
-                                        .font(.system(size: 12.5, weight: otherActive ? .semibold : .regular))
-                                        .foregroundStyle(Theme.textPrimary)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(otherActive ? Theme.accent.opacity(0.12) : Theme.surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(otherActive ? Theme.accent.opacity(0.4) : Theme.border, lineWidth: 1)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
 
                             if otherActive {
                                 TextField(
-                                    String(localized: "Type custom answer…"),
+                                    isPureFreeText
+                                        ? String(localized: "Type your answer…")
+                                        : String(localized: "Type custom answer…"),
                                     text: Binding(
                                         get: { customTextByQuestion[activeIndex] ?? "" },
                                         set: { newValue in
@@ -1505,6 +1513,41 @@ struct CodexPendingQuestionCard: View {
                     }
                 }
                 .frame(maxHeight: 220)
+
+                if let errorMessage, !errorMessage.isEmpty {
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.warning)
+                        Text(errorMessage)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        if let onOpenTerminal {
+                            Button {
+                                onOpenTerminal()
+                            } label: {
+                                Text(String(localized: "Open Terminal"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.primaryActionForeground)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Theme.primaryActionFill)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Theme.warning.opacity(0.12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Theme.warning.opacity(0.35), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
 
                 HStack(spacing: 8) {
                     if items.count > 1 {
@@ -1536,7 +1579,11 @@ struct CodexPendingQuestionCard: View {
                         .buttonStyle(.plain)
                         .disabled(activeIndex + 1 >= items.count)
                     } else {
-                        Text(item.is_multi_select ? String(localized: "Select one or more") : String(localized: "Select one"))
+                        Text(
+                            item.options.isEmpty
+                                ? String(localized: "Type your answer")
+                                : (item.is_multi_select ? String(localized: "Select one or more") : String(localized: "Select one"))
+                        )
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.textTertiary)
                     }
@@ -1607,9 +1654,13 @@ struct CodexPendingQuestionCard: View {
         customFieldFocused = false
         let payload: [RemoteTerminalQuestionAnswerPayload] = items.enumerated().map { idx, item in
             let indices = Array(selectedByQuestion[idx] ?? []).sorted()
+            let labels = indices.compactMap { optIdx in
+                (optIdx >= 0 && optIdx < item.options.count) ? item.options[optIdx].label : nil
+            }
             let custom = (customTextByQuestion[idx] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return RemoteTerminalQuestionAnswerPayload(
                 optionIndices: indices,
+                selectedLabels: labels,
                 customText: custom.isEmpty ? nil : custom,
                 isMultiSelect: item.is_multi_select,
                 optionCount: item.options.count

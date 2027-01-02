@@ -8910,4 +8910,28 @@ struct AdeckMobileTests {
         #expect(observer.runPinnedTokens(for: "dev-1").isEmpty)
         #expect(observer.runPinnedFallbackRecords(for: "dev-1").isEmpty)
     }
+
+    @Test func terminalQuestionPayloadIncludesSelectedLabelsAndMapsStructuredErrors() {
+        let payload = RemoteTerminalQuestionAnswerPayload(
+            optionIndices: [0, 2],
+            selectedLabels: ["macOS", "Linux"],
+            customText: "  custom note  ",
+            isMultiSelect: true,
+            optionCount: 3
+        )
+        let dict = payload.dictionary
+        #expect((dict["option_indices"] as? [Int]) == [0, 2])
+        #expect((dict["selected_labels"] as? [String]) == ["macOS", "Linux"])
+        #expect((dict["custom_text"] as? String) == "custom note")
+        #expect((dict["is_multi_select"] as? Bool) == true)
+        #expect((dict["option_count"] as? Int) == 3)
+
+        let terminalRequired = RemoteAPIError(code: "question_terminal_required", status: 409)
+        #expect(terminalRequired.errorDescription?.isEmpty == false)
+        #expect(terminalRequired.errorDescription != "question_terminal_required")
+
+        let notVisible = RemoteAPIError(code: "question_prompt_not_visible", status: 409)
+        #expect(notVisible.errorDescription?.isEmpty == false)
+        #expect(notVisible.errorDescription != "question_prompt_not_visible")
+    }
 }

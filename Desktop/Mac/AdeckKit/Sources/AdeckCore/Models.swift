@@ -718,7 +718,7 @@ public struct HookEvent {
                 if let prompt = (input["Prompt"] ?? input["prompt"]) as? String { return String(prompt.prefix(40)) }
             case "TodoWrite":
                 return "Updating tasks"
-            case "ask_question", "AskUserQuestion", "request_user_input", "ask_user":
+            case "ask_question", "AskUserQuestion", "AskQuestion", "request_user_input", "ask_user", "question":
                 if let questions = input["questions"] as? [[String: Any]] {
                     let texts = questions.compactMap { item -> String? in
                         HookEvent.firstString(in: item, keys: ["question", "prompt"])
@@ -759,7 +759,7 @@ public struct HookEvent {
             return false
         }
         switch raw.lowercased() {
-        case "ask_question", "askuserquestion", "request_user_input", "ask_user":
+        case "ask_question", "askquestion", "askuserquestion", "request_user_input", "ask_user", "question":
             return true
         default:
             return false
