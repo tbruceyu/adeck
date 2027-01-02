@@ -1345,6 +1345,24 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn recognizes_cross_agent_question_tool_names() {
+        for name in [
+            "ask_question",
+            "default_api:ask_question",
+            "AskUserQuestion",
+            "AskQuestion",
+            "cursor/ask_question",
+            "request_user_input",
+            "ask_user",
+            "question",
+        ] {
+            assert!(is_question_tool_name(Some(name)), "expected {name} to match");
+        }
+        assert!(!is_question_tool_name(Some("Bash")));
+        assert!(!is_question_tool_name(None));
+    }
 }
 
 fn is_question_tool_name(tool_name: Option<&str>) -> bool {
@@ -1362,6 +1380,6 @@ fn is_question_tool_name(tool_name: Option<&str>) -> bool {
         .to_ascii_lowercase();
     matches!(
         bare.as_str(),
-        "ask_question" | "askuserquestion" | "request_user_input" | "ask_user"
+        "ask_question" | "askquestion" | "askuserquestion" | "request_user_input" | "ask_user" | "question"
     )
 }

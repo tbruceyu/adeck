@@ -14361,6 +14361,23 @@
         }
       }
     },
+    "Still waiting for confirmation in Terminal. Open Terminal to check or submit again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Still waiting for confirmation in Terminal. Open Terminal to check or submit again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端似乎仍在等待确认，请打开终端查看或重新提交。"
+          }
+        }
+      }
+    },
     "Stop": {
       "localizations": {
         "en": {

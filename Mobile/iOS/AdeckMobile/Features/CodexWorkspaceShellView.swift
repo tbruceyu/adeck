@@ -1205,6 +1205,7 @@ private struct CodexThreadDetailView: View {
     @State private var submittedPendingQuestionID: String?
     @State private var pendingQuestionError: String?
     @State private var pendingQuestionErrorToolID: String?
+    @State private var pendingQuestionRecoveryTask: Task<Void, Never>?
     @State private var suppressBackgroundDismissUntil: Date = .distantPast
 
     init(
@@ -1814,6 +1815,8 @@ private struct CodexThreadDetailView: View {
             olderTurnsLoadTask = nil
             noticeDismissTask?.cancel()
             noticeDismissTask = nil
+            pendingQuestionRecoveryTask?.cancel()
+            pendingQuestionRecoveryTask = nil
             resumeResetTask?.cancel()
             resumeResetTask = nil
             workspaceFilesTask?.cancel()
@@ -3520,9 +3523,26 @@ private struct CodexThreadDetailView: View {
             submittedPendingQuestionID = pendingQuestion.tool_id
             MobileHaptics.success()
             showNotice(String(localized: "Question answers sent to terminal."))
+            // Bounded recovery watchdog: if the exact same pending question is
+            // still unresolved after 6s (e.g. terminal stalled on an unexpected
+            // confirmation screen), resurface the card with an Open Terminal hint.
+            let submittedToolID = pendingQuestion.tool_id
+            pendingQuestionRecoveryTask?.cancel()
+            pendingQuestionRecoveryTask = Task {
+                try? await Task.sleep(for: .seconds(6.0))
+                guard !Task.isCancelled else { return }
+                if submittedPendingQuestionID == submittedToolID,
+                   timelineState.committedDetail?.pending_question?.tool_id == submittedToolID {
+                    submittedPendingQuestionID = nil
+                    pendingQuestionError = String(localized: "Still waiting for confirmation in Terminal. Open Terminal to check or submit again.")
+                    pendingQuestionErrorToolID = submittedToolID
+                }
+            }
             try? await Task.sleep(for: .milliseconds(800))
             submittingPendingQuestionID = nil
         } catch {
+            pendingQuestionRecoveryTask?.cancel()
+            pendingQuestionRecoveryTask = nil
             submittingPendingQuestionID = nil
             pendingQuestionError = error.localizedDescription
             pendingQuestionErrorToolID = pendingQuestion.tool_id

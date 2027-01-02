@@ -1464,5 +1464,63 @@ struct AgentDrawerComposerTests {
             agentID: "cursor",
             viewportText: cursorViewport
         ) == nil)
+
+        // 5. Status-bar timer/spinner tick on the same question must NOT count as a transition.
+        let q1Tick1 = """
+        Question 1/2
+        Pick DB engine?
+        ❯ 1. SQLite
+          2. PostgreSQL
+        enter to submit answer · 12s
+        """
+        let q1Tick2 = """
+        Question 1/2
+        Pick DB engine?
+        ❯ 1. SQLite
+          2. PostgreSQL
+        enter to submit answer · 13s
+        """
+        let q2Screen = """
+        Question 2/2
+        Enable WAL mode?
+        ❯ 1. Yes
+          2. No
+        enter to submit answer · 13s
+        """
+        let pQ1Tick1 = AgentTerminalPromptParser.parse(viewportText: q1Tick1)
+        let pQ1Tick2 = AgentTerminalPromptParser.parse(viewportText: q1Tick2)
+        let pQ2 = AgentTerminalPromptParser.parse(viewportText: q2Screen)
+        #expect(AgentTerminalPromptParser.hasPromptTransitioned(
+            from: pQ1Tick1,
+            previousScreen: q1Tick1,
+            to: pQ1Tick2,
+            currentScreen: q1Tick2,
+            expectedNextQuestion: 2
+        ) == false)
+        #expect(AgentTerminalPromptParser.hasPromptTransitioned(
+            from: pQ1Tick1,
+            previousScreen: q1Tick1,
+            to: pQ2,
+            currentScreen: q2Screen,
+            expectedNextQuestion: 2
+        ) == true)
+
+        // 6. AgentQuestionToolParser mirrors AdeckDaemon cross-agent schemas
+        let parsedCrossAgent = AgentQuestionToolParser.parse(arguments: [
+            "questions": [
+                [
+                    "prompt": "Select targets",
+                    "allowMultiple": true,
+                    "options": [["label": "macOS"], ["label": "iOS"]],
+                ],
+                [
+                    "question": "Run tests?",
+                    "type": "yesno",
+                ],
+            ]
+        ])
+        #expect(parsedCrossAgent.count == 2)
+        #expect(parsedCrossAgent[0].isMultiSelect == true)
+        #expect(parsedCrossAgent[1].options.map(\.label) == ["Yes", "No"])
     }
 }

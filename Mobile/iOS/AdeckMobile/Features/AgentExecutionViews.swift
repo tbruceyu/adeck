@@ -1508,6 +1508,13 @@ struct CodexPendingQuestionCard: View {
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 .focused($customFieldFocused)
+                                .submitLabel(activeIndex + 1 < items.count ? .next : .done)
+                                .onSubmit {
+                                    customFieldFocused = false
+                                    if activeIndex + 1 < items.count && !isQuestionAnswered(activeIndex + 1) {
+                                        activeIndex += 1
+                                    }
+                                }
                             }
                         }
                     }

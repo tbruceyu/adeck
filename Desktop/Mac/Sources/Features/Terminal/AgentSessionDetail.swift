@@ -8634,6 +8634,11 @@ enum AgentQuestionToolParser {
         if let rawQuestions = arguments["questions"] as? [[String: Any]] {
             let parsed = rawQuestions.compactMap(parseSingleQuestion(_:))
             if !parsed.isEmpty { return parsed }
+        } else if let rawString = arguments["questions"] as? String,
+                  let data = rawString.data(using: .utf8),
+                  let decoded = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            let parsed = decoded.compactMap(parseSingleQuestion(_:))
+            if !parsed.isEmpty { return parsed }
         }
         if let single = parseSingleQuestion(arguments) {
             return [single]
@@ -8714,37 +8719,70 @@ enum AgentQuestionToolParser {
     }
 
     private static func parseSingleQuestion(_ dict: [String: Any]) -> AgentParsedQuestionItem? {
-        let rawQuestion = (dict["question"] as? String) ?? (dict["prompt"] as? String)
+        let rawQuestion = (dict["question"] as? String)
+            ?? (dict["prompt"] as? String)
+            ?? (dict["title"] as? String)
         guard let question = rawQuestion?.trimmingCharacters(in: .whitespacesAndNewlines),
               !question.isEmpty else {
             return nil
         }
-        let header = (dict["header"] as? String)?
+        let header = ((dict["header"] as? String)
+            ?? (dict["topic"] as? String)
+            ?? (dict["section"] as? String))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let isMultiSelect = (dict["is_multi_select"] as? Bool)
             ?? (dict["multiSelect"] as? Bool)
             ?? (dict["multi_select"] as? Bool)
+            ?? (dict["allow_multiple"] as? Bool)
+            ?? (dict["allowMultiple"] as? Bool)
+            ?? (dict["multiple"] as? Bool)
             ?? false
 
         var options: [AgentParsedQuestionItem.Option] = []
-        if let stringOptions = dict["options"] as? [String] {
+        let rawOptionsValue: Any? = {
+            let candidate = dict["options"] ?? dict["choices"]
+            if let str = candidate as? String,
+               let data = str.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data) {
+                return parsed
+            }
+            return candidate
+        }()
+        if let stringOptions = rawOptionsValue as? [String] {
             options = stringOptions.compactMap { raw in
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? nil : .init(label: trimmed, description: nil)
             }
-        } else if let objectOptions = dict["options"] as? [[String: Any]] {
+        } else if let objectOptions = rawOptionsValue as? [[String: Any]] {
             options = objectOptions.compactMap { entry in
                 let rawLabel = (entry["label"] as? String)
                     ?? (entry["title"] as? String)
                     ?? (entry["value"] as? String)
+                    ?? (entry["text"] as? String)
+                    ?? (entry["name"] as? String)
                 guard let label = rawLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !label.isEmpty else {
                     return nil
                 }
-                let desc = (entry["description"] as? String)?
+                let desc = ((entry["description"] as? String)
+                    ?? (entry["detail"] as? String)
+                    ?? (entry["subtitle"] as? String))?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 return .init(label: label, description: (desc?.isEmpty == false) ? desc : nil)
             }
+        }
+
+        // Mirror AdeckDaemon's `question.rs` synthesis for Gemini CLI `ask_user`
+        // `type: "yesno"` questions that omit an explicit `options` array.
+        if options.isEmpty,
+           let rawType = ((dict["type"] as? String)
+               ?? (dict["kind"] as? String)
+               ?? (dict["input_type"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           ["yesno", "yes_no", "yes-no", "boolean", "confirm"].contains(rawType) {
+            options = [
+                .init(label: "Yes", description: nil),
+                .init(label: "No", description: nil),
+            ]
         }
 
         return AgentParsedQuestionItem(

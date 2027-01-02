@@ -1300,6 +1300,37 @@ enum AgentTerminalPromptParser {
             || (lower.contains("tell ") && lower.contains("what to"))
     }
 
+    /// Returns `true` once a live multi-question terminal screen has genuinely
+    /// advanced past `previousPrompt` (ignoring cosmetic status-bar clock or
+    /// spinner ticks that alter raw screen text while the same question remains).
+    static func hasPromptTransitioned(
+        from previousPrompt: AgentTerminalPrompt?,
+        previousScreen: String,
+        to currentPrompt: AgentTerminalPrompt?,
+        currentScreen: String,
+        expectedNextQuestion: Int
+    ) -> Bool {
+        if let prev = previousPrompt {
+            guard let curr = currentPrompt else {
+                // Prompt cleared or transitioned into an intermediate paint / submit state.
+                return currentScreen != previousScreen
+            }
+            if let currProgress = curr.questionProgress,
+               currProgress.current >= expectedNextQuestion {
+                return true
+            }
+            if curr.title != prev.title {
+                return true
+            }
+            if case .review = curr.kind, case .numberedChoice = prev.kind {
+                return true
+            }
+            // Same title and same question progress: only a status-bar timer/spinner tick.
+            return false
+        }
+        return currentScreen != previousScreen
+    }
+
     /// Returns whether focusing a free-text option row requires pressing `Enter`
     /// first to open the text input before sending characters.
     ///

@@ -1142,12 +1142,19 @@ enum AgentSessionActions {
                 return true
             }
 
-            let waitForScreenTransition: (String) async -> Bool = { previousScreen in
+            let waitForScreenTransition: (String, AgentTerminalPrompt?, Int) async -> Bool = { previousScreen, previousPrompt, expectedNextQuestion in
                 try? await Task.sleep(for: .milliseconds(120))
                 guard !targetSurface.processExited else { return false }
-                for _ in 0..<5 {
+                for _ in 0..<8 {
                     let currentScreen = targetSurface.visibleContentsSnapshot() ?? ""
-                    if currentScreen != previousScreen {
+                    let currentPrompt = AgentTerminalPromptParser.parse(viewportText: currentScreen)
+                    if AgentTerminalPromptParser.hasPromptTransitioned(
+                        from: previousPrompt,
+                        previousScreen: previousScreen,
+                        to: currentPrompt,
+                        currentScreen: currentScreen,
+                        expectedNextQuestion: expectedNextQuestion
+                    ) {
                         // Allow one extra paint frame for Ink/TUI to finish drawing options.
                         try? await Task.sleep(for: .milliseconds(60))
                         return !targetSurface.processExited
@@ -1261,7 +1268,7 @@ enum AgentSessionActions {
                 }
 
                 if qIdx + 1 < answers.count {
-                    guard await waitForScreenTransition(screen) else { return }
+                    guard await waitForScreenTransition(screen, parsedPrompt, qIdx + 2) else { return }
                 }
             }
 
