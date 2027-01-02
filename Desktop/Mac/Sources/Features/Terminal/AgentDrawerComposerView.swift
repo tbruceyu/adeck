@@ -3365,6 +3365,8 @@ struct AgentDrawerComposerView: View {
     var onOptimisticMessageFailed: ((String?, String) -> Void)? = nil
     var onPromoteTerminalQueued: (() -> Void)? = nil
     var onConversationReset: (() -> Void)? = nil
+    var isSideChatEnabled: Bool = false
+    var onSubmitSideChat: ((AgentSideChatSlashCommand) -> Void)? = nil
     let onMessageSent: () -> Void
     let onSessionEnded: () -> Void
 
@@ -3576,6 +3578,31 @@ struct AgentDrawerComposerView: View {
                 return false
             },
             topContent: {
+                if isSideChatEnabled,
+                   let armed = AgentSideChatSlashCommandParser.armedPrefix(for: draftText) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(AdeckHighlight.foreground)
+                        Text(String(format: String(localized: "%@ will open in ephemeral Side Chat without interrupting the main Agent"), armed))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AdeckHighlight.foreground)
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(AdeckHighlight.softFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(AdeckHighlight.softBorder, lineWidth: 1)
+                    )
+                    .padding(.bottom, 4)
+                    .transition(.opacity)
+                }
+
                 if isReviewingPrompt || isCurrentPromptReview {
                     terminalReviewCard(activeTerminalPrompt)
                         .transition(.opacity)
@@ -5281,6 +5308,15 @@ struct AgentDrawerComposerView: View {
     // MARK: - Actions & Polling
 
     private func submitDraft(forceSteerImmediate: Bool) {
+        if isSideChatEnabled,
+           composer.attachments.isEmpty,
+           let sideCmd = AgentSideChatSlashCommandParser.parse(draftText),
+           let onSubmitSideChat {
+            composer.clearDraftAndAttachments(draftText: $draftText)
+            onSubmitSideChat(sideCmd)
+            return
+        }
+
         let composed = composer.composePayload(draftText: draftText)
         let trimmed = composed.trimmedText
         guard !trimmed.isEmpty || !composer.attachments.isEmpty else { return }

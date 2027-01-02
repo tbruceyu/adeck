@@ -16,6 +16,7 @@ pub mod question;
 pub mod search;
 pub mod session_detail;
 pub mod session_store;
+pub mod side_chat;
 pub mod subagents;
 pub mod tools;
 pub mod transcript_paths;

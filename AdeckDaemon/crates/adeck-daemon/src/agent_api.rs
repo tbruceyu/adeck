@@ -429,6 +429,7 @@ pub struct AgentCoreService {
     cwd_scanners: Arc<Mutex<HashMap<String, ManagedCwdScanner>>>,
     session_store: Arc<AgentSessionStore>,
     history_index_cache: Arc<Mutex<Option<(Instant, Vec<adeck_agent_core::project_catalog::DiscoveredCliSession>)>>>,
+    side_chat_cancels: crate::side_chat_api::SideChatCancelMap,
 }
 
 impl AgentCoreService {
@@ -549,7 +550,12 @@ impl AgentCoreService {
             cwd_scanners,
             session_store: Arc::new(AgentSessionStore::new()),
             history_index_cache,
+            side_chat_cancels: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    pub(crate) fn side_chat_cancels(&self) -> crate::side_chat_api::SideChatCancelMap {
+        Arc::clone(&self.side_chat_cancels)
     }
 
     pub fn registry(&self) -> Arc<AgentRegistry> {
@@ -1223,6 +1229,14 @@ pub fn router(ctx: AppContext) -> Router {
         .route(
             "/v1/agent-core/transcript/tail-stream",
             get(stream_transcript_tail),
+        )
+        .route(
+            "/v1/agent-core/side-chat/ask",
+            post(crate::side_chat_api::ask_side_chat),
+        )
+        .route(
+            "/v1/agent-core/side-chat/cancel",
+            post(crate::side_chat_api::cancel_side_chat),
         )
         .with_state(ctx)
 }

@@ -1090,7 +1090,7 @@ actor AdeckDaemonAgentClient {
 
     // MARK: - Concurrency Limiter & Coalescing State (Transport backed by Rust AdeckDeskCore)
 
-    private static let ioQueue = DispatchQueue(
+    static let ioQueue = DispatchQueue(
         label: "dev.adeck.desk-core.agent-client",
         qos: .userInitiated,
         attributes: .concurrent
@@ -1198,7 +1198,7 @@ actor AdeckDaemonAgentClient {
 
     // MARK: - Endpoint Resolution & Coalesced Loopback TCP Transport
 
-    private func resolveEndpoint() async throws -> AdeckDaemonHTTPEndpoint {
+    func resolveEndpoint() async throws -> AdeckDaemonHTTPEndpoint {
         if let live = AdeckDaemonLoopbackTransport.resolveLiveEndpoint() {
             return live
         }
@@ -1278,7 +1278,7 @@ actor AdeckDaemonAgentClient {
         }
     }
 
-    private func performBoundedRequest(
+    func performBoundedRequest(
         path: String,
         method: String,
         bodyData: Data?,

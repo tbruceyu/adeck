@@ -3518,6 +3518,18 @@ private struct ExperimentalFeaturesPage: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+
+                Toggle(isOn: $experimental.agentSideChatEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(l10n["experimental_agent_side_chat_title"])
+                            experimentalPreviewBadge
+                        }
+                        Text(l10n["experimental_agent_side_chat_desc"])
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             } header: {
                 Text(l10n["experimental_section_unstable"])
             } footer: {

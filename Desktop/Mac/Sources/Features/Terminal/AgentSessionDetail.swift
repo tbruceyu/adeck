@@ -2948,11 +2948,15 @@ private struct AgentSessionDrawerFocusBridge: NSViewRepresentable {
     let isSearchVisible: Bool
     let hasSearchMatches: Bool
     let hasComposerDraft: Bool
+    let isSideChatEnabled: Bool
+    let isSideChatOpen: Bool
     let composerEscapeCoordinator: AgentComposerEscapeCoordinator?
     let onOpenSearch: () -> Void
     let onDismissSearch: () -> Void
     let onNextMatch: () -> Void
     let onPreviousMatch: () -> Void
+    let onToggleSideChat: () -> Void
+    let onEscapeSideChat: () -> Bool
     let onCloseDrawer: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -2986,11 +2990,15 @@ private struct AgentSessionDrawerFocusBridge: NSViewRepresentable {
         coordinator.isSearchVisible = isSearchVisible
         coordinator.hasSearchMatches = hasSearchMatches
         coordinator.hasComposerDraft = hasComposerDraft
+        coordinator.isSideChatEnabled = isSideChatEnabled
+        coordinator.isSideChatOpen = isSideChatOpen
         coordinator.composerEscapeCoordinator = composerEscapeCoordinator
         coordinator.onOpenSearch = onOpenSearch
         coordinator.onDismissSearch = onDismissSearch
         coordinator.onNextMatch = onNextMatch
         coordinator.onPreviousMatch = onPreviousMatch
+        coordinator.onToggleSideChat = onToggleSideChat
+        coordinator.onEscapeSideChat = onEscapeSideChat
         coordinator.onCloseDrawer = onCloseDrawer
         if wasActive != isActive || wasFocused != isFocusedContainer {
             coordinator.syncActivationState(
@@ -3030,11 +3038,15 @@ private struct AgentSessionDrawerFocusBridge: NSViewRepresentable {
         var isSearchVisible = false
         var hasSearchMatches = false
         var hasComposerDraft = false
+        var isSideChatEnabled = false
+        var isSideChatOpen = false
         var composerEscapeCoordinator: AgentComposerEscapeCoordinator?
         var onOpenSearch: () -> Void = {}
         var onDismissSearch: () -> Void = {}
         var onNextMatch: () -> Void = {}
         var onPreviousMatch: () -> Void = {}
+        var onToggleSideChat: () -> Void = {}
+        var onEscapeSideChat: () -> Bool = { false }
         var onCloseDrawer: () -> Void = {}
 
         func attach(to view: DrawerFocusAnchorNSView) {
@@ -3204,6 +3216,9 @@ private struct AgentSessionDrawerFocusBridge: NSViewRepresentable {
                 if composerEscapeCoordinator?.handleEscape?() == true {
                     return nil
                 }
+                if isSideChatEnabled, isSideChatOpen, onEscapeSideChat() {
+                    return nil
+                }
                 if isSearchVisible {
                     onDismissSearch()
                     DispatchQueue.main.async { [weak window, weak anchor] in
@@ -3215,6 +3230,12 @@ private struct AgentSessionDrawerFocusBridge: NSViewRepresentable {
                 } else if allowsEscapeToClose {
                     onCloseDrawer()
                 }
+                return nil
+            }
+
+            // Cmd+Option+S toggles the experimental Side Chat companion panel.
+            if isSideChatEnabled, mods == [.command, .option], key == "s" {
+                onToggleSideChat()
                 return nil
             }
 
@@ -3860,6 +3881,9 @@ struct AgentSessionDetailView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var terminalTheme = AdeckTerminalTheme.shared
     @ObservedObject private var customTitleStore = AgentSessionCustomTitleStore.shared
+    @ObservedObject private var experimentalFeatures = ExperimentalFeaturesSettings.shared
+    @ObservedObject private var sideChatStore = AgentSideChatStore.shared
+    @State private var sideChatWidth: CGFloat = 360
     @State private var detail = AgentSessionDetail(messages: [], tools: [], diffs: [])
     @State private var conversationTurns: [AgentConversationTurn] = []
     @State private var optimisticTurns: [AgentOptimisticUserTurn] = []
@@ -4156,79 +4180,239 @@ struct AgentSessionDetailView: View {
         )
     }
 
+    private var sideChatSessionKey: String {
+        AgentSideChatStore.sessionKey(agentID: rootRecord.source.id, sessionID: rootRecord.id)
+    }
+
+    private var isSideChatAvailable: Bool {
+        experimentalFeatures.agentSideChatEnabled && selectedSubagentID == nil
+    }
+
+    private var isSideChatOpen: Bool {
+        isSideChatAvailable && sideChatStore.isOpen(for: sideChatSessionKey)
+    }
+
+    private var sideChatParentContext: AgentSideChatParentContext {
+        let settledCount = conversationTurns.filter { !$0.responses.isEmpty }.count
+        let liveStatus: String? = liveState?.waitingDetail
+            ?? (effectiveIsSessionRunning ? String(localized: "Running current turn") : nil)
+        return AgentSideChatParentContext(
+            sessionKey: sideChatSessionKey,
+            agentID: rootRecord.source.id,
+            parentSessionID: rootRecord.isSyntheticSessionID ? nil : rootRecord.id,
+            parentTranscriptPath: rootRecord.isRemote ? nil : rootRecord.transcriptPath,
+            workingDirectory: rootRecord.isRemote ? rootRecord.remoteEndpoint?.remotePath : workingDirectory,
+            model: liveState?.liveModel ?? detail.tokenUsage?.model,
+            reasoningEffort: nil,
+            parentIsBusy: effectiveIsSessionRunning,
+            parentHasSettledTurn: settledCount > 0,
+            parentLiveStatus: liveStatus,
+            currentMainTurnCount: effectiveConversationTurns.count
+        )
+    }
+
+    private func insertSideChatTextIntoMainComposer(_ text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        if composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            composerDraft = cleaned
+        } else {
+            composerDraft += "\n\n" + cleaned
+        }
+        flashCopyToast(String(localized: "Inserted into main input"))
+    }
+
     private var mainLayout: some View {
-        VStack(spacing: 0) {
-            header
-            Rectangle().fill(palette.border).frame(height: 1)
-            if isSearchVisible || hasSearchQuery {
-                searchToolbar
-                Rectangle().fill(palette.border).frame(height: 1)
-            }
-            if !subagentNodes.isEmpty {
-                subagentsPanel
-                Rectangle().fill(palette.border).frame(height: 1)
-            }
-            content
-                .overlay(alignment: .top) {
-                    if let errorToastMessage {
-                        errorToastBanner(message: errorToastMessage)
-                            .padding(.top, 12)
-                            .padding(.horizontal, 16)
-                            .transition(.move(edge: .top).combined(with: .opacity))
+        let canForkRoot = !rootRecord.isSyntheticSessionID
+            && AgentResumeCommand.forkCommand(agentID: rootRecord.source.id, sessionID: rootRecord.id) != nil
+            && (!rootRecord.isRemote || rootRecord.remoteEndpoint != nil)
+
+        return GeometryReader { geo in
+            let showDockedSideBySide = isSideChatOpen && geo.size.width >= 660
+            let showOverlaySidePanel = isSideChatOpen && geo.size.width < 660
+
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    header
+                    Rectangle().fill(palette.border).frame(height: 1)
+                    if isSearchVisible || hasSearchQuery {
+                        searchToolbar
+                        Rectangle().fill(palette.border).frame(height: 1)
+                    }
+                    if !subagentNodes.isEmpty {
+                        subagentsPanel
+                        Rectangle().fill(palette.border).frame(height: 1)
+                    }
+                    content
+                        .overlay(alignment: .top) {
+                            if let errorToastMessage {
+                                errorToastBanner(message: errorToastMessage)
+                                    .padding(.top, 12)
+                                    .padding(.horizontal, 16)
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            }
+                        }
+                        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: errorToastMessage)
+                    let hasLiveComposer = selectedSubagentID == nil && liveState != nil
+                    let hasEndedBar = !hasLiveComposer && (isFullTabCanvas || isEmbeddedSplitPane) && selectedSubagentID == nil && !isBootstrapping
+                    if selectedSubagentID == nil, let liveState {
+                        AgentDrawerComposerView(
+                            record: rootRecord,
+                            workingDirectory: workingDirectory,
+                            liveState: liveState,
+                            detectedModel: detail.tokenUsage?.model,
+                            tokenUsage: detail.tokenUsage,
+                            pendingQuestionFallback: latestPendingQuestions,
+                            escapeCoordinator: composerEscapeCoordinator,
+                            isInteractiveInputMounted: isDrawerTransitionSettled && !isClosingDrawer,
+                            palette: palette,
+                            draftText: $composerDraft,
+                            onOpenTerminal: onOpenTerminal,
+                            onPreviewImages: { items, index in
+                                presentImageLightbox(items: items, index: index)
+                            },
+                            hasTerminalQueuedPrompt: !steerableTerminalQueuedTurnIDs.isEmpty,
+                            onOptimisticMessageSubmitted: { submission in
+                                handleOptimisticSubmission(submission)
+                            },
+                            onOptimisticMessageTerminalQueued: { optimisticID in
+                                handleOptimisticTerminalQueued(id: optimisticID)
+                            },
+                            onOptimisticMessageDismissed: { optimisticID in
+                                handleOptimisticDismissal(id: optimisticID)
+                            },
+                            onOptimisticMessageFailed: { optimisticID, errorMessage in
+                                handleOptimisticFailure(id: optimisticID, errorMessage: errorMessage)
+                            },
+                            onPromoteTerminalQueued: {
+                                promoteTerminalQueuedPrompt(turnID: nil)
+                            },
+                            onConversationReset: {
+                                handleLiveConversationReset()
+                            },
+                            isSideChatEnabled: isSideChatAvailable,
+                            onSubmitSideChat: { command in
+                                if command.hasQuestion {
+                                    sideChatStore.submitQuestion(
+                                        command.question,
+                                        context: sideChatParentContext
+                                    )
+                                } else {
+                                    sideChatStore.open(
+                                        sessionKey: sideChatSessionKey,
+                                        currentMainTurnCount: effectiveConversationTurns.count
+                                    )
+                                }
+                            },
+                            onMessageSent: {
+                                followBox.state.beginProgrammaticScrollToBottom()
+                                syncFloatingIndicator()
+                                scrollToBottomTrigger &+= 1
+                                schedulePostSendRefresh()
+                            },
+                            onSessionEnded: {
+                                refreshLiveSessionState()
+                            }
+                        )
+                        .transition(.identity)
+                    } else if hasEndedBar {
+                        fullTabSessionEndedBar
                     }
                 }
-                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: errorToastMessage)
-            let hasLiveComposer = selectedSubagentID == nil && liveState != nil
-            let hasEndedBar = !hasLiveComposer && (isFullTabCanvas || isEmbeddedSplitPane) && selectedSubagentID == nil && !isBootstrapping
-            if selectedSubagentID == nil, let liveState {
-                AgentDrawerComposerView(
-                    record: rootRecord,
-                    workingDirectory: workingDirectory,
-                    liveState: liveState,
-                    detectedModel: detail.tokenUsage?.model,
-                    tokenUsage: detail.tokenUsage,
-                    pendingQuestionFallback: latestPendingQuestions,
-                    escapeCoordinator: composerEscapeCoordinator,
-                    isInteractiveInputMounted: isDrawerTransitionSettled && !isClosingDrawer,
-                    palette: palette,
-                    draftText: $composerDraft,
-                    onOpenTerminal: onOpenTerminal,
-                    onPreviewImages: { items, index in
-                        presentImageLightbox(items: items, index: index)
-                    },
-                    hasTerminalQueuedPrompt: !steerableTerminalQueuedTurnIDs.isEmpty,
-                    onOptimisticMessageSubmitted: { submission in
-                        handleOptimisticSubmission(submission)
-                    },
-                    onOptimisticMessageTerminalQueued: { optimisticID in
-                        handleOptimisticTerminalQueued(id: optimisticID)
-                    },
-                    onOptimisticMessageDismissed: { optimisticID in
-                        handleOptimisticDismissal(id: optimisticID)
-                    },
-                    onOptimisticMessageFailed: { optimisticID, errorMessage in
-                        handleOptimisticFailure(id: optimisticID, errorMessage: errorMessage)
-                    },
-                    onPromoteTerminalQueued: {
-                        promoteTerminalQueuedPrompt(turnID: nil)
-                    },
-                    onConversationReset: {
-                        handleLiveConversationReset()
-                    },
-                    onMessageSent: {
-                        followBox.state.beginProgrammaticScrollToBottom()
-                        syncFloatingIndicator()
-                        scrollToBottomTrigger &+= 1
-                        schedulePostSendRefresh()
-                    },
-                    onSessionEnded: {
-                        refreshLiveSessionState()
-                    }
-                )
-                .transition(.identity)
-            } else if hasEndedBar {
-                fullTabSessionEndedBar
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if showDockedSideBySide {
+                    Rectangle()
+                        .fill(palette.border)
+                        .frame(width: 1)
+                        .overlay(
+                            Color.clear
+                                .frame(width: 7)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 2)
+                                        .onChanged { value in
+                                            let proposed = sideChatWidth - value.translation.width
+                                            let maxW = max(300, min(520, geo.size.width * 0.48))
+                                            sideChatWidth = max(290, min(maxW, proposed))
+                                        }
+                                )
+                                .onHover { hovering in
+                                    if hovering {
+                                        NSCursor.resizeLeftRight.push()
+                                    } else {
+                                        NSCursor.pop()
+                                    }
+                                }
+                        )
+
+                    AgentSideChatPanelView(
+                        parentContext: sideChatParentContext,
+                        canForkParent: canForkRoot,
+                        palette: palette,
+                        store: sideChatStore,
+                        onInsertIntoMainComposer: { text in
+                            insertSideChatTextIntoMainComposer(text)
+                        },
+                        onPromoteFork: { target, handoff in
+                            if let handoff, !handoff.isEmpty {
+                                AgentSessionClipboard.copy(handoff)
+                            }
+                            AgentSessionPreviewProcess.requestFork(
+                                agentID: rootRecord.source.id,
+                                sessionID: rootRecord.id,
+                                workingDirectory: rootRecord.isRemote ? rootRecord.remoteEndpoint?.remotePath : workingDirectory,
+                                remoteEndpoint: rootRecord.remoteEndpoint,
+                                record: rootRecord,
+                                target: target
+                            )
+                            flashCopyToast(String(localized: "Forked session (summary copied)"))
+                        },
+                        onClose: {
+                            sideChatStore.close(sessionKey: sideChatSessionKey)
+                        }
+                    )
+                    .frame(width: min(sideChatWidth, max(290, geo.size.width * 0.48)))
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
+            .overlay(alignment: .trailing) {
+                if showOverlaySidePanel {
+                    AgentSideChatPanelView(
+                        parentContext: sideChatParentContext,
+                        canForkParent: canForkRoot,
+                        palette: palette,
+                        store: sideChatStore,
+                        onInsertIntoMainComposer: { text in
+                            insertSideChatTextIntoMainComposer(text)
+                        },
+                        onPromoteFork: { target, handoff in
+                            if let handoff, !handoff.isEmpty {
+                                AgentSessionClipboard.copy(handoff)
+                            }
+                            AgentSessionPreviewProcess.requestFork(
+                                agentID: rootRecord.source.id,
+                                sessionID: rootRecord.id,
+                                workingDirectory: rootRecord.isRemote ? rootRecord.remoteEndpoint?.remotePath : workingDirectory,
+                                remoteEndpoint: rootRecord.remoteEndpoint,
+                                record: rootRecord,
+                                target: target
+                            )
+                            flashCopyToast(String(localized: "Forked session (summary copied)"))
+                        },
+                        onClose: {
+                            sideChatStore.close(sessionKey: sideChatSessionKey)
+                        }
+                    )
+                    .frame(width: max(280, min(380, geo.size.width - 24)))
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(palette.border).frame(width: 1)
+                    }
+                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.16), radius: 14, x: -4, y: 0)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.16), value: isSideChatOpen)
         }
         .frame(
             minWidth: isEmbeddedSplitPane ? 240 : ((onClose == nil && !isFullTabCanvas) ? 540 : 320),
@@ -4254,6 +4438,8 @@ struct AgentSessionDetailView: View {
                     isSearchVisible: isSearchVisible || hasSearchQuery,
                     hasSearchMatches: nativeSearchMatchCount > 0,
                     hasComposerDraft: !composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    isSideChatEnabled: isSideChatAvailable,
+                    isSideChatOpen: isSideChatOpen,
                     composerEscapeCoordinator: composerEscapeCoordinator,
                     onOpenSearch: {
                         withAnimation(.easeOut(duration: 0.14)) {
@@ -4271,6 +4457,15 @@ struct AgentSessionDetailView: View {
                     },
                     onNextMatch: { selectNextSearchMatch() },
                     onPreviousMatch: { selectPreviousSearchMatch() },
+                    onToggleSideChat: {
+                        sideChatStore.toggleOpen(
+                            sessionKey: sideChatSessionKey,
+                            currentMainTurnCount: effectiveConversationTurns.count
+                        )
+                    },
+                    onEscapeSideChat: {
+                        sideChatStore.handleEscape(sessionKey: sideChatSessionKey)
+                    },
                     onCloseDrawer: { triggerCloseDrawer() }
                 )
             }
@@ -4687,6 +4882,41 @@ struct AgentSessionDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .help(String(localized: "View diff"))
+            }
+
+            if isSideChatAvailable {
+                Button {
+                    sideChatStore.toggleOpen(
+                        sessionKey: sideChatSessionKey,
+                        currentMainTurnCount: effectiveConversationTurns.count
+                    )
+                } label: {
+                    Image(systemName: isSideChatOpen
+                          ? "bubble.left.and.text.bubble.right.fill"
+                          : "bubble.left.and.text.bubble.right")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isSideChatOpen
+                                         ? AdeckHighlight.foreground(for: colorScheme)
+                                         : palette.textSecondary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isSideChatOpen
+                                      ? AdeckHighlight.softFill(for: colorScheme)
+                                      : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(isSideChatOpen
+                                        ? AdeckHighlight.softBorder(for: colorScheme)
+                                        : Color.clear,
+                                        lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(ShortcutTooltipFormatter.tooltip(String(localized: "Side Chat"), shortcut: "⌘⌥S"))
+                .accessibilityIdentifier("agent-detail-side-chat-button")
             }
 
             Button {
@@ -5233,7 +5463,14 @@ struct AgentSessionDetailView: View {
                         },
                         onCopyLazyToolOutput: { toolID in
                             copyLazyToolOutput(toolID: toolID)
-                        }
+                        },
+                        onAskInSideChat: isSideChatAvailable ? { excerpt in
+                            sideChatStore.open(
+                                sessionKey: sideChatSessionKey,
+                                currentMainTurnCount: effectiveConversationTurns.count,
+                                quote: excerpt
+                            )
+                        } : nil
                     )
                 }
             )

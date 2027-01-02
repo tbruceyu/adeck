@@ -640,7 +640,8 @@ enum AgentSessionConversationBuilder {
         steerableTurnIDs: Set<String> = [],
         onSelectAll: @escaping () -> Void,
         onAction: @escaping (WincConversationAction) -> Void,
-        onCopyLazyToolOutput: ((String) -> Void)? = nil
+        onCopyLazyToolOutput: ((String) -> Void)? = nil,
+        onAskInSideChat: ((String) -> Void)? = nil
     ) -> NSMenu {
         let menu = NSMenu()
 
@@ -656,6 +657,14 @@ enum AgentSessionConversationBuilder {
         if let selectedText, !selectedText.isEmpty {
             addItem(String(localized: "Copy"), systemImage: "doc.on.doc") {
                 AgentSessionClipboard.copy(selectedText)
+            }
+            if let onAskInSideChat {
+                addItem(
+                    String(localized: "Ask in Side Chat"),
+                    systemImage: "bubble.left.and.text.bubble.right"
+                ) {
+                    onAskInSideChat(selectedText)
+                }
             }
             menu.addItem(.separator())
         }
@@ -685,6 +694,14 @@ enum AgentSessionConversationBuilder {
             if !code.isEmpty {
                 addItem(String(localized: "Copy Code Block"), systemImage: "doc.on.doc") {
                     AgentSessionClipboard.copy(code)
+                }
+                if let onAskInSideChat, (selectedText ?? "").isEmpty {
+                    addItem(
+                        String(localized: "Ask in Side Chat"),
+                        systemImage: "bubble.left.and.text.bubble.right"
+                    ) {
+                        onAskInSideChat(code)
+                    }
                 }
             }
             if let md = findAssistantMarkdown(turn: turnByID[turnID], blockID: blockID) {
@@ -796,6 +813,14 @@ enum AgentSessionConversationBuilder {
             if let md = findAssistantMarkdown(turn: turnByID[turnID], blockID: blockID) {
                 addItem(String(localized: "Copy Markdown"), systemImage: "doc.plaintext") {
                     AgentSessionClipboard.copy(md)
+                }
+                if let onAskInSideChat, (selectedText ?? "").isEmpty {
+                    addItem(
+                        String(localized: "Ask in Side Chat"),
+                        systemImage: "bubble.left.and.text.bubble.right"
+                    ) {
+                        onAskInSideChat(md)
+                    }
                 }
             }
 

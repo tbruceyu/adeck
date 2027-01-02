@@ -421,6 +421,7 @@ public final class ExperimentalFeaturesSettings: ObservableObject {
     nonisolated public static let adeckDaemonEnabledKey = "ExperimentalFeatures.adeckDaemonEnabled"
     nonisolated public static let personalAIVaultEnabledKey = "ExperimentalFeatures.personalAIVaultEnabled"
     nonisolated public static let splitPaneVisualAgentEnabledKey = "ExperimentalFeatures.splitPaneVisualAgentEnabled"
+    nonisolated public static let agentSideChatEnabledKey = "ExperimentalFeatures.agentSideChatEnabled"
     nonisolated public static let didChangeNotification = Notification.Name("ExperimentalFeatures.didChange")
 
     private let defaults: UserDefaults
@@ -449,11 +450,20 @@ public final class ExperimentalFeaturesSettings: ObservableObject {
         }
     }
 
+    @Published public var agentSideChatEnabled: Bool {
+        didSet {
+            guard agentSideChatEnabled != oldValue else { return }
+            defaults.set(agentSideChatEnabled, forKey: Self.agentSideChatEnabledKey)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.adeckDaemonEnabled = Self.isAdeckDaemonEnabled(defaults: defaults)
         self.personalAIVaultEnabled = Self.isPersonalAIVaultEnabled(defaults: defaults)
         self.splitPaneVisualAgentEnabled = Self.isSplitPaneVisualAgentEnabled(defaults: defaults)
+        self.agentSideChatEnabled = Self.isAgentSideChatEnabled(defaults: defaults)
     }
 
     nonisolated public static func isAdeckDaemonEnabled(defaults: UserDefaults = .standard) -> Bool {
@@ -469,6 +479,11 @@ public final class ExperimentalFeaturesSettings: ObservableObject {
     nonisolated public static func isSplitPaneVisualAgentEnabled(defaults: UserDefaults = .standard) -> Bool {
         guard defaults.object(forKey: splitPaneVisualAgentEnabledKey) != nil else { return false }
         return defaults.bool(forKey: splitPaneVisualAgentEnabledKey)
+    }
+
+    nonisolated public static func isAgentSideChatEnabled(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: agentSideChatEnabledKey) != nil else { return false }
+        return defaults.bool(forKey: agentSideChatEnabledKey)
     }
 }
 

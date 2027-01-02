@@ -14,6 +14,7 @@ pub mod remote_host;
 pub mod remote_peer;
 pub mod service;
 pub mod session_search;
+pub mod side_chat_api;
 pub mod standalone_remote;
 pub mod state;
 

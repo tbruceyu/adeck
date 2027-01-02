@@ -272,6 +272,7 @@ enum AdeckBuiltInSettingID: CaseIterable {
     case experimentalAdeckDaemon
     case experimentalPersonalAIVault
     case experimentalSplitPaneVisualAgent
+    case experimentalAgentSideChat
 
     // Remote Access & Channels
     case remoteAccessEnabled
@@ -319,6 +320,8 @@ public final class AdeckSettingsRegistry {
     private let writeExperimentalPersonalAIVault: (Bool) -> Void
     private let readExperimentalSplitPaneVisualAgent: () -> Bool
     private let writeExperimentalSplitPaneVisualAgent: (Bool) -> Void
+    private let readExperimentalAgentSideChat: () -> Bool
+    private let writeExperimentalAgentSideChat: (Bool) -> Void
     private let remoteAccessProvider: () -> RemoteAccessIntegration
     private let readWeChatEnabled: () -> Bool
     private let writeWeChatEnabled: (Bool) -> Void
@@ -379,6 +382,12 @@ public final class AdeckSettingsRegistry {
             writeExperimentalSplitPaneVisualAgent: { enabled in
                 ExperimentalFeaturesSettings.shared.splitPaneVisualAgentEnabled = enabled
             },
+            readExperimentalAgentSideChat: {
+                ExperimentalFeaturesSettings.shared.agentSideChatEnabled
+            },
+            writeExperimentalAgentSideChat: { enabled in
+                ExperimentalFeaturesSettings.shared.agentSideChatEnabled = enabled
+            },
             remoteAccessProvider: {
                 SettingsWindowController.shared.remoteAccess
             },
@@ -413,6 +422,8 @@ public final class AdeckSettingsRegistry {
         writeExperimentalPersonalAIVault: @escaping (Bool) -> Void = { _ in },
         readExperimentalSplitPaneVisualAgent: @escaping () -> Bool = { false },
         writeExperimentalSplitPaneVisualAgent: @escaping (Bool) -> Void = { _ in },
+        readExperimentalAgentSideChat: @escaping () -> Bool = { false },
+        writeExperimentalAgentSideChat: @escaping (Bool) -> Void = { _ in },
         remoteAccessProvider: (@MainActor () -> RemoteAccessIntegration)? = nil,
         readWeChatEnabled: @escaping () -> Bool = { false },
         writeWeChatEnabled: @escaping (Bool) -> Void = { _ in },
@@ -434,6 +445,8 @@ public final class AdeckSettingsRegistry {
         self.writeExperimentalPersonalAIVault = writeExperimentalPersonalAIVault
         self.readExperimentalSplitPaneVisualAgent = readExperimentalSplitPaneVisualAgent
         self.writeExperimentalSplitPaneVisualAgent = writeExperimentalSplitPaneVisualAgent
+        self.readExperimentalAgentSideChat = readExperimentalAgentSideChat
+        self.writeExperimentalAgentSideChat = writeExperimentalAgentSideChat
         self.remoteAccessProvider = remoteAccessProvider ?? { RemoteAccessIntegration() }
         self.readWeChatEnabled = readWeChatEnabled
         self.writeWeChatEnabled = writeWeChatEnabled
@@ -2246,6 +2259,26 @@ public final class AdeckSettingsRegistry {
                         throw AdeckSettingsError.invalidValue(key: "experimental.split-pane-visual-agent", message: "expected bool")
                     }
                     writeExperimentalSplitPaneVisualAgent(enabled)
+                    return AdeckSettingApplyOutcome()
+                }
+            )
+
+        case .experimentalAgentSideChat:
+            return AdeckSettingDescriptor(
+                key: "experimental.agent-side-chat",
+                aliases: ["experimental.btw", ExperimentalFeaturesSettings.agentSideChatEnabledKey],
+                category: .experimental,
+                valueType: .bool,
+                effect: .instant,
+                defaultValue: .bool(false),
+                backing: .userDefaults(ExperimentalFeaturesSettings.agentSideChatEnabledKey),
+                description: "Enable the experimental BTW / Side Chat companion panel inside Agent sessions (default off).",
+                getter: { [readExperimentalAgentSideChat] in .bool(readExperimentalAgentSideChat()) },
+                setter: { [writeExperimentalAgentSideChat] value in
+                    guard case .bool(let enabled) = value else {
+                        throw AdeckSettingsError.invalidValue(key: "experimental.agent-side-chat", message: "expected bool")
+                    }
+                    writeExperimentalAgentSideChat(enabled)
                     return AdeckSettingApplyOutcome()
                 }
             )

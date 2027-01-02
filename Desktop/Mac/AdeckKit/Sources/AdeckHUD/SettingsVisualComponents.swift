@@ -2301,6 +2301,14 @@ enum SettingsSearchCatalog {
             subtitleKey: "experimental_split_pane_visual_agent_desc",
             keywords: ["experimental", "split", "pane", "visual", "agent", "current session", "terminal", "实验", "分栏", "分屏", "视觉视图"]
         ),
+        SettingsSearchEntry(
+            id: "experimental.agentSideChat",
+            page: .experimental,
+            qpTab: nil,
+            titleKey: "experimental_agent_side_chat_title",
+            subtitleKey: "experimental_agent_side_chat_desc",
+            keywords: ["experimental", "btw", "side", "side chat", "companion", "fork", "ask", "实验", "侧聊", "旁路", "额外对话"]
+        ),
         // Agent Hooks
         SettingsSearchEntry(
             id: "agent.hooks",

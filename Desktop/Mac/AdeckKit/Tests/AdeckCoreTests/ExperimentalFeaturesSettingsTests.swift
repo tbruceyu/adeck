@@ -22,10 +22,14 @@ final class ExperimentalFeaturesSettingsTests: XCTestCase {
     func testBothExperimentalFlagsDefaultToDisabled() {
         XCTAssertFalse(ExperimentalFeaturesSettings.isAdeckDaemonEnabled(defaults: defaults))
         XCTAssertFalse(ExperimentalFeaturesSettings.isPersonalAIVaultEnabled(defaults: defaults))
+        XCTAssertFalse(ExperimentalFeaturesSettings.isSplitPaneVisualAgentEnabled(defaults: defaults))
+        XCTAssertFalse(ExperimentalFeaturesSettings.isAgentSideChatEnabled(defaults: defaults))
 
         let settings = ExperimentalFeaturesSettings(defaults: defaults)
         XCTAssertFalse(settings.adeckDaemonEnabled)
         XCTAssertFalse(settings.personalAIVaultEnabled)
+        XCTAssertFalse(settings.splitPaneVisualAgentEnabled)
+        XCTAssertFalse(settings.agentSideChatEnabled)
     }
 
     func testTogglingFlagsPersistsAndPostsNotification() {
@@ -70,5 +74,24 @@ final class ExperimentalFeaturesSettingsTests: XCTestCase {
         XCTAssertTrue(enabled)
         XCTAssertEqual(updated["value"] as? Bool, true)
         XCTAssertEqual(try registry.get(key: "experimental.personal-ai-vault")["value"] as? Bool, true)
+    }
+
+    func testAgentSideChatSettingsRegistryAliasAndDefaultDisabled() async throws {
+        var enabled = false
+        let registry = AdeckSettingsRegistry(
+            defaults: defaults,
+            terminalConfigPathProvider: { nil },
+            reloadTerminalConfig: {},
+            readExperimentalAgentSideChat: { enabled },
+            writeExperimentalAgentSideChat: { enabled = $0 }
+        )
+        let entry = try registry.get(key: "experimental.btw")
+        XCTAssertEqual(entry["key"] as? String, "experimental.agent-side-chat")
+        XCTAssertEqual(entry["value"] as? Bool, false)
+
+        let updated = try await registry.set(key: "experimental.btw", rawValue: "true")
+        XCTAssertTrue(enabled)
+        XCTAssertEqual(updated["value"] as? Bool, true)
+        XCTAssertEqual(try registry.get(key: "experimental.agent-side-chat")["value"] as? Bool, true)
     }
 }
