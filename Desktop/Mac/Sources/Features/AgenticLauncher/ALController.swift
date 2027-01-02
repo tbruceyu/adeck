@@ -1507,10 +1507,18 @@ final class ALController: BaseTerminalController, TerminalTabNavigationHandling 
                             break
                         }
                     }
-                case 36, 76: // Cmd+Return on AdeckDaemon row -> synthesize shell command
-                    if let item = self.viewModel.selectedItem, item.kind == .agentPrompt {
-                        _ = self.viewModel.synthesizeShellCommand(item.payload)
-                        return nil
+                case 36, 76: // Cmd+Return on AdeckDaemon row or unified session row
+                    if let item = self.viewModel.selectedItem {
+                        if item.kind == .agentPrompt {
+                            _ = self.viewModel.synthesizeShellCommand(item.payload)
+                            return nil
+                        }
+                        if item.kind == .unifiedSession,
+                           let unified = self.viewModel.unifiedSessionItem(for: item.id) {
+                            self.viewModel.performUnifiedSessionSecondaryAction(unified)
+                            self.hide()
+                            return nil
+                        }
                     }
                 case 18, 19, 20, 21, 23, 22, 26, 28, 25: // Cmd+1..9 quick-run
                     let digitMap: [UInt16: Int] = [
@@ -1586,7 +1594,11 @@ final class ALController: BaseTerminalController, TerminalTabNavigationHandling 
                 case .none:
                     return event
                 }
-            case 48: // Tab inserts a skill/mention, accepts a candidate, or opens the selected detail.
+            case 48: // Tab cycles scope in Sessions & Bots, inserts a skill/mention, accepts a candidate, or opens detail.
+                if self.viewModel.page == .conversations {
+                    self.viewModel.cycleUnifiedSessionScope(reverse: flags.contains(.shift))
+                    return nil
+                }
                 if let item = self.viewModel.selectedItem,
                    item.kind == .skill || item.kind == .contextMention {
                     _ = self.viewModel.performPrimaryAction()
@@ -1667,6 +1679,8 @@ private struct ALSearchView: View {
                     .alWindowDragRegion()
                 if vm.activeClipboardHistory {
                     clipboardFilterBar
+                } else if vm.page == .conversations {
+                    unifiedSessionScopeBar
                 } else if vm.page == .fileSearch && vm.isLoadingResults {
                     fileSearchStatusBar
                 } else if shouldShowContextChips {
@@ -1841,6 +1855,28 @@ private struct ALSearchView: View {
         .alWindowDragRegion()
     }
 
+    private var unifiedSessionScopeBar: some View {
+        let counts = vm.unifiedSessionBucketCounts
+        return VStack(alignment: .leading, spacing: 4) {
+            UnifiedSessionScopeBar(
+                scope: $vm.unifiedSessionScope,
+                totalCount: counts.total,
+                runningCount: counts.running,
+                botCount: counts.bot,
+                historyCount: counts.history
+            )
+            if let error = vm.unifiedSessionSearchError {
+                Text(error)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 7)
+        .background(ALVisualStyle.raised)
+        .alWindowDragRegion()
+    }
+
     private var clipboardFilterBar: some View {
         HStack(spacing: 6) {
             ForEach(ALClipboardFilter.allCases) { filter in
@@ -1960,7 +1996,26 @@ private struct ALSearchView: View {
                       : String(localized: "Dictate prompt"))
             }
 
-            if isSubPage {
+            if vm.page == .conversations {
+                HStack(spacing: 2) {
+                    AgentSearchOptionButton(
+                        label: "Aa",
+                        tooltip: "Match Case",
+                        isEnabled: $vm.unifiedSessionSearchOptions.matchCase
+                    )
+                    AgentSearchOptionButton(
+                        label: "ab",
+                        tooltip: "Match Whole Word",
+                        showsWholeWordBracket: true,
+                        isEnabled: $vm.unifiedSessionSearchOptions.matchWholeWord
+                    )
+                    AgentSearchOptionButton(
+                        label: ".*",
+                        tooltip: "Use Regular Expression",
+                        isEnabled: $vm.unifiedSessionSearchOptions.useRegularExpression
+                    )
+                }
+            } else if isSubPage {
                 Image(systemName: modeIcon)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(ALVisualStyle.accent)
@@ -1981,7 +2036,7 @@ private struct ALSearchView: View {
         switch vm.page {
         case .clipboard: return String(localized: "Search clipboard history…")
         case .commandHistory: return String(localized: "Search command history…")
-        case .conversations: return String(localized: "Search conversations…")
+        case .conversations: return String(localized: "Search running agents, Bots, and sessions…")
         case .calculatorHistory: return String(localized: "Search calculator history…")
         case .fileSearch: return String(localized: "Search files and folders…")
         case .webSearch: return String(localized: "Search Google…")
@@ -2047,52 +2102,81 @@ private struct ALSearchView: View {
                             .padding(.horizontal, 16)
                             .padding(.top, 10)
                         ForEach(section.items) { item in
-                            let rowIdx = flatItemIndexByID[item.id]
-                            let quickShortcut: String? = (commandKeyMonitor.isCommandHeld && !vm.actionPanelPresented)
-                                ? rowIdx.flatMap { $0 < 9 ? "⌘\($0 + 1)" : nil }
-                                : nil
-                            ALResultRow(
-                                item: item,
-                                selected: item.id == vm.selectedID,
-                                showsSubtitle: !usesPreviewPane,
-                                highlightQuery: vm.query,
-                                shortcutBadge: quickShortcut,
-                                selectedBotID: vm.selectedBotID,
-                                onSelectBot: { botID in
-                                    vm.selectBot(botID)
-                                },
-                                onOpenAdeckDaemon: {
-                                    onOpenInAdeckDaemon(nil)
-                                }
-                            )
+                            if item.kind == .unifiedSession,
+                               let unified = vm.unifiedSessionItem(for: item.id) {
+                                UnifiedSessionCompactRowView(
+                                    item: unified,
+                                    searchPattern: vm.unifiedSessionActivePattern,
+                                    hasQuery: !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                    isSelected: item.id == vm.selectedID,
+                                    onSelect: {
+                                        vm.selectItem(id: item.id)
+                                        let now = Date()
+                                        if let last = lastTap, last.id == item.id,
+                                           now.timeIntervalSince(last.at) <= NSEvent.doubleClickInterval {
+                                            lastTap = nil
+                                            vm.openUnifiedSession(unified, snippet: nil)
+                                            onDismiss()
+                                        } else {
+                                            lastTap = (item.id, now)
+                                        }
+                                    },
+                                    onDoubleTap: {
+                                        lastTap = nil
+                                        vm.openUnifiedSession(unified, snippet: nil)
+                                        onDismiss()
+                                    }
+                                )
                                 .id(item.id)
-                                .contentShape(Rectangle())
-                                .help(item.kind == .directory && item.id != "dir-picker" ? item.payload : "")
-                                .onAppear {
-                                    vm.loadMoreClipboardHistoryIfNeeded(currentItemID: item.id)
-                                }
-                                .onTapGesture {
-                                    // Select immediately — no waiting on a
-                                    // double-click gesture to disambiguate.
-                                    vm.selectItem(id: item.id)
-                                    // Live terminal & agent switcher rows have no
-                                    // preview pane, so clicking one jumps straight
-                                    // to that tab/surface.
-                                    if item.kind == .liveTerminal {
-                                        lastTap = nil
-                                        if case .executed = vm.performPrimaryAction() { onDismiss() }
-                                        return
-                                    }
-                                    let now = Date()
-                                    if let last = lastTap, last.id == item.id,
-                                       now.timeIntervalSince(last.at) <= NSEvent.doubleClickInterval {
-                                        lastTap = nil
-                                        if case .executed = vm.performPrimaryAction() { onDismiss() }
-                                    } else {
-                                        lastTap = (item.id, now)
-                                    }
-                                }
                                 .contextMenu { actionsMenu(for: item) }
+                            } else {
+                                let rowIdx = flatItemIndexByID[item.id]
+                                let quickShortcut: String? = (commandKeyMonitor.isCommandHeld && !vm.actionPanelPresented)
+                                    ? rowIdx.flatMap { $0 < 9 ? "⌘\($0 + 1)" : nil }
+                                    : nil
+                                ALResultRow(
+                                    item: item,
+                                    selected: item.id == vm.selectedID,
+                                    showsSubtitle: !usesPreviewPane,
+                                    highlightQuery: vm.query,
+                                    shortcutBadge: quickShortcut,
+                                    selectedBotID: vm.selectedBotID,
+                                    onSelectBot: { botID in
+                                        vm.selectBot(botID)
+                                    },
+                                    onOpenAdeckDaemon: {
+                                        onOpenInAdeckDaemon(nil)
+                                    }
+                                )
+                                    .id(item.id)
+                                    .contentShape(Rectangle())
+                                    .help(item.kind == .directory && item.id != "dir-picker" ? item.payload : "")
+                                    .onAppear {
+                                        vm.loadMoreClipboardHistoryIfNeeded(currentItemID: item.id)
+                                    }
+                                    .onTapGesture {
+                                        // Select immediately — no waiting on a
+                                        // double-click gesture to disambiguate.
+                                        vm.selectItem(id: item.id)
+                                        // Live terminal & agent switcher rows have no
+                                        // preview pane, so clicking one jumps straight
+                                        // to that tab/surface.
+                                        if item.kind == .liveTerminal {
+                                            lastTap = nil
+                                            if case .executed = vm.performPrimaryAction() { onDismiss() }
+                                            return
+                                        }
+                                        let now = Date()
+                                        if let last = lastTap, last.id == item.id,
+                                           now.timeIntervalSince(last.at) <= NSEvent.doubleClickInterval {
+                                            lastTap = nil
+                                            if case .executed = vm.performPrimaryAction() { onDismiss() }
+                                        } else {
+                                            lastTap = (item.id, now)
+                                        }
+                                    }
+                                    .contextMenu { actionsMenu(for: item) }
+                            }
                         }
                     }
                     if vm.sections.isEmpty {
@@ -2134,6 +2218,16 @@ private struct ALSearchView: View {
                     .id(item.id)
             case .command, .commandCompletion:
                 ALTextPreview(text: item.payload, isMonospaced: true)
+            case .unifiedSession:
+                UnifiedSessionMatchPreviewPane(
+                    item: vm.unifiedSessionItem(for: item.id),
+                    searchPattern: vm.unifiedSessionActivePattern,
+                    hasQuery: !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    onOpenMatch: { unified, snippet in
+                        vm.openUnifiedSession(unified, snippet: snippet)
+                        onDismiss()
+                    }
+                )
             case .conversation:
                 if !item.payload.isEmpty {
                     ALConversationPreview(
@@ -2318,10 +2412,14 @@ private struct ALSearchView: View {
         switch item.kind {
         case .clipboardHistory, .commandHistory, .conversations:
             return item.title
+        case .searchAllSessions where vm.page == .root:
+            return String(localized: "Sessions & Bots")
+        case .unifiedSession:
+            return String(localized: "Scope")
         case .command where vm.canOpenCommandCandidates:
             return String(localized: "View Command Candidates")
         case .agentPrompt:
-            return String(localized: "Conversations")
+            return String(localized: "Sessions & Bots")
         case .fileSearchQuery, .webSearchQuery where vm.page == .root:
             return item.title
         case .catalog where item.payload == QPCommandID.clipboardHistory.rawValue:

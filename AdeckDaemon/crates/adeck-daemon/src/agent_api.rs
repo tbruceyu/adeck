@@ -560,6 +560,35 @@ impl AgentCoreService {
         Arc::clone(&self.session_store)
     }
 
+    pub(crate) async fn cached_local_cli_sessions(
+        &self,
+        home_dir: PathBuf,
+    ) -> Result<Vec<adeck_agent_core::project_catalog::DiscoveredCliSession>, ApiError> {
+        let now = Instant::now();
+        let cached = {
+            let guard = self.history_index_cache.lock().await;
+            guard.as_ref().and_then(|(ts, items)| {
+                if now.duration_since(*ts) < HISTORY_INDEX_CACHE_TTL {
+                    Some(items.clone())
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(items) = cached {
+            return Ok(items);
+        }
+        let store = Arc::clone(&self.session_store);
+        let scanned = self
+            .run_blocking_bounded(move || {
+                adeck_agent_core::project_catalog::scan_local_cli_sessions(&home_dir, &store)
+            })
+            .await?;
+        let mut guard = self.history_index_cache.lock().await;
+        *guard = Some((Instant::now(), scanned.clone()));
+        Ok(scanned)
+    }
+
     /// Discovers lightweight metadata for all local CLI Agent sessions across all
     /// directories on this machine (zero turns/messages/diffs/tools), cached with
     /// a short TTL and supporting conditional `known_signature` revalidation so

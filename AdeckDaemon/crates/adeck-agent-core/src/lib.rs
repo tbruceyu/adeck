@@ -13,6 +13,7 @@ pub mod process_argv;
 pub mod project_catalog;
 pub mod prompt_helpers;
 pub mod question;
+pub mod search;
 pub mod session_detail;
 pub mod session_store;
 pub mod subagents;

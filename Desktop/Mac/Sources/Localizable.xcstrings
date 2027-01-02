@@ -44877,6 +44877,12 @@
             "state": "translated",
             "value": "显示更多"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show More"
+          }
         }
       }
     },
@@ -51662,6 +51668,12 @@
             "state": "translated",
             "value": "标题"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Title"
+          }
         }
       }
     },
@@ -52375,6 +52387,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "工具"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tool"
           }
         }
       }
@@ -58313,6 +58331,198 @@
           "stringUnit": {
             "state": "translated",
             "value": "恢复命令快捷键提示"
+          }
+        }
+      }
+    },
+    "Open Visual View": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Visual View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可视化打开"
+          }
+        }
+      }
+    },
+    "Open in Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Bots 中打开"
+          }
+        }
+      }
+    },
+    "Search running agents, Bots, and sessions…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search running agents, Bots, and sessions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索运行中 Agent、Bots 与会话…"
+          }
+        }
+      }
+    },
+    "Sessions & Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sessions & Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话与 Bots"
+          }
+        }
+      }
+    },
+    "Search Sessions & Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Sessions & Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索会话与 Bots"
+          }
+        }
+      }
+    },
+    "Agents & Bots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agents & Bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 与 Bots"
+          }
+        }
+      }
+    },
+    "Search running agents, Bots, and historical sessions across directories.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search running agents, Bots, and historical sessions across directories."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨目录检索运行中 Agent、Bots 与历史会话。"
+          }
+        }
+      }
+    },
+    "Search running agents, Bots, prompts, and responses…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search running agents, Bots, prompts, and responses…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索运行中 Agent、Bots、提问与回复…"
+          }
+        }
+      }
+    },
+    "Running Agents": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running Agents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中 Agent"
+          }
+        }
+      }
+    },
+    "Select a session to preview matches": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a session to preview matches"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择会话以预览命中片段"
+          }
+        }
+      }
+    },
+    "%lld matched excerpts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld matched excerpts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配到 %lld 段内容"
+          }
+        }
+      }
+    },
+    "Jump visually →": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jump visually →"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可视化跳转 →"
           }
         }
       }

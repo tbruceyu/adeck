@@ -375,6 +375,22 @@ final class MobileAgentObserver: ObservableObject {
         return nil
     }
 
+    /// Registers a historical session returned by `sessions.search` into the in-memory
+    /// synced history index so `CodexThreadDetailView` can open and fetch its turns via
+    /// `agents.detail` even if it predates the initial `agents.history` window.
+    func registerTransientHistorySession(
+        _ summary: RemoteHistorySessionSummary,
+        deviceID: String
+    ) -> String {
+        var existing = syncedHistoryByDevice[deviceID] ?? []
+        if !existing.contains(where: { $0.session_id == summary.session_id && $0.source == summary.source }) {
+            existing.append(summary)
+            syncedHistoryByDevice[deviceID] = existing
+            archivedSessionsCache.removeValue(forKey: deviceID)
+        }
+        return "\(deviceID)::history::\(summary.source)::\(summary.session_id)"
+    }
+
     /// Returns logical session tokens for all sessions observed executing during
     /// the current app run on `deviceID`.
     func runPinnedTokens(for deviceID: String) -> Set<String> {

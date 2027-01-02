@@ -516,6 +516,8 @@ enum ALQuickActionsBuilder {
         case .skill, .contextMention: return String(localized: "Insert")
         case .app, .clipboardHistory, .commandHistory, .conversations, .conversation, .file, .note, .quicklink:
             return String(localized: "Open")
+        case .unifiedSession:
+            return String(localized: "Open Visual View")
         case .liveTerminal, .openWindow: return String(localized: "Switch")
         case .clipboard: return String(localized: "Paste")
         case .snippet: return String(localized: "Copy Expansion")
@@ -526,7 +528,7 @@ enum ALQuickActionsBuilder {
                 : String(localized: "Use", comment: "AgenticLauncher: use directory action")
         case .catalog, .systemAction, .windowCommand, .customCommand:
             return String(localized: "Run")
-        case .fileSearchQuery, .webSearchQuery:
+        case .fileSearchQuery, .webSearchQuery, .searchAllSessions:
             return String(localized: "Search")
         case .uninstall:
             return String(localized: "Uninstall App")
@@ -590,6 +592,63 @@ enum ALQuickActionsBuilder {
                 AdeckDaemonHubStatus.shared.openSettings(tab: .runtime)
                 return .executed
             })
+
+        case .unifiedSession:
+            if let unified = vm.unifiedSessionItem(for: item.id) {
+                switch unified.bucket {
+                case .running:
+                    list.append(ALQuickAction(
+                        id: "unified-focus-terminal",
+                        title: String(localized: "View in Terminal"),
+                        systemImage: "terminal",
+                        shortcut: "⌘⏎"
+                    ) {
+                        vm.performUnifiedSessionSecondaryAction(unified)
+                        return .executed
+                    })
+                case .history:
+                    list.append(ALQuickAction(
+                        id: "unified-resume-terminal",
+                        title: String(localized: "Resume in New Terminal"),
+                        systemImage: "arrow.counterclockwise",
+                        shortcut: "⌘⏎"
+                    ) {
+                        vm.performUnifiedSessionSecondaryAction(unified)
+                        return .executed
+                    })
+                case .bot:
+                    list.append(ALQuickAction(
+                        id: "unified-open-bot",
+                        title: String(localized: "Open in Bots"),
+                        systemImage: "sparkles",
+                        shortcut: "⌘⏎"
+                    ) {
+                        vm.performUnifiedSessionSecondaryAction(unified)
+                        return .executed
+                    })
+                }
+                let rawSessionID = unified.agentRecord?.id ?? unified.botSummary?.id ?? unified.id
+                list.append(ALQuickAction(
+                    id: "unified-copy-id",
+                    title: String(localized: "Copy Session ID"),
+                    systemImage: "doc.on.doc"
+                ) {
+                    QPPaster.copyText(rawSessionID)
+                    vm.showCopiedToast()
+                    return .inserted
+                })
+                if let cwd = unified.workingDirectoryIfExisting, !cwd.isEmpty {
+                    list.append(ALQuickAction(
+                        id: "unified-copy-cwd",
+                        title: String(localized: "Copy Working Directory"),
+                        systemImage: "folder"
+                    ) {
+                        QPPaster.copyText(cwd)
+                        vm.showCopiedToast()
+                        return .inserted
+                    })
+                }
+            }
 
         case .conversation where !item.payload.isEmpty:
             list.append(ALQuickAction(

@@ -1,5 +1,6 @@
 import AppKit
 import AdeckHUD
+import Combine
 import SwiftUI
 
 enum AgentSessionHistoryFilter {
@@ -37,6 +38,25 @@ final class AgentSessionHistoryModel: ObservableObject {
     @Published private(set) var matchingIDs: Set<String>?
     @Published private(set) var isSearching = false
     @Published private(set) var showsSearchSpinner = false
+    @Published private(set) var searchError: String?
+
+    @Published var scope: UnifiedSessionSearchScope = .all {
+        didSet {
+            guard scope != oldValue else { return }
+            reconcileUnifiedSelection()
+        }
+    }
+    @Published var searchOptions = AgentSessionSearchOptions() {
+        didSet {
+            guard searchOptions != oldValue else { return }
+            scheduleSearch(preservingResults: true, isBackgroundRefresh: false, immediate: true)
+        }
+    }
+    @Published private(set) var allUnifiedItems: [UnifiedSessionSearchItem] = []
+    @Published private(set) var runningItems: [UnifiedSessionSearchItem] = []
+    @Published private(set) var botItems: [UnifiedSessionSearchItem] = []
+    @Published var selectedUnifiedID: String?
+
     @Published var selectedAgentID: String? {
         didSet {
             guard selectedAgentID != oldValue else { return }
@@ -66,6 +86,7 @@ final class AgentSessionHistoryModel: ObservableObject {
     private var customTitleObserver: NSObjectProtocol?
     private var sessionStateObserver: NSObjectProtocol?
     private var hooksStateObserver: NSObjectProtocol?
+    private var botSessionsCancellable: AnyCancellable?
 
     init() {
         customTitleObserver = NotificationCenter.default.addObserver(
@@ -83,7 +104,7 @@ final class AgentSessionHistoryModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshLiveSessionIDs()
+                self?.refreshLiveSnapshots()
             }
         }
         hooksStateObserver = NotificationCenter.default.addObserver(
@@ -93,28 +114,127 @@ final class AgentSessionHistoryModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.refreshLiveSessionIDs()
+                self.refreshLiveSnapshots()
                 self.load()
             }
         }
+        botSessionsCancellable = AdeckDaemonStore.shared.$sessions
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshBotSnapshots()
+            }
+    }
+
+    var trimmedSearchQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var hasActiveQuery: Bool {
+        !trimmedSearchQuery.isEmpty
+    }
+
+    var activeSearchPattern: AgentSessionSearchPattern? {
+        guard hasActiveQuery else { return nil }
+        return try? AgentSessionSearchPattern(query: trimmedSearchQuery, options: searchOptions)
     }
 
     var agentOptions: [AgentSource] {
         var seen = Set<String>()
-        return records.compactMap { item in
-            seen.insert(item.record.source.id).inserted ? item.record.source : nil
-        }.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        var sources: [AgentSource] = []
+        for item in runningItems {
+            if let rec = item.agentRecord, seen.insert(rec.source.id).inserted {
+                sources.append(rec.source)
+            }
+        }
+        for item in records {
+            if seen.insert(item.record.source.id).inserted {
+                sources.append(item.record.source)
+            }
+        }
+        return sources.sorted {
+            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+        }
     }
 
     var directoryOptions: [String] {
         var seen = Set<String>()
-        return records.compactMap { item in
-            seen.insert(item.directoryPath).inserted ? item.directoryPath : nil
+        var dirs: [String] = []
+        for item in runningItems where !item.directoryPath.isEmpty {
+            if seen.insert(item.directoryPath).inserted {
+                dirs.append(item.directoryPath)
+            }
+        }
+        for item in records where !item.directoryPath.isEmpty {
+            if seen.insert(item.directoryPath).inserted {
+                dirs.append(item.directoryPath)
+            }
+        }
+        return dirs
+    }
+
+    var bucketCounts: (total: Int, running: Int, bot: Int, history: Int) {
+        var running = 0
+        var bot = 0
+        var history = 0
+        for item in allUnifiedItems {
+            switch item.bucket {
+            case .running: running += 1
+            case .bot: bot += 1
+            case .history: history += 1
+            }
+        }
+        return (running + bot + history, running, bot, history)
+    }
+
+    var displayedUnifiedItems: [UnifiedSessionSearchItem] {
+        switch scope {
+        case .all:
+            return allUnifiedItems
+        case .running:
+            return allUnifiedItems.filter { $0.bucket == .running }
+        case .bot:
+            return allUnifiedItems.filter { $0.bucket == .bot }
+        case .history:
+            return allUnifiedItems.filter { $0.bucket == .history }
         }
     }
 
+    var groupedUnifiedSections: [(bucket: UnifiedSessionBucket, items: [UnifiedSessionSearchItem])] {
+        let items = displayedUnifiedItems
+        var running: [UnifiedSessionSearchItem] = []
+        var bots: [UnifiedSessionSearchItem] = []
+        var history: [UnifiedSessionSearchItem] = []
+        for item in items {
+            switch item.bucket {
+            case .running: running.append(item)
+            case .bot: bots.append(item)
+            case .history: history.append(item)
+            }
+        }
+        var sections: [(UnifiedSessionBucket, [UnifiedSessionSearchItem])] = []
+        if !running.isEmpty { sections.append((.running, running)) }
+        if !bots.isEmpty { sections.append((.bot, bots)) }
+        if !history.isEmpty {
+            sections.append((.history, Array(history.prefix(max(visibleLimit, AgentSessionHistoryFilter.minimumPageSize)))))
+        }
+        return sections
+    }
+
+    var hasMoreUnifiedHistory: Bool {
+        let historyTotal = displayedUnifiedItems.reduce(0) { $0 + ($1.bucket == .history ? 1 : 0) }
+        return historyTotal > max(visibleLimit, AgentSessionHistoryFilter.minimumPageSize)
+    }
+
+    var selectedUnifiedItem: UnifiedSessionSearchItem? {
+        let displayed = displayedUnifiedItems
+        if let id = selectedUnifiedID, let found = displayed.first(where: { $0.id == id }) {
+            return found
+        }
+        return displayed.first
+    }
+
     var filteredCount: Int {
-        filteredRecords(limit: .max).count
+        displayedUnifiedItems.count
     }
 
     var visibleRecords: [AgentSessionHistoryRecord] {
@@ -134,7 +254,32 @@ final class AgentSessionHistoryModel: ObservableObject {
     }
 
     var hasMore: Bool {
-        visibleRecords.count < filteredCount
+        visibleRecords.count < allFilteredRecords.count
+    }
+
+    func historyRecord(for item: UnifiedSessionSearchItem) -> AgentSessionHistoryRecord? {
+        guard item.bucket == .history, let rec = item.agentRecord else { return nil }
+        return records.first(where: { $0.record.id == rec.id && $0.record.source.id == rec.source.id })
+            ?? AgentSessionHistoryRecord(record: rec, directoryPath: item.directoryPath)
+    }
+
+    func moveUnifiedSelection(_ delta: Int) {
+        let flat = groupedUnifiedSections.flatMap(\.items)
+        guard !flat.isEmpty else {
+            selectedUnifiedID = nil
+            return
+        }
+        guard let currentID = selectedUnifiedID,
+              let idx = flat.firstIndex(where: { $0.id == currentID }) else {
+            selectedUnifiedID = delta >= 0 ? flat.first?.id : flat.last?.id
+            return
+        }
+        let next = min(max(idx + delta, 0), flat.count - 1)
+        selectedUnifiedID = flat[next].id
+    }
+
+    func cycleScope(reverse: Bool = false) {
+        scope = scope.next(reverse: reverse)
     }
 
     deinit {
@@ -147,6 +292,7 @@ final class AgentSessionHistoryModel: ObservableObject {
         if let hooksStateObserver {
             NotificationCenter.default.removeObserver(hooksStateObserver)
         }
+        botSessionsCancellable?.cancel()
         loadTask?.cancel()
         searchTask?.cancel()
         searchSpinnerTask?.cancel()
@@ -160,15 +306,36 @@ final class AgentSessionHistoryModel: ObservableObject {
         }
     }
 
-    private func refreshLiveSessionIDs() {
-        let updated = AdeckHUDManager.shared.liveSessionIDs()
-        guard liveSessionIDs != updated else { return }
-        let endedSessionIDs = liveSessionIDs.subtracting(updated)
-        liveSessionIDs = updated
-        pruneSelectionIfNeeded(validIDs: Set(allFilteredRecords.map(\.id)))
+    private func reconcileUnifiedSelection() {
+        let displayed = displayedUnifiedItems
+        if let currentID = selectedUnifiedID,
+           displayed.contains(where: { $0.id == currentID }) {
+            return
+        }
+        selectedUnifiedID = displayed.first?.id
+    }
+
+    private func refreshLiveSnapshots() {
+        let collected = UnifiedSessionCollector.liveRunningAgentItems()
+        let updatedIDs = collected.activeSessionIDs.union(AdeckHUDManager.shared.liveSessionIDs())
+        let endedSessionIDs = liveSessionIDs.subtracting(updatedIDs)
+        let changed = (runningItems != collected.items) || (liveSessionIDs != updatedIDs)
+        runningItems = collected.items
+        liveSessionIDs = updatedIDs
+        if changed {
+            pruneSelectionIfNeeded(validIDs: Set(allFilteredRecords.map(\.id)))
+            scheduleSearch(preservingResults: true, isBackgroundRefresh: true)
+        }
         if didLoad, !endedSessionIDs.isEmpty {
             load()
         }
+    }
+
+    private func refreshBotSnapshots() {
+        let updatedBots = UnifiedSessionCollector.botSessionItems()
+        guard botItems != updatedBots else { return }
+        botItems = updatedBots
+        scheduleSearch(preservingResults: true, isBackgroundRefresh: true)
     }
 
     func applyCustomTitles(store: AgentSessionCustomTitleStore = .shared) {
@@ -178,21 +345,36 @@ final class AgentSessionHistoryModel: ObservableObject {
                 directoryPath: item.directoryPath
             )
         }
+        let collected = UnifiedSessionCollector.liveRunningAgentItems()
+        var didChange = false
+        if runningItems != collected.items {
+            runningItems = collected.items
+            didChange = true
+        }
         if records != updated {
             records = updated
-            if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                scheduleSearch(preservingResults: true, isBackgroundRefresh: true)
-            }
+            didChange = true
+        }
+        if didChange {
+            scheduleSearch(preservingResults: true, isBackgroundRefresh: true)
         }
     }
 
     func load() {
-        guard loadTask == nil else { return }
+        AdeckDaemonStore.shared.preloadLocalSessionsIfNeeded()
+        let collected = UnifiedSessionCollector.liveRunningAgentItems()
+        runningItems = collected.items
+        botItems = UnifiedSessionCollector.botSessionItems()
+        let activeIDs = collected.activeSessionIDs.union(AdeckHUDManager.shared.liveSessionIDs())
+        liveSessionIDs = activeIDs
+
+        guard loadTask == nil else {
+            scheduleSearch(preservingResults: true, isBackgroundRefresh: true)
+            return
+        }
         if !didLoad {
             let cached = AgentSessionScanner.cachedSessionHistory()
             if !cached.isEmpty {
-                let activeIDs = AdeckHUDManager.shared.liveSessionIDs()
-                self.liveSessionIDs = activeIDs
                 self.records = AgentSessionRunning.applyingLiveFlags(
                     cached.map(\.record)
                 ).enumerated().compactMap { index, record in
@@ -203,37 +385,36 @@ final class AgentSessionHistoryModel: ObservableObject {
                     )
                 }
                 self.didLoad = true
-                if !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.scheduleSearch(preservingResults: true, isBackgroundRefresh: true)
-                }
             }
+            scheduleSearch(preservingResults: true, isBackgroundRefresh: true, immediate: true)
         }
-        isLoading = records.isEmpty
+        isLoading = records.isEmpty && runningItems.isEmpty && botItems.isEmpty
         let worker = Task.detached(priority: .utility) {
             AgentSessionScanner.sessionHistory()
         }
         loadTask = Task { [weak self] in
-            let records = await worker.value
+            let scanned = await worker.value
             guard !Task.isCancelled, let self else { return }
-            let activeIDs = AdeckHUDManager.shared.liveSessionIDs()
-            if self.liveSessionIDs != activeIDs {
-                self.liveSessionIDs = activeIDs
+            let latestLive = UnifiedSessionCollector.liveRunningAgentItems()
+            self.runningItems = latestLive.items
+            self.botItems = UnifiedSessionCollector.botSessionItems()
+            let refreshedActiveIDs = latestLive.activeSessionIDs.union(AdeckHUDManager.shared.liveSessionIDs())
+            if self.liveSessionIDs != refreshedActiveIDs {
+                self.liveSessionIDs = refreshedActiveIDs
             }
             let resolved: [AgentSessionHistoryRecord] = AgentSessionRunning.applyingLiveFlags(
-                records.map(\.record)
+                scanned.map(\.record)
             ).enumerated().compactMap { index, record in
-                guard !record.isRunning, !activeIDs.contains(record.id) else { return nil }
+                guard !record.isRunning, !refreshedActiveIDs.contains(record.id) else { return nil }
                 return AgentSessionHistoryRecord(
                     record: record,
-                    directoryPath: records[index].directoryPath
+                    directoryPath: scanned[index].directoryPath
                 )
             }
-            if self.records != resolved {
+            if self.records != resolved || self.allUnifiedItems.isEmpty {
                 self.records = resolved
                 self.pruneSelectionIfNeeded(validIDs: Set(self.records.map(\.id)))
-                if !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.scheduleSearch(preservingResults: true, isBackgroundRefresh: true)
-                }
+                self.scheduleSearch(preservingResults: true, isBackgroundRefresh: true, immediate: true)
             }
             if self.isLoading { self.isLoading = false }
             if !self.didLoad { self.didLoad = true }
@@ -250,17 +431,28 @@ final class AgentSessionHistoryModel: ObservableObject {
         visibleLimit += AgentSessionHistoryFilter.pageIncrement
     }
 
+    func loadMoreUnifiedHistory() {
+        visibleLimit += AgentSessionHistoryFilter.pageIncrement
+    }
+
     func removeRecord(id: String) {
         records.removeAll { $0.id == id }
         matchingIDs?.remove(id)
+        allUnifiedItems.removeAll { $0.id == "history:\(id)" }
         selection.prune(keeping: Set(records.map(\.id)))
+        reconcileUnifiedSelection()
     }
 
     func removeRecords(ids: Set<String>) {
         guard !ids.isEmpty else { return }
         records.removeAll { ids.contains($0.id) }
         matchingIDs?.subtract(ids)
+        allUnifiedItems.removeAll { item in
+            guard item.id.hasPrefix("history:") else { return false }
+            return ids.contains(String(item.id.dropFirst("history:".count)))
+        }
         selection.prune(keeping: Set(records.map(\.id)))
+        reconcileUnifiedSelection()
     }
 
     func beginSelection(selecting id: String) {
@@ -284,13 +476,11 @@ final class AgentSessionHistoryModel: ObservableObject {
     }
 
     private func filteredRecords(limit: Int) -> [AgentSessionHistoryRecord] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = trimmedSearchQuery
         return AgentSessionHistoryFilter.records(
             from: records,
             agentID: selectedAgentID,
             directoryPath: selectedDirectoryPath,
-            // Keep existing rows mounted while the initial query debounces
-            // (`matchingIDs == nil`) so typing never flashes an empty spinner.
             matchingIDs: query.isEmpty ? nil : matchingIDs,
             excludingIDs: liveSessionIDs,
             limit: limit
@@ -299,12 +489,13 @@ final class AgentSessionHistoryModel: ObservableObject {
 
     private func resetPage() {
         visibleLimit = AgentSessionHistoryFilter.minimumPageSize
-        scheduleSearch(preservingResults: true, isBackgroundRefresh: false)
+        scheduleSearch(preservingResults: true, isBackgroundRefresh: false, immediate: true)
     }
 
     private func scheduleSearch(
         preservingResults: Bool = true,
-        isBackgroundRefresh: Bool = false
+        isBackgroundRefresh: Bool = false,
+        immediate: Bool = false
     ) {
         searchTask?.cancel()
         searchTask = nil
@@ -312,22 +503,33 @@ final class AgentSessionHistoryModel: ObservableObject {
         searchSpinnerTask = nil
         searchGeneration += 1
         let generation = searchGeneration
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            if matchingIDs != nil { matchingIDs = nil }
-            if isSearching { isSearching = false }
-            if showsSearchSpinner { showsSearchSpinner = false }
-            return
+        let query = trimmedSearchQuery
+        let options = searchOptions
+
+        if !query.isEmpty {
+            do {
+                _ = try AgentSessionSearchPattern(query: query, options: options)
+                if searchError != nil { searchError = nil }
+            } catch {
+                if isSearching { isSearching = false }
+                if showsSearchSpinner { showsSearchSpinner = false }
+                let message = String(localized: "Invalid regular expression")
+                if searchError != message { searchError = message }
+                return
+            }
+        } else if searchError != nil {
+            searchError = nil
         }
 
         if !preservingResults {
-            matchingIDs = []
+            matchingIDs = query.isEmpty ? nil : []
         }
-        let isSilentRefresh = isBackgroundRefresh && matchingIDs != nil
-        if !isSilentRefresh {
+
+        let isSilentRefresh = isBackgroundRefresh && !allUnifiedItems.isEmpty
+        if !query.isEmpty && !isSilentRefresh {
             if !isSearching { isSearching = true }
             searchSpinnerTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: .milliseconds(320))
                 guard !Task.isCancelled,
                       let self,
                       self.searchGeneration == generation,
@@ -341,101 +543,55 @@ final class AgentSessionHistoryModel: ObservableObject {
             if showsSearchSpinner { showsSearchSpinner = false }
         }
 
-        let candidates = records.filter { item in
-            (selectedAgentID == nil || item.record.source.id == selectedAgentID)
-                && (selectedDirectoryPath == nil || item.directoryPath == selectedDirectoryPath)
-        }
-        let debounceMs = isBackgroundRefresh ? 60 : 150
+        let runningSnapshot = runningItems
+        let botSnapshot = botItems
+        let historySnapshot = records
+        let excludingSnapshot = liveSessionIDs
+        let agentFilter = selectedAgentID
+        let dirFilter = selectedDirectoryPath
+        let debounceMs = immediate ? 0 : (isBackgroundRefresh ? 60 : (query.isEmpty ? 0 : 140))
+
         searchTask = Task { [weak self] in
             if debounceMs > 0 {
                 try? await Task.sleep(for: .milliseconds(debounceMs))
             }
             guard !Task.isCancelled else { return }
-            let worker = Task.detached(priority: .utility) { () -> Set<String>? in
-                let indexDB = AdeckIndexDatabase.shared
-                let storedMtimes = indexDB.loadSearchDocMtimes()
-                var freshKeys = Set<String>()
-                for item in candidates where !item.record.isRemote {
-                    let key = AgentHistorySearch.docKey(for: item.record)
-                    if let stored = storedMtimes[key],
-                       abs(stored - item.record.lastModified.timeIntervalSince1970) < 0.001 {
-                        freshKeys.insert(key)
-                    }
-                }
 
-                let ftsMatches: Set<String>? = if AgentHistorySearch.supportsTrigramFTS(
-                    query: query,
-                    options: AgentSessionSearchOptions()
-                ) {
-                    indexDB.ftsMatchDocKeys(query: query, among: freshKeys)
-                } else {
-                    nil
-                }
+            let items = await UnifiedSessionSearchEngine.search(
+                query: query,
+                options: options,
+                scope: .all,
+                agentFilterID: agentFilter,
+                directoryFilterPath: dirFilter,
+                runningItems: runningSnapshot,
+                botItems: botSnapshot,
+                historyRecords: historySnapshot,
+                excludingLiveSessionIDs: excludingSnapshot
+            )
 
-                var matched = Set<String>()
-                var pendingWrites: [AdeckIndexDatabase.SearchDocRow] = []
-                for item in candidates {
-                    guard !Task.isCancelled else { return nil }
-                    let matches: Bool
-                    if item.record.title.localizedCaseInsensitiveContains(query) {
-                        matches = true
-                    } else if item.record.isRemote {
-                        matches = false
-                    } else {
-                        let key = AgentHistorySearch.docKey(for: item.record)
-                        let mtime = item.record.lastModified.timeIntervalSince1970
-                        if freshKeys.contains(key), let ftsMatches {
-                            matches = ftsMatches.contains(key)
-                        } else if freshKeys.contains(key),
-                                  let persistedBody = indexDB.loadSearchDoc(docKey: key, mtime: mtime) {
-                            matches = persistedBody.localizedCaseInsensitiveContains(query)
-                        } else {
-                            let messages = AgentSessionScanner.conversation(for: item.record)
-                            AgentSessionContentCache.shared.record(
-                                hasConversation: AgentSessionContent.hasConversation(messages),
-                                for: item.record,
-                                indexDatabase: indexDB
-                            )
-                            let body = AgentConversationSearch.document(for: messages)
-                            pendingWrites.append(AdeckIndexDatabase.SearchDocRow(
-                                docKey: key,
-                                mtime: mtime,
-                                bodyText: body
-                            ))
-                            if pendingWrites.count >= 32 {
-                                indexDB.upsertSearchDocs(pendingWrites)
-                                pendingWrites.removeAll(keepingCapacity: true)
-                            }
-                            matches = body.localizedCaseInsensitiveContains(query)
-                        }
-                    }
-                    guard !Task.isCancelled else { return nil }
-                    if matches {
-                        matched.insert(item.id)
-                    }
-                }
-                if !pendingWrites.isEmpty {
-                    indexDB.upsertSearchDocs(pendingWrites)
-                }
-                return matched
-            }
-            let matched = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: {
-                worker.cancel()
-            }
             guard !Task.isCancelled,
-                  let matched,
                   let self,
                   self.searchGeneration == generation else { return }
             self.searchSpinnerTask?.cancel()
             self.searchSpinnerTask = nil
-            if self.matchingIDs != matched {
-                self.matchingIDs = matched
+            if self.allUnifiedItems != items {
+                self.allUnifiedItems = items
                 if !isBackgroundRefresh {
                     self.visibleLimit = AgentSessionHistoryFilter.minimumPageSize
                 }
             }
+            if query.isEmpty {
+                if self.matchingIDs != nil { self.matchingIDs = nil }
+            } else {
+                let matchedHistoryIDs = Set(items.compactMap { item -> String? in
+                    guard item.bucket == .history, item.id.hasPrefix("history:") else { return nil }
+                    return String(item.id.dropFirst("history:".count))
+                })
+                if self.matchingIDs != matchedHistoryIDs {
+                    self.matchingIDs = matchedHistoryIDs
+                }
+            }
+            self.reconcileUnifiedSelection()
             if self.isSearching { self.isSearching = false }
             if self.showsSearchSpinner { self.showsSearchSpinner = false }
             self.searchTask = nil
@@ -449,7 +605,7 @@ final class AgentSessionHistoryWindowController: NSWindowController, NSWindowDel
 
     private init() {
         let window = EscapeClosableWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 720),
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -490,6 +646,7 @@ final class AgentSessionHistoryWindowController: NSWindowController, NSWindowDel
 struct AgentSessionHistoryView: View {
     @StateObject private var model = AgentSessionHistoryModel()
     @State private var confirmBatchDelete = false
+    @State private var pendingDeleteHistoryItem: AgentSessionHistoryRecord?
     @State private var actionFeedback: String?
     @State private var feedbackTask: Task<Void, Never>?
     @State private var searchFocusTrigger = 0
@@ -518,6 +675,27 @@ struct AgentSessionHistoryView: View {
             .opacity(0)
             .accessibilityHidden(true)
         }
+        .onKeyPress(.downArrow) {
+            guard !model.selection.isActive else { return .ignored }
+            model.moveUnifiedSelection(1)
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            guard !model.selection.isActive else { return .ignored }
+            model.moveUnifiedSelection(-1)
+            return .handled
+        }
+        .onKeyPress(keys: [.return]) { press in
+            guard !model.selection.isActive, let selected = model.selectedUnifiedItem else {
+                return .ignored
+            }
+            if press.modifiers.contains(.command) {
+                UnifiedSessionJumpRouter.performSecondaryAction(item: selected)
+            } else {
+                openVisual(item: selected, snippet: nil)
+            }
+            return .handled
+        }
         .onDisappear {
             feedbackTask?.cancel()
             feedbackTask = nil
@@ -527,7 +705,31 @@ struct AgentSessionHistoryView: View {
                 withAnimation(.easeInOut(duration: 0.14)) {
                     model.exitSelectionMode()
                 }
+            } else if !model.searchQuery.isEmpty {
+                model.searchQuery = ""
             }
+        }
+        .confirmationDialog(
+            "Delete this session transcript?",
+            isPresented: Binding(
+                get: { pendingDeleteHistoryItem != nil },
+                set: { if !$0 { pendingDeleteHistoryItem = nil } }
+            )
+        ) {
+            Button("Delete Transcript", role: .destructive) {
+                if let item = pendingDeleteHistoryItem {
+                    _ = AgentHistoryBatchOperations.deleteTranscripts(for: [item.record])
+                    AgentSessionCustomTitleStore.shared.removeTitle(for: item.record)
+                    AgentSessionLaunchProfileStore.shared.removeProfile(for: item.record)
+                    model.removeRecord(id: item.id)
+                    pendingDeleteHistoryItem = nil
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteHistoryItem = nil
+            }
+        } message: {
+            Text("This removes the underlying transcript file on disk. This cannot be undone.")
         }
         .confirmationDialog(
             String(
@@ -569,19 +771,14 @@ struct AgentSessionHistoryView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 Text("Session History")
-                    .font(.system(size: 17, weight: .semibold))
-                Text("Browse agent sessions across all directories.")
+                    .font(.system(size: 16, weight: .semibold))
+                Text("Search running agents, Bots, and historical sessions across directories.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if model.didLoad {
-                Text("\(model.filteredCount) sessions")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
             Button {
                 model.load()
             } label: {
@@ -609,43 +806,13 @@ struct AgentSessionHistoryView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private var filters: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                filterMenu(
-                    title: "Agent",
-                    value: model.selectedAgentID.flatMap { selected in
-                        model.agentOptions.first { $0.id == selected }?.displayName
-                    } ?? String(localized: "All Agents"),
-                    minimumWidth: 180
-                ) {
-                    Button("All Agents") { model.selectedAgentID = nil }
-                    Divider()
-                    ForEach(model.agentOptions) { agent in
-                        Button(agent.displayName) { model.selectedAgentID = agent.id }
-                    }
-                }
-
-                filterMenu(
-                    title: "Directory",
-                    value: model.selectedDirectoryPath.map(Self.displayPath)
-                        ?? String(localized: "All Directories"),
-                    minimumWidth: 360
-                ) {
-                    Button("All Directories") { model.selectedDirectoryPath = nil }
-                    Divider()
-                    ForEach(model.directoryOptions, id: \.self) { directory in
-                        Button(Self.displayPath(directory)) {
-                            model.selectedDirectoryPath = directory
-                        }
-                    }
-                }
-            }
-
+        let counts = model.bucketCounts
+        return VStack(spacing: 8) {
             if model.selection.isActive {
                 selectionActionBar
             } else {
@@ -655,30 +822,59 @@ struct AgentSessionHistoryView: View {
                         .onTapGesture {
                             isSearchFieldFocused = true
                         }
-                    TextField("Search questions and responses", text: $model.searchQuery)
-                        .textFieldStyle(.plain)
-                        .focused($isSearchFieldFocused)
-                        .autoFocusOnAppear($isSearchFieldFocused, trigger: searchFocusTrigger)
-                    Button {
-                        model.searchQuery = ""
-                        searchFocusTrigger &+= 1
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.tertiary)
-                            .opacity(model.showsSearchSpinner || model.searchQuery.isEmpty ? 0 : 1)
-                            .frame(width: 16, height: 16)
-                            .overlay {
-                                if model.showsSearchSpinner {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .scaleEffect(0.75)
-                                }
-                            }
-                            .contentShape(Rectangle())
+                    TextField(
+                        String(localized: "Search running agents, Bots, prompts, and responses…"),
+                        text: $model.searchQuery
+                    )
+                    .textFieldStyle(.plain)
+                    .focused($isSearchFieldFocused)
+                    .autoFocusOnAppear($isSearchFieldFocused, trigger: searchFocusTrigger)
+                    .onSubmit {
+                        if let selected = model.selectedUnifiedItem {
+                            openVisual(item: selected, snippet: nil)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(model.searchQuery.isEmpty)
-                    .help("Clear Search")
+
+                    if model.showsSearchSpinner {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                    } else if !model.searchQuery.isEmpty {
+                        Button {
+                            model.searchQuery = ""
+                            searchFocusTrigger &+= 1
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear Search")
+                    }
+
+                    Divider()
+                        .frame(height: 14)
+                        .opacity(0.6)
+
+                    HStack(spacing: 2) {
+                        AgentSearchOptionButton(
+                            label: "Aa",
+                            tooltip: "Match Case",
+                            isEnabled: $model.searchOptions.matchCase
+                        )
+                        AgentSearchOptionButton(
+                            label: "ab",
+                            tooltip: "Match Whole Word",
+                            showsWholeWordBracket: true,
+                            isEnabled: $model.searchOptions.matchWholeWord
+                        )
+                        AgentSearchOptionButton(
+                            label: ".*",
+                            tooltip: "Use Regular Expression",
+                            isEnabled: $model.searchOptions.useRegularExpression
+                        )
+                    }
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 32)
@@ -689,15 +885,63 @@ struct AgentSessionHistoryView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .stroke(
-                            isSearchFieldFocused
-                                ? AdeckHighlight.accent.opacity(0.65)
-                                : Color.primary.opacity(0.08),
+                            model.searchError != nil
+                                ? Color.red.opacity(0.65)
+                                : (isSearchFieldFocused
+                                    ? AdeckHighlight.accent.opacity(0.65)
+                                    : Color.primary.opacity(0.08)),
                             lineWidth: 1
                         )
                 )
+
+                if let error = model.searchError {
+                    Text(error)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            HStack(spacing: 8) {
+                UnifiedSessionScopeBar(
+                    scope: $model.scope,
+                    totalCount: counts.total,
+                    runningCount: counts.running,
+                    botCount: counts.bot,
+                    historyCount: counts.history
+                )
+
+                compactFilterMenu(
+                    value: model.selectedAgentID.flatMap { selected in
+                        model.agentOptions.first { $0.id == selected }?.displayName
+                    } ?? String(localized: "All Agents"),
+                    maxWidth: 136
+                ) {
+                    Button("All Agents") { model.selectedAgentID = nil }
+                    Divider()
+                    ForEach(model.agentOptions) { agent in
+                        Button(agent.displayName) { model.selectedAgentID = agent.id }
+                    }
+                }
+
+                compactFilterMenu(
+                    value: model.selectedDirectoryPath.map {
+                        UnifiedSessionSearchItem.shortDirectoryLabel(for: $0)
+                    } ?? String(localized: "All Directories"),
+                    maxWidth: 160
+                ) {
+                    Button("All Directories") { model.selectedDirectoryPath = nil }
+                    Divider()
+                    ForEach(model.directoryOptions, id: \.self) { directory in
+                        Button(Self.displayPath(directory)) {
+                            model.selectedDirectoryPath = directory
+                        }
+                    }
+                }
             }
         }
-        .padding(12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var selectionActionBar: some View {
@@ -834,94 +1078,399 @@ struct AgentSessionHistoryView: View {
         }
     }
 
-    private func filterMenu<Content: View>(
-        title: LocalizedStringKey,
+    private func compactFilterMenu<Content: View>(
         value: String,
-        minimumWidth: CGFloat,
+        maxWidth: CGFloat,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Menu(content: content) {
-                HStack {
-                    Text(value).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 6)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                .padding(.horizontal, 10)
-                .frame(minWidth: minimumWidth, maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(0.055))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                )
+        Menu(content: content) {
+            HStack(spacing: 4) {
+                Text(value)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
-            .menuStyle(.borderlessButton)
-            .frame(minWidth: minimumWidth, maxWidth: .infinity)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Color.primary.opacity(0.09), lineWidth: 0.75)
+            )
         }
-        .frame(maxWidth: .infinity)
+        .menuStyle(.borderlessButton)
+        .frame(maxWidth: maxWidth)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
     private var content: some View {
-        if model.isLoading {
+        if model.isLoading && model.allUnifiedItems.isEmpty {
             centeredState(icon: nil, title: "Loading session history…")
-        } else if model.isSearching && model.matchingIDs == nil && model.visibleRecords.isEmpty {
+        } else if model.isSearching && model.displayedUnifiedItems.isEmpty {
             centeredState(icon: nil, title: "Searching session content…")
-        } else if model.visibleRecords.isEmpty {
+        } else if model.displayedUnifiedItems.isEmpty {
             centeredState(
                 icon: "bubble.left.and.bubble.right",
-                title: model.searchQuery.isEmpty ? "No agent history" : "No matching sessions"
+                title: model.hasActiveQuery ? "No matching sessions" : "No agent history"
             )
         } else {
             GeometryReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        LazyVStack(spacing: 6) {
-                            ForEach(model.visibleRecords) { item in
-                                AgentSessionHistoryRow(
-                                    item: item,
-                                    isSelectionMode: model.selection.isActive,
-                                    isSelected: model.selection.selectedIDs.contains(item.id),
-                                    onEnterSelectionMode: {
-                                        withAnimation(.easeInOut(duration: 0.14)) {
-                                            model.beginSelection(selecting: item.id)
-                                        }
-                                    },
-                                    onToggleSelection: { extendRange in
-                                        model.toggleSelection(item.id, extendRange: extendRange)
-                                    },
-                                    onExitSelectionMode: {
-                                        withAnimation(.easeInOut(duration: 0.14)) {
-                                            model.exitSelectionMode()
-                                        }
-                                    },
-                                    onDeleted: {
-                                        model.removeRecord(id: item.id)
-                                    }
-                                )
-                                .onAppear { model.loadNextPageIfNeeded(current: item) }
+                let isSplitLayout = proxy.size.width >= 760
+                if isSplitLayout {
+                    HStack(spacing: 0) {
+                        unifiedSessionList(isSplitLayout: true)
+                            .frame(width: min(max(proxy.size.width * 0.44, 320), 440))
+                        Divider()
+                        UnifiedSessionMatchPreviewPane(
+                            item: model.selectedUnifiedItem,
+                            searchPattern: model.activeSearchPattern,
+                            hasQuery: model.hasActiveQuery,
+                            onOpenMatch: { item, snippet in
+                                openVisual(item: item, snippet: snippet)
                             }
-                        }
-                        // Keep ProgressView outside LazyVStack to avoid macOS 26
-                        // LazyLayoutViewCache AllItemsPhaseMutation hangs.
-                        if model.hasMore {
-                            ProgressView().controlSize(.small).padding(.vertical, 10)
-                        }
+                        )
                     }
-                    .padding(12)
-                }
-                .onAppear { model.updateViewportHeight(proxy.size.height) }
-                .onChange(of: proxy.size.height) { _, height in
-                    model.updateViewportHeight(height)
+                    .onAppear { model.updateViewportHeight(proxy.size.height) }
+                    .onChange(of: proxy.size.height) { _, height in
+                        model.updateViewportHeight(height)
+                    }
+                } else {
+                    unifiedSessionList(isSplitLayout: false)
+                        .onAppear { model.updateViewportHeight(proxy.size.height) }
+                        .onChange(of: proxy.size.height) { _, height in
+                            model.updateViewportHeight(height)
+                        }
                 }
             }
+        }
+    }
+
+    private func unifiedSessionList(isSplitLayout: Bool) -> some View {
+        let sections = model.groupedUnifiedSections
+        let showSectionHeaders = model.scope == .all || sections.count > 1
+        let pattern = model.activeSearchPattern
+
+        return ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(sections, id: \.bucket) { section in
+                        if showSectionHeaders {
+                            HStack(spacing: 6) {
+                                if section.bucket == .running {
+                                    Circle()
+                                        .fill(TabRailAdaptiveColor.runningGreenColor)
+                                        .frame(width: 5.5, height: 5.5)
+                                }
+                                Text(section.bucket.sectionTitle.uppercased())
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .tracking(0.45)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(section.items.count)")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.top, 8)
+                            .padding(.bottom, 3)
+                        }
+
+                        ForEach(section.items) { item in
+                            let historyRec = model.historyRecord(for: item)
+                            let isBatchSelected = historyRec.map { model.selection.selectedIDs.contains($0.id) } ?? false
+                            UnifiedSessionCompactRowView(
+                                item: item,
+                                searchPattern: pattern,
+                                hasQuery: model.hasActiveQuery,
+                                isSelected: model.selectedUnifiedItem?.id == item.id,
+                                isSelectionMode: model.selection.isActive && historyRec != nil,
+                                isBatchSelected: isBatchSelected,
+                                onSelect: {
+                                    if model.selection.isActive, let historyRec {
+                                        let extendRange = NSEvent.modifierFlags.contains(.shift)
+                                        model.toggleSelection(historyRec.id, extendRange: extendRange)
+                                    } else {
+                                        model.selectedUnifiedID = item.id
+                                        if !isSplitLayout {
+                                            openVisual(item: item, snippet: nil)
+                                        }
+                                    }
+                                },
+                                onDoubleTap: {
+                                    if !model.selection.isActive {
+                                        openVisual(item: item, snippet: nil)
+                                    }
+                                }
+                            )
+                            .id(item.id)
+                            .lazyAppKitContextMenu { buildContextMenu(for: item) }
+                        }
+                    }
+
+                    if model.hasMoreUnifiedHistory {
+                        Button {
+                            model.loadMoreUnifiedHistory()
+                        } label: {
+                            Text(String(localized: "Show More"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color.primary.opacity(0.04))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 6)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+            .onChange(of: model.selectedUnifiedID) { _, newID in
+                guard let newID else { return }
+                withAnimation(.easeInOut(duration: 0.1)) {
+                    scrollProxy.scrollTo(newID)
+                }
+            }
+        }
+    }
+
+    private func openVisual(item: UnifiedSessionSearchItem, snippet: UnifiedSessionMatchSnippet?) {
+        UnifiedSessionJumpRouter.openVisual(
+            item: item,
+            snippet: snippet,
+            query: model.trimmedSearchQuery,
+            options: model.searchOptions,
+            anchorWindow: NSApp.currentEvent?.window ?? NSApp.keyWindow
+        )
+    }
+
+    @MainActor
+    private func buildContextMenu(for item: UnifiedSessionSearchItem) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        switch item.payload {
+        case .bot(let summary, _, _):
+            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                title: String(localized: "Open in Bots"),
+                symbol: "sparkles"
+            ) {
+                openVisual(item: item, snippet: nil)
+            })
+            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                title: String(localized: "Copy Session ID"),
+                symbol: "doc.on.doc"
+            ) {
+                AgentSessionActions.copySessionID(summary.id)
+            })
+            if let cwd = item.workingDirectoryIfExisting, !cwd.isEmpty {
+                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Copy Working Directory"),
+                    symbol: "folder.badge.gearshape"
+                ) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cwd, forType: .string)
+                })
+            }
+            return menu
+
+        case .agent(let record, let directoryExists, let surfaceID, _, _):
+            let workingDirectory = directoryExists && !item.directoryPath.isEmpty ? item.directoryPath : nil
+            let liveSurface = AgentSessionActions.liveSurface(
+                agentID: record.source.id,
+                sessionID: record.id,
+                liveSurfaceID: surfaceID ?? record.boundLiveSurfaceID
+            )
+            let isCurrentlyActive = liveSurface != nil || item.bucket == .running || record.isSyntheticSessionID
+            let supportsRemoteOrLocal = !record.isRemote || record.remoteEndpoint != nil
+            let canResume = AgentResumeCommand.command(agentID: record.source.id, sessionID: record.id) != nil
+            let canFork = AgentResumeCommand.forkCommand(agentID: record.source.id, sessionID: record.id) != nil
+
+            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                title: String(localized: "Open Visual View"),
+                symbol: "sparkles"
+            ) {
+                openVisual(item: item, snippet: nil)
+            })
+
+            if liveSurface != nil {
+                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "View in Terminal"),
+                    symbol: "terminal"
+                ) {
+                    _ = AgentSessionActions.focusLiveSessionInTerminal(
+                        agentID: record.source.id,
+                        sessionID: record.id,
+                        liveSurfaceID: surfaceID ?? record.boundLiveSurfaceID
+                    )
+                })
+            }
+            menu.addItem(.separator())
+
+            if let historyRec = model.historyRecord(for: item) {
+                let isBatchSelected = model.selection.selectedIDs.contains(historyRec.id)
+                if model.selection.isActive {
+                    menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                        title: isBatchSelected
+                            ? String(localized: "Deselect")
+                            : String(localized: "Select"),
+                        symbol: isBatchSelected ? "circle" : "checkmark.circle.fill"
+                    ) {
+                        model.toggleSelection(historyRec.id, extendRange: false)
+                    })
+                    menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                        title: String(localized: "Exit Selection"),
+                        symbol: "xmark.circle"
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            model.exitSelectionMode()
+                        }
+                    })
+                } else {
+                    menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                        title: String(localized: "Select"),
+                        symbol: "checkmark.circle"
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            model.beginSelection(selecting: historyRec.id)
+                        }
+                    })
+                }
+                menu.addItem(.separator())
+            }
+
+            if !isCurrentlyActive && canResume && supportsRemoteOrLocal {
+                let submenu = NSMenu()
+                submenu.autoenablesItems = false
+                submenu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Resume in New Terminal"),
+                    symbol: "plus.square.on.square"
+                ) {
+                    AgentSessionActions.resumeSession(record, workingDirectory: workingDirectory, target: .newTerminal)
+                })
+                submenu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Visual Resume"),
+                    symbol: "sparkles"
+                ) {
+                    AgentSessionActions.resumeSession(record, workingDirectory: workingDirectory, target: .visual)
+                })
+                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeSubmenuItem(
+                    title: String(localized: "Resume"),
+                    symbol: "arrow.counterclockwise",
+                    submenu: submenu
+                ))
+            }
+
+            if canFork && supportsRemoteOrLocal {
+                let submenu = NSMenu()
+                submenu.autoenablesItems = false
+                submenu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Fork in New Terminal"),
+                    symbol: "plus.square.on.square"
+                ) {
+                    AgentSessionActions.forkSession(record, workingDirectory: workingDirectory, target: .newTerminal)
+                })
+                submenu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Visual Fork"),
+                    symbol: "sparkles"
+                ) {
+                    AgentSessionActions.forkSession(record, workingDirectory: workingDirectory, target: .visual)
+                })
+                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeSubmenuItem(
+                    title: String(localized: "Fork Session"),
+                    symbol: "arrow.triangle.branch",
+                    submenu: submenu
+                ))
+            }
+
+            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                title: String(localized: "Rename..."),
+                symbol: "pencil"
+            ) {
+                AgentSessionRenameAlert.prompt(
+                    for: record,
+                    anchorWindow: AgentSessionHistoryWindowController.shared.window
+                )
+            })
+
+            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                title: String(localized: "Export as Markdown…"),
+                symbol: "square.and.arrow.up"
+            ) {
+                AgentHistoryBatchOperations.exportMarkdown(for: [record]) { _ in }
+            })
+
+            if !record.isRemote,
+               AgentHistoryBatchOperations.candidateFilePath(for: record.transcriptPath) != nil {
+                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Reveal Transcript in Finder"),
+                    symbol: "folder"
+                ) {
+                    if let transcriptURL = AgentHistoryBatchOperations.resolvedFileURL(for: record.transcriptPath) {
+                        NSWorkspace.shared.activateFileViewerSelecting([transcriptURL])
+                    }
+                })
+            }
+
+            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                title: String(localized: "Copy Session ID"),
+                symbol: "doc.on.doc"
+            ) {
+                AgentSessionActions.copySessionID(record.id)
+            })
+
+            if canResume {
+                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Copy Resume Command"),
+                    symbol: "terminal"
+                ) {
+                    AgentSessionActions.copyResumeCommand(for: record)
+                })
+            }
+
+            if let cwd = workingDirectory, !cwd.isEmpty {
+                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Copy Working Directory"),
+                    symbol: "folder.badge.gearshape"
+                ) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cwd, forType: .string)
+                })
+                if !record.isRemote && directoryExists {
+                    menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                        title: String(localized: "Reveal Directory in Finder"),
+                        symbol: "folder"
+                    ) {
+                        if FileManager.default.fileExists(atPath: cwd) {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: cwd)])
+                        }
+                    })
+                }
+            }
+
+            if !isCurrentlyActive,
+               let historyRec = model.historyRecord(for: item),
+               AgentHistoryBatchOperations.canDeleteSession(record) {
+                menu.addItem(.separator())
+                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
+                    title: String(localized: "Delete Transcript"),
+                    symbol: "trash"
+                ) {
+                    pendingDeleteHistoryItem = historyRec
+                })
+            }
+
+            return menu
         }
     }
 
@@ -939,324 +1488,6 @@ struct AgentSessionHistoryView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private static func displayPath(_ path: String) -> String {
-        guard path.hasPrefix("/") else { return path }
-        return (path as NSString).abbreviatingWithTildeInPath
-    }
-}
-
-private struct AgentSessionHistoryRow: View {
-    let item: AgentSessionHistoryRecord
-    var isSelectionMode = false
-    var isSelected = false
-    var onEnterSelectionMode: (() -> Void)?
-    var onToggleSelection: ((Bool) -> Void)?
-    var onExitSelectionMode: (() -> Void)?
-    let onDeleted: () -> Void
-    @State private var hovering = false
-    @State private var confirmDelete = false
-
-    private var workingDirectory: String? {
-        item.directoryExists && !item.directoryPath.isEmpty ? item.directoryPath : nil
-    }
-
-    private var canResume: Bool {
-        AgentResumeCommand.command(
-            agentID: item.record.source.id,
-            sessionID: item.record.id
-        ) != nil
-    }
-
-    private var canFork: Bool {
-        AgentResumeCommand.forkCommand(
-            agentID: item.record.source.id,
-            sessionID: item.record.id
-        ) != nil
-    }
-
-    var body: some View {
-        Button {
-            if isSelectionMode {
-                let extendRange = NSEvent.modifierFlags.contains(.shift)
-                onToggleSelection?(extendRange)
-            } else {
-                AgentSessionDetailWindowController.present(
-                    record: item.record,
-                    workingDirectory: workingDirectory,
-                    over: NSApp.currentEvent?.window ?? NSApp.keyWindow
-                )
-            }
-        } label: {
-            HStack(spacing: 10) {
-                if isSelectionMode {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(isSelected ? AdeckHighlight.foreground : Color.secondary.opacity(0.65))
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                }
-
-                AgentBrandIcon(
-                    source: item.record.source.id,
-                    size: 18,
-                    fallbackColor: item.record.source.color,
-                    isRunning: item.record.isRunning
-                )
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(item.record.title.isEmpty ? item.record.shortID : item.record.title)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 7) {
-                        Text(item.record.source.displayName)
-                            .foregroundStyle(item.record.source.color)
-                        Text(Self.displayPath(item.directoryPath))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if !item.directoryExists {
-                            Label("Missing", systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    .font(.system(size: 10.5))
-                }
-
-                Text(AgentRelativeTime.string(from: item.record.lastModified))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 68, alignment: .trailing)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(
-                        (isSelectionMode && isSelected)
-                            ? AdeckHighlight.accent.opacity(0.11)
-                            : (hovering ? Color.secondary.opacity(0.12) : Color.primary.opacity(0.035))
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        (isSelectionMode && isSelected)
-                            ? AdeckHighlight.accent.opacity(0.35)
-                            : Color.primary.opacity(0.07),
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .lazyAppKitContextMenu { buildContextMenu() }
-        .confirmationDialog(
-            "Delete this session transcript?",
-            isPresented: $confirmDelete
-        ) {
-            Button("Delete Transcript", role: .destructive) {
-                _ = AgentHistoryBatchOperations.deleteTranscripts(for: [item.record])
-                AgentSessionCustomTitleStore.shared.removeTitle(for: item.record)
-                AgentSessionLaunchProfileStore.shared.removeProfile(for: item.record)
-                onDeleted()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This removes the underlying transcript file on disk. This cannot be undone.")
-        }
-    }
-
-    @MainActor
-    private func buildContextMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-
-        let liveSurface = AgentSessionActions.activeSurface(for: item.record)
-        let isCurrentlyActive = liveSurface != nil || item.record.isSyntheticSessionID
-        let supportsRemoteOrLocal = !item.record.isRemote || item.record.remoteEndpoint != nil
-
-        if liveSurface != nil {
-            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "View in Terminal"),
-                symbol: "terminal"
-            ) {
-                _ = AgentSessionActions.focusLiveSessionInTerminal(
-                    agentID: item.record.source.id,
-                    sessionID: item.record.id,
-                    liveSurfaceID: item.record.boundLiveSurfaceID
-                )
-            })
-            menu.addItem(.separator())
-        }
-
-        if let onEnterSelectionMode {
-            if isSelectionMode {
-                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                    title: isSelected
-                        ? String(localized: "Deselect")
-                        : String(localized: "Select"),
-                    symbol: isSelected ? "circle" : "checkmark.circle.fill"
-                ) {
-                    onToggleSelection?(false)
-                })
-                if let onExitSelectionMode {
-                    menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                        title: String(localized: "Exit Selection"),
-                        symbol: "xmark.circle",
-                        handler: onExitSelectionMode
-                    ))
-                }
-            } else {
-                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                    title: String(localized: "Select"),
-                    symbol: "checkmark.circle",
-                    handler: onEnterSelectionMode
-                ))
-            }
-            menu.addItem(.separator())
-        }
-
-        if !isCurrentlyActive && canResume && supportsRemoteOrLocal {
-            let submenu = NSMenu()
-            submenu.autoenablesItems = false
-            submenu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "Resume in New Terminal"),
-                symbol: "plus.square.on.square"
-            ) {
-                AgentSessionActions.resumeSession(
-                    item.record,
-                    workingDirectory: workingDirectory,
-                    target: .newTerminal
-                )
-            })
-            submenu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "Visual Resume"),
-                symbol: "sparkles"
-            ) {
-                AgentSessionActions.resumeSession(
-                    item.record,
-                    workingDirectory: workingDirectory,
-                    target: .visual
-                )
-            })
-            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeSubmenuItem(
-                title: String(localized: "Resume"),
-                symbol: "arrow.counterclockwise",
-                submenu: submenu
-            ))
-        }
-
-        if canFork && supportsRemoteOrLocal {
-            let submenu = NSMenu()
-            submenu.autoenablesItems = false
-            submenu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "Fork in New Terminal"),
-                symbol: "plus.square.on.square"
-            ) {
-                AgentSessionActions.forkSession(
-                    item.record,
-                    workingDirectory: workingDirectory,
-                    target: .newTerminal
-                )
-            })
-            submenu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "Visual Fork"),
-                symbol: "sparkles"
-            ) {
-                AgentSessionActions.forkSession(
-                    item.record,
-                    workingDirectory: workingDirectory,
-                    target: .visual
-                )
-            })
-            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeSubmenuItem(
-                title: String(localized: "Fork Session"),
-                symbol: "arrow.triangle.branch",
-                submenu: submenu
-            ))
-        }
-
-        menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-            title: String(localized: "Rename..."),
-            symbol: "pencil"
-        ) {
-            AgentSessionRenameAlert.prompt(
-                for: item.record,
-                anchorWindow: AgentSessionHistoryWindowController.shared.window
-            )
-        })
-
-        menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-            title: String(localized: "Export as Markdown…"),
-            symbol: "square.and.arrow.up"
-        ) {
-            AgentHistoryBatchOperations.exportMarkdown(for: [item.record]) { _ in }
-        })
-
-        if !item.record.isRemote,
-           AgentHistoryBatchOperations.candidateFilePath(for: item.record.transcriptPath) != nil {
-            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "Reveal Transcript in Finder"),
-                symbol: "folder"
-            ) {
-                if let transcriptURL = AgentHistoryBatchOperations.resolvedFileURL(for: item.record.transcriptPath) {
-                    NSWorkspace.shared.activateFileViewerSelecting([transcriptURL])
-                }
-            })
-        }
-
-        menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-            title: String(localized: "Copy Session ID"),
-            symbol: "doc.on.doc"
-        ) {
-            AgentSessionActions.copySessionID(item.record.id)
-        })
-
-        if canResume {
-            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "Copy Resume Command"),
-                symbol: "terminal"
-            ) {
-                AgentSessionActions.copyResumeCommand(for: item.record)
-            })
-        }
-
-        if let cwd = workingDirectory, !cwd.isEmpty {
-            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "Copy Working Directory"),
-                symbol: "folder.badge.gearshape"
-            ) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(cwd, forType: .string)
-            })
-            if !item.record.isRemote && item.directoryExists {
-                menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                    title: String(localized: "Reveal Directory in Finder"),
-                    symbol: "folder"
-                ) {
-                    if FileManager.default.fileExists(atPath: cwd) {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: cwd)])
-                    }
-                })
-            }
-        }
-
-        if !isCurrentlyActive && AgentHistoryBatchOperations.canDeleteSession(item.record) {
-            menu.addItem(.separator())
-            menu.addItem(WorkspaceProjectAppKitMenuBuilder.makeActionItem(
-                title: String(localized: "Delete Transcript"),
-                symbol: "trash"
-            ) {
-                confirmDelete = true
-            })
-        }
-
-        return menu
     }
 
     private static func displayPath(_ path: String) -> String {

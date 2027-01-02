@@ -394,13 +394,15 @@ enum ALLiveSessions {
         let all = snapshot()
         guard !all.isEmpty else { return [] }
         if trimmed.isEmpty {
-            // Surface active running agents or up to 3 active terminals on empty root view.
+            // Surface active running agents or up to `alRootMaxLiveItems` active terminals on empty root view.
             let prioritized = all.sorted { lhs, rhs in
                 if lhs.isAgent != rhs.isAgent { return lhs.isAgent }
                 return false
             }
-            return prioritized.prefix(3).map { $0.asItem() }
+            return prioritized.prefix(UnifiedSessionSearchEngine.alRootMaxLiveItems).map { $0.asItem() }
         }
+        // Strictly cap root-page live matches so sessions never crowd out
+        // Applications, Commands, Skills, or Calculator rows.
         return all.compactMap { entry -> (ALItem, Int)? in
             guard let best = entry.searchFields
                 .compactMap({ QPSearch.score(query: trimmed, candidate: $0) })
@@ -408,7 +410,7 @@ enum ALLiveSessions {
             return (entry.asItem(relevanceScore: best), best)
         }
         .sorted { $0.1 > $1.1 }
-        .prefix(6)
+        .prefix(UnifiedSessionSearchEngine.alRootMaxLiveItems)
         .map(\.0)
     }
 

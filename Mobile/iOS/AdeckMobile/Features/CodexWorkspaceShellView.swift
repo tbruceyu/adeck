@@ -323,6 +323,9 @@ struct CodexWorkspaceShellView: View {
     @State private var renameBotSessionDraft = ""
     @State private var deletingBotSession: BotConversationSummary?
     @State private var showingAddAccount = false
+    @State private var showingGlobalSearch = false
+    @State private var threadSearchQuery: String?
+    @State private var threadSearchToken: UInt64 = 0
     @State private var sidebarActionError: String?
 
     init(store: MobileStore) {
@@ -514,6 +517,9 @@ struct CodexWorkspaceShellView: View {
                 },
                 onCloseAgent: { agent in
                     closingSidebarAgent = agent
+                },
+                onOpenGlobalSearch: {
+                    showingGlobalSearch = true
                 }
             )
             .tint(Theme.accent)
@@ -722,6 +728,16 @@ struct CodexWorkspaceShellView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
+        .fullScreenCover(isPresented: $showingGlobalSearch) {
+            MobileSessionSearchSheet(
+                store: store,
+                deviceID: store.selectedDeviceID,
+                onSelectResult: { entry, query in
+                    handleGlobalSearchSelection(entry: entry, query: query)
+                }
+            )
+            .tint(Theme.accent)
+        }
         .sheet(item: $historyResumeRequest) { request in
             RemoteHistoryResumeSheet(
                 store: store,
@@ -812,6 +828,8 @@ struct CodexWorkspaceShellView: View {
                     store: store,
                     agentID: activeAgentID,
                     inboxBadgeCount: inboxBadgeCount,
+                    initialSearchQuery: threadSearchQuery,
+                    searchActivationToken: threadSearchToken,
                     onOpenDrawer: openDrawer,
                     onNewThread: {
                         preferredLaunchCwd = observer.agents.first(where: { $0.id == activeAgentID })?.cwd
@@ -936,6 +954,52 @@ struct CodexWorkspaceShellView: View {
     }
 
     // MARK: - Saved Session Resume & Drawer Transitions
+
+    private func handleGlobalSearchSelection(
+        entry: RemoteUnifiedSessionSearchEntry,
+        query: String
+    ) {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let deviceID = store.selectedDeviceID else { return }
+
+        if entry.bucket == "bot" {
+            let botID = entry.bot_id ?? "assistant"
+            store.bots.selectSession(entry.id, botID: botID)
+            mainSelection = .bot(deviceID: deviceID)
+            closeDrawer()
+            return
+        }
+
+        if let live = observer.agents.first(where: { agent in
+            agent.device_id == deviceID && (
+                agent.session_id == entry.id
+                    || (entry.terminal_id != nil && agent.terminal_id == entry.terminal_id)
+            )
+        }) {
+            threadSearchQuery = trimmedQuery.isEmpty ? nil : trimmedQuery
+            threadSearchToken &+= 1
+            mainSelection = .agent(id: live.id)
+            closeDrawer()
+            return
+        }
+
+        if let archived = observer.archivedSessions(for: deviceID).first(where: { $0.sessionID == entry.id }) {
+            threadSearchQuery = trimmedQuery.isEmpty ? nil : trimmedQuery
+            threadSearchToken &+= 1
+            mainSelection = .agent(id: archived.agent.id)
+            closeDrawer()
+            return
+        }
+
+        let registeredAgentID = observer.registerTransientHistorySession(
+            entry.toHistorySummary(),
+            deviceID: deviceID
+        )
+        threadSearchQuery = trimmedQuery.isEmpty ? nil : trimmedQuery
+        threadSearchToken &+= 1
+        mainSelection = .agent(id: registeredAgentID)
+        closeDrawer()
+    }
 
     private func resumeSavedSession(_ record: SavedAgentSessionRecord) async {
         let agent = record.agent
@@ -1081,6 +1145,14 @@ private struct CodexThreadDetailView: View {
     @State private var caretUTF16: Int = 0
     @State private var requestedCaretUTF16: Int?
     @State private var scrollToBottomTrigger: UInt64 = 0
+    @State private var scrollToEntryID: String?
+    @State private var scrollToEntryTrigger: UInt64 = 0
+    @State private var activeSearchQuery: String = ""
+    @State private var activeSearchMatchIndex: Int = 0
+    @State private var lastAppliedSearchToken: UInt64 = 0
+    @State private var didAutoJumpForActiveSearch = false
+    let initialSearchQuery: String?
+    let searchActivationToken: UInt64
     @State private var postSendRefreshToken: UInt64 = 0
     @State private var pendingSubmissions: [String: PendingMobileSubmission] = [:]
     @StateObject private var responseStreamReveal = MobileResponseStreamRevealController()
@@ -1133,6 +1205,8 @@ private struct CodexThreadDetailView: View {
         agentID: String,
         inboxBadgeCount: Int,
         isScrollLocked: Bool = false,
+        initialSearchQuery: String? = nil,
+        searchActivationToken: UInt64 = 0,
         onOpenDrawer: @escaping () -> Void,
         onNewThread: @escaping () -> Void,
         onOpenTerminal: @escaping (String, String) -> Void,
@@ -1147,6 +1221,8 @@ private struct CodexThreadDetailView: View {
         self.agentID = agentID
         self.inboxBadgeCount = inboxBadgeCount
         self.isScrollLocked = isScrollLocked
+        self.initialSearchQuery = initialSearchQuery
+        self.searchActivationToken = searchActivationToken
         self.onOpenDrawer = onOpenDrawer
         self.onNewThread = onNewThread
         self.onOpenTerminal = onOpenTerminal
@@ -1410,6 +1486,14 @@ private struct CodexThreadDetailView: View {
 
             if let agent {
                 transcriptCanvas(for: agent)
+                    .overlay(alignment: .bottom) {
+                        if !activeSearchQuery.isEmpty {
+                            searchHitStepperBar
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 10)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
                 bottomDock(agent)
             } else {
                 ContentUnavailableView(
@@ -1710,10 +1794,15 @@ private struct CodexThreadDetailView: View {
         .task(id: "\(agent?.device_id ?? "")::\(agent?.session_id ?? "")") {
             syncMentionableBots(deviceID: agent?.device_id)
             syncResponseStreamReveal(seedOnly: true)
+            applyIncomingSearchIfNeeded()
             await hydrateDetailFromDiskCacheIfNeeded()
+        }
+        .onChange(of: searchActivationToken) { _, _ in
+            applyIncomingSearchIfNeeded()
         }
         .onChange(of: timelineState.entriesRevision) { _, _ in
             syncResponseStreamReveal(seedOnly: false)
+            autoJumpToSearchMatchIfReady()
         }
         .onChange(of: isDisconnected) { _, _ in
             syncResponseStreamReveal(seedOnly: false)
@@ -1859,8 +1948,10 @@ private struct CodexThreadDetailView: View {
             sessionKey: "\(agent.device_id)::\(agent.session_id)",
             items: displayItems,
             itemsRevision: combinedRevision,
-            contentFingerprint: "\(resolvedWorkingDir ?? "")::\(timelineState.sessionDiffLookup.fingerprint)",
+            contentFingerprint: "\(resolvedWorkingDir ?? "")::\(timelineState.sessionDiffLookup.fingerprint)::\(activeFocusedMatchEntryID ?? "")",
             scrollToBottomTrigger: scrollToBottomTrigger,
+            scrollToItemID: scrollToEntryID,
+            scrollToItemTrigger: scrollToEntryTrigger,
             contentPadding: EdgeInsets(top: 16, leading: 18, bottom: 12, trailing: 18),
             itemSpacing: 16,
             hasEarlierContent: canAutoLoadEarlier,
@@ -1930,6 +2021,19 @@ private struct CodexThreadDetailView: View {
                     }
                 )
                 .equatable()
+                .padding(item.id == activeFocusedMatchEntryID ? 6 : 0)
+                .background(
+                    item.id == activeFocusedMatchEntryID
+                        ? RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Theme.accent.opacity(0.08))
+                        : nil
+                )
+                .overlay(
+                    item.id == activeFocusedMatchEntryID
+                        ? RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Theme.accent.opacity(0.45), lineWidth: 1.2)
+                        : nil
+                )
             },
             jumpButton: { scrollToBottom in
                 Button(action: scrollToBottom) {
@@ -1947,6 +2051,129 @@ private struct CodexThreadDetailView: View {
                 .padding(.bottom, 12)
             }
         )
+    }
+
+    private var matchedSearchEntryIDs: [String] {
+        MobileSearchHighlighter.matchingEntryIDs(
+            in: timelineState.entries,
+            query: activeSearchQuery
+        )
+    }
+
+    private var activeFocusedMatchEntryID: String? {
+        let matches = matchedSearchEntryIDs
+        guard !matches.isEmpty else { return nil }
+        let clamped = min(max(0, activeSearchMatchIndex), matches.count - 1)
+        return matches[clamped]
+    }
+
+    private func applyIncomingSearchIfNeeded() {
+        guard searchActivationToken != lastAppliedSearchToken else { return }
+        lastAppliedSearchToken = searchActivationToken
+        let trimmed = (initialSearchQuery ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        activeSearchQuery = trimmed
+        activeSearchMatchIndex = 0
+        didAutoJumpForActiveSearch = false
+        autoJumpToSearchMatchIfReady()
+    }
+
+    private func autoJumpToSearchMatchIfReady() {
+        guard !activeSearchQuery.isEmpty, !didAutoJumpForActiveSearch else { return }
+        let matches = matchedSearchEntryIDs
+        guard let first = matches.first else { return }
+        didAutoJumpForActiveSearch = true
+        activeSearchMatchIndex = 0
+        scrollToEntryID = first
+        scrollToEntryTrigger &+= 1
+    }
+
+    private func stepSearchMatch(delta: Int) {
+        let matches = matchedSearchEntryIDs
+        guard !matches.isEmpty else { return }
+        let next = (activeSearchMatchIndex + delta + matches.count) % matches.count
+        activeSearchMatchIndex = next
+        scrollToEntryID = matches[next]
+        scrollToEntryTrigger &+= 1
+        MobileHaptics.selection()
+    }
+
+    private var searchHitStepperBar: some View {
+        let matches = matchedSearchEntryIDs
+        let displayIndex = matches.isEmpty ? 0 : (min(max(0, activeSearchMatchIndex), matches.count - 1) + 1)
+        return HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accentForeground)
+
+            Text(activeSearchQuery)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Text(
+                matches.isEmpty
+                    ? (isLoadingDetail ? String(localized: "Loading…") : "0/0")
+                    : String(format: String(localized: "Match %lld/%lld"), Int64(displayIndex), Int64(matches.count))
+            )
+            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(matches.isEmpty ? Theme.textTertiary : Theme.accentForeground)
+            .fixedSize()
+
+            Spacer(minLength: 2)
+
+            Button {
+                stepSearchMatch(delta: -1)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(matches.count > 1 ? Theme.textPrimary : Theme.textTertiary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(matches.count <= 1)
+            .accessibilityLabel(Text(String(localized: "Previous Match")))
+
+            Button {
+                stepSearchMatch(delta: 1)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(matches.count > 1 ? Theme.textPrimary : Theme.textTertiary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(matches.count <= 1)
+            .accessibilityLabel(Text(String(localized: "Next Match")))
+
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    activeSearchQuery = ""
+                    scrollToEntryID = nil
+                }
+                MobileHaptics.light()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 26, height: 26)
+                    .background(Theme.surface)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(String(localized: "Close Search")))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+        .accessibilityIdentifier("thread-search-hit-stepper")
     }
 
     private var loadEarlierHeaderButton: some View {

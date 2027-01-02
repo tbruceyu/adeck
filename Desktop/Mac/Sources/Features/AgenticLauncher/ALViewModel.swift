@@ -15,6 +15,8 @@ struct ALItem: Identifiable, Hashable {
         case clipboardHistory
         case commandHistory
         case conversations
+        case searchAllSessions // Root-page bridge row to open unified Sessions & Bots search with typed query.
+        case unifiedSession    // Unified running agent / Bot / historical session row inside Sessions & Bots page.
         case clipboard
         case snippet
         case calculator   // 算术表达式的即时结果 / 计算历史条目
@@ -313,6 +315,7 @@ enum ALSectionRanking {
         case "Applications", "Skills": return 0
         case "Command", "Completions", "Commands": return 1
         case "System", "Window", "Files", "Quicklinks", "Custom Commands", "Notes": return 2
+        case "Session Search": return 3
         case "AI": return 4
         default: return 2
         }
@@ -458,6 +461,76 @@ final class ALViewModel: ObservableObject {
             lastHeavyQuery = nil
             refresh()
         }
+    }
+    /// Active scope filter on the unified Sessions & Bots subpage (`.conversations`).
+    @Published var unifiedSessionScope: UnifiedSessionSearchScope = .all {
+        didSet {
+            guard unifiedSessionScope != oldValue, page == .conversations else { return }
+            applyUnifiedSessionSections()
+        }
+    }
+    /// Case / whole-word / regex search options on the unified Sessions & Bots subpage.
+    @Published var unifiedSessionSearchOptions = AgentSessionSearchOptions() {
+        didSet {
+            guard unifiedSessionSearchOptions != oldValue, page == .conversations else { return }
+            lastHeavyQuery = nil
+            refreshConversations(immediate: true)
+        }
+    }
+    /// Live per-bucket match counts displayed on the Sessions & Bots scope bar.
+    @Published private(set) var unifiedSessionBucketCounts: (total: Int, running: Int, bot: Int, history: Int) = (0, 0, 0, 0)
+    /// Inline regex validation error on the Sessions & Bots subpage.
+    @Published private(set) var unifiedSessionSearchError: String?
+
+    private var allUnifiedSessionItems: [UnifiedSessionSearchItem] = []
+    private var unifiedSessionItemsByID: [String: UnifiedSessionSearchItem] = [:]
+    private var cachedSessionHistoryRecords: [AgentSessionHistoryRecord] = []
+    private var sessionHistoryLoaded = false
+    private var sessionHistoryLoadTask: Task<Void, Never>?
+    private var unifiedSessionSearchGeneration = 0
+
+    func unifiedSessionItem(for id: String) -> UnifiedSessionSearchItem? {
+        unifiedSessionItemsByID[id]
+    }
+
+    var unifiedSessionActivePattern: AgentSessionSearchPattern? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return try? AgentSessionSearchPattern(query: trimmed, options: unifiedSessionSearchOptions)
+    }
+
+    func cycleUnifiedSessionScope(reverse: Bool = false) {
+        unifiedSessionScope = unifiedSessionScope.next(reverse: reverse)
+    }
+
+    func openUnifiedSessionSearch(query initialQuery: String) {
+        stashedSearchQuery = self.query
+        page = .conversations
+        unifiedSessionScope = .all
+        lastHeavyQuery = nil
+        lastHeavySections = []
+        resetClipboardPagination()
+        AdeckDaemonStore.shared.preloadLocalSessionsIfNeeded()
+        self.query = initialQuery
+        refreshConversations(immediate: true)
+    }
+
+    func openUnifiedSession(
+        _ item: UnifiedSessionSearchItem,
+        snippet: UnifiedSessionMatchSnippet? = nil
+    ) {
+        suppressRestorePreviousAppOnHide = true
+        UnifiedSessionJumpRouter.openVisual(
+            item: item,
+            snippet: snippet,
+            query: query,
+            options: unifiedSessionSearchOptions
+        )
+    }
+
+    func performUnifiedSessionSecondaryAction(_ item: UnifiedSessionSearchItem) {
+        suppressRestorePreviousAppOnHide = true
+        UnifiedSessionJumpRouter.performSecondaryAction(item: item)
     }
     /// Non-nil while the user is typing an inline argument for a `{query}` Quicklink.
     @Published var pendingQuicklink: QPQuicklink?
@@ -768,6 +841,7 @@ final class ALViewModel: ObservableObject {
         lastHeavyQuery = nil
         lastClipboardChangeCount = -1
         conversationsDirty = false
+        sessionHistoryLoaded = false
         ALSkillCatalog.refreshAsync(workspace: workspace, force: true) { [weak self] changed in
             guard let self, changed, self.isPanelVisible, self.mode == .skill else { return }
             self.refresh()
@@ -845,6 +919,8 @@ final class ALViewModel: ObservableObject {
         case .commandCandidates:
             query = stashedCommandQuery ?? ""
         case .fileSearch, .webSearch:
+            query = stashedSearchQuery ?? ""
+        case .conversations:
             query = stashedSearchQuery ?? ""
         default:
             query = ""
@@ -993,6 +1069,8 @@ final class ALViewModel: ObservableObject {
             openPage(.commandHistory)
         case .conversations:
             openPage(.conversations)
+        case .searchAllSessions where page == .root:
+            openUnifiedSessionSearch(query: item.payload)
         case .command:
             return openCommandCandidates()
         case .agentPrompt:
@@ -1328,14 +1406,159 @@ final class ALViewModel: ObservableObject {
         }
     }
 
-    private func refreshConversations() {
+    private func refreshConversations(immediate: Bool = false) {
         setMode(.conversations)
         conversationsDirty = false
+        let raw = query
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let options = unifiedSessionSearchOptions
+
+        if !trimmed.isEmpty {
+            do {
+                _ = try AgentSessionSearchPattern(query: trimmed, options: options)
+                if unifiedSessionSearchError != nil { unifiedSessionSearchError = nil }
+            } catch {
+                unifiedSessionSearchError = String(localized: "Invalid regular expression")
+                setLoadingResults(false)
+                return
+            }
+        } else if unifiedSessionSearchError != nil {
+            unifiedSessionSearchError = nil
+        }
+
+        if cachedSessionHistoryRecords.isEmpty {
+            cachedSessionHistoryRecords = AgentSessionScanner.cachedSessionHistory()
+        }
+        if !sessionHistoryLoaded && sessionHistoryLoadTask == nil {
+            sessionHistoryLoadTask = Task { [weak self] in
+                let scanned = await Task.detached(priority: .utility) {
+                    AgentSessionScanner.sessionHistory()
+                }.value
+                guard !Task.isCancelled, let self else { return }
+                self.cachedSessionHistoryRecords = scanned
+                self.sessionHistoryLoaded = true
+                self.sessionHistoryLoadTask = nil
+                if self.page == .conversations {
+                    self.lastHeavyQuery = nil
+                    self.refreshConversations(immediate: true)
+                }
+            }
+        }
+
+        let requestKey = "unified-sessions:\(options.matchCase):\(options.matchWholeWord):\(options.useRegularExpression):\(raw)"
+        guard immediate || requestKey != lastHeavyQuery else { return }
+        lastHeavyQuery = requestKey
+
+        let collected = UnifiedSessionCollector.liveRunningAgentItems()
+        let botSnapshot = UnifiedSessionCollector.botSessionItems()
+        let historySnapshot = cachedSessionHistoryRecords
+        let excludingIDs = collected.activeSessionIDs.union(AdeckHUDManager.shared.liveSessionIDs())
+
+        unifiedSessionSearchGeneration &+= 1
+        let generation = unifiedSessionSearchGeneration
+        let hasPreviousItems = !allUnifiedSessionItems.isEmpty
+        if !hasPreviousItems {
+            setLoadingResults(true)
+        }
+
         heavyTask?.cancel()
-        heavyTask = nil
-        lastHeavyQuery = nil
-        let section = conversationSection(query: query)
-        setSections(section.items.isEmpty ? [] : [section])
+        heavyTask = Task { [weak self] in
+            if !immediate && !trimmed.isEmpty {
+                try? await Task.sleep(nanoseconds: 90_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            let items = await UnifiedSessionSearchEngine.search(
+                query: trimmed,
+                options: options,
+                scope: .all,
+                agentFilterID: nil,
+                directoryFilterPath: nil,
+                runningItems: collected.items,
+                botItems: botSnapshot,
+                historyRecords: historySnapshot,
+                excludingLiveSessionIDs: excludingIDs
+            )
+            guard !Task.isCancelled,
+                  let self,
+                  self.page == .conversations,
+                  self.unifiedSessionSearchGeneration == generation else { return }
+            self.setLoadingResults(false)
+            self.allUnifiedSessionItems = items
+            self.unifiedSessionItemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            var running = 0
+            var bot = 0
+            var history = 0
+            for entry in items {
+                switch entry.bucket {
+                case .running: running += 1
+                case .bot: bot += 1
+                case .history: history += 1
+                }
+            }
+            self.unifiedSessionBucketCounts = (running + bot + history, running, bot, history)
+            self.applyUnifiedSessionSections()
+        }
+    }
+
+    private func applyUnifiedSessionSections() {
+        let filtered: [UnifiedSessionSearchItem]
+        switch unifiedSessionScope {
+        case .all:
+            filtered = allUnifiedSessionItems
+        case .running:
+            filtered = allUnifiedSessionItems.filter { $0.bucket == .running }
+        case .bot:
+            filtered = allUnifiedSessionItems.filter { $0.bucket == .bot }
+        case .history:
+            filtered = allUnifiedSessionItems.filter { $0.bucket == .history }
+        }
+
+        var runningItems: [ALItem] = []
+        var botItems: [ALItem] = []
+        var historyItems: [ALItem] = []
+
+        for entry in filtered {
+            let alItem = ALItem(
+                id: entry.id,
+                kind: .unifiedSession,
+                title: entry.title,
+                subtitle: entry.shortDirectory.isEmpty ? entry.sourceDisplayName : entry.shortDirectory,
+                systemImage: entry.bucket == .bot ? "cpu" : "bubble.left.and.bubble.right",
+                accentColor: entry.bucket == .bot ? .purple : .blue,
+                payload: entry.id,
+                relevanceScore: entry.relevanceScore,
+                agentSource: entry.agentRecord?.source.id
+            )
+            switch entry.bucket {
+            case .running: runningItems.append(alItem)
+            case .bot: botItems.append(alItem)
+            case .history: historyItems.append(alItem)
+            }
+        }
+
+        var nextSections: [ALSection] = []
+        if !runningItems.isEmpty {
+            nextSections.append(ALSection(
+                id: "Unified Running",
+                title: UnifiedSessionBucket.running.sectionTitle,
+                items: runningItems
+            ))
+        }
+        if !botItems.isEmpty {
+            nextSections.append(ALSection(
+                id: "Unified Bots",
+                title: UnifiedSessionBucket.bot.sectionTitle,
+                items: botItems
+            ))
+        }
+        if !historyItems.isEmpty {
+            nextSections.append(ALSection(
+                id: "Unified History",
+                title: UnifiedSessionBucket.history.sectionTitle,
+                items: Array(historyItems.prefix(60))
+            ))
+        }
+        setSections(nextSections)
         reconcileSelection()
     }
 
@@ -1855,6 +2078,27 @@ final class ALViewModel: ObservableObject {
         return ALSection(id: "Search", title: String(localized: "Search"), items: items)
     }
 
+    static func sessionSearchBridgeSection(query: String) -> ALSection? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return ALSection(
+            id: "Session Search",
+            title: String(localized: "Sessions & Bots"),
+            items: [
+                ALItem(
+                    id: "search-all-sessions-query",
+                    kind: .searchAllSessions,
+                    title: String(localized: "Search Sessions & Bots"),
+                    subtitle: trimmed,
+                    systemImage: "bubble.left.and.bubble.right",
+                    accentColor: .purple,
+                    payload: trimmed,
+                    relevanceScore: 1
+                ),
+            ]
+        )
+    }
+
     private func extraSections(query: String) -> [ALSection] {
         var out: [ALSection] = []
         if let search = Self.searchActionSection(
@@ -1870,6 +2114,9 @@ final class ALViewModel: ObservableObject {
                 title: String(localized: "Active Terminals & Agents"),
                 items: liveTerminals
             ))
+        }
+        if let sessionBridge = Self.sessionSearchBridgeSection(query: query) {
+            out.append(sessionBridge)
         }
         let catalog = QPCatalog.items(matching: query)
         if !catalog.isEmpty {
@@ -2279,12 +2526,12 @@ final class ALViewModel: ObservableObject {
             (ALItem(
                 id: "conversations",
                 kind: .conversations,
-                title: String(localized: "Conversations"),
-                subtitle: String(localized: "Bots"),
+                title: String(localized: "Sessions & Bots"),
+                subtitle: String(localized: "Agents & Bots"),
                 systemImage: "bubble.left.and.bubble.right",
                 accentColor: .purple,
                 payload: ""
-            ), ["conversations", "conversation", "chats", "bots", "bot", "adeck-daemon", "daemon", "会话", "对话"]),
+            ), ["conversations", "conversation", "chats", "sessions", "session", "bots", "bot", "adeck-daemon", "daemon", "会话", "对话", "会话搜索"]),
         ]
         let items = entries.compactMap { entry -> ALItem? in
             if needle.isEmpty { return entry.item }
@@ -2558,6 +2805,13 @@ final class ALViewModel: ObservableObject {
         case .conversations:
             openPage(.conversations)
             return .inserted
+        case .searchAllSessions:
+            openUnifiedSessionSearch(query: item.payload)
+            return .inserted
+        case .unifiedSession:
+            guard let unified = unifiedSessionItemsByID[item.id] else { return .none }
+            openUnifiedSession(unified, snippet: nil)
+            return .executed
         case .clipboard:
             if item.clipboardContentType == .image {
                 guard let directory = AL.clipboardImageDirectory(),

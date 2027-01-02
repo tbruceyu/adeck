@@ -96,6 +96,7 @@ pub fn build_router(ctx: AppContext) -> Router {
         // Isolated Sessions & Coordinator Turns
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/search", get(search_sessions))
+        .route("/v1/sessions/unified-search", get(unified_search_sessions))
         .route(
             "/v1/sessions/{id}",
             get(get_session_detail)
@@ -2440,6 +2441,36 @@ async fn search_sessions(
         .search_sessions(&q.q, q.limit)
         .map_err(ApiError::internal)?;
     Ok(Json(serde_json::json!({ "ok": true, "hits": hits })))
+}
+
+#[derive(Deserialize)]
+struct UnifiedSearchHttpQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn unified_search_sessions(
+    State(ctx): State<AppContext>,
+    Query(q): Query<UnifiedSearchHttpQuery>,
+) -> ApiResult<serde_json::Value> {
+    let params = crate::session_search::UnifiedSearchParams {
+        query: q.q.trim().to_string(),
+        scope: q.scope.unwrap_or_else(|| "all".to_string()),
+        limit: q.limit.unwrap_or(30),
+    };
+    let data = crate::session_search::execute_unified_session_search(
+        &ctx.providers,
+        &ctx.agent_core,
+        &ctx.store,
+        &ctx.config.data_dir,
+        params,
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "ok": true, "data": data })))
 }
 
 #[derive(Deserialize)]

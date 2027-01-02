@@ -13,6 +13,7 @@ pub mod remote_files;
 pub mod remote_host;
 pub mod remote_peer;
 pub mod service;
+pub mod session_search;
 pub mod standalone_remote;
 pub mod state;
 

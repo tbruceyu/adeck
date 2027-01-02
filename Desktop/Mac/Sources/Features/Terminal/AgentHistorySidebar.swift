@@ -371,6 +371,8 @@ final class AgentHistorySidebarModel: ObservableObject {
         }
     }
     @Published private(set) var matchingSessionIDs: Set<String> = []
+    @Published private(set) var searchSnippets: [String: UnifiedSessionMatchSnippet] = [:]
+    @Published private(set) var searchHitCounts: [String: Int] = [:]
     /// True once at least one search has resolved for the active search session.
     /// Keeps prior results visible (stale-while-revalidate) while subsequent
     /// edits or background refreshes run.
@@ -532,6 +534,10 @@ final class AgentHistorySidebarModel: ObservableObject {
         sessions.removeAll { ids.contains($0.id) }
         if !matchingSessionIDs.isDisjoint(with: ids) {
             matchingSessionIDs.subtract(ids)
+        }
+        for id in ids {
+            searchSnippets.removeValue(forKey: id)
+            searchHitCounts.removeValue(forKey: id)
         }
         var updatedPreviews = rowPreviews
         var updatedCounts = rowTurnCounts
@@ -738,6 +744,8 @@ final class AgentHistorySidebarModel: ObservableObject {
         completedSearchSignature = nil
         searchDocuments = [:]
         if !matchingSessionIDs.isEmpty { matchingSessionIDs = [] }
+        if !searchSnippets.isEmpty { searchSnippets = [:] }
+        if !searchHitCounts.isEmpty { searchHitCounts = [:] }
         if hasResolvedSearchResults { hasResolvedSearchResults = false }
         if isSearching { isSearching = false }
         if showsSearchSpinner { showsSearchSpinner = false }
@@ -1256,6 +1264,8 @@ final class AgentHistorySidebarModel: ObservableObject {
             cancelSearchTasks()
             completedSearchSignature = nil
             if !matchingSessionIDs.isEmpty { matchingSessionIDs = [] }
+            if !searchSnippets.isEmpty { searchSnippets = [:] }
+            if !searchHitCounts.isEmpty { searchHitCounts = [:] }
             if hasResolvedSearchResults { hasResolvedSearchResults = false }
             if isSearching { isSearching = false }
             if showsSearchSpinner { showsSearchSpinner = false }
@@ -1353,13 +1363,50 @@ final class AgentHistorySidebarModel: ObservableObject {
                     AgentHistorySearch.Result?,
                     [String: AgentSessionRowPreview],
                     [String: Int],
-                    [String: TimeInterval]
+                    [String: TimeInterval],
+                    [String: UnifiedSessionMatchSnippet],
+                    [String: Int]
                 ) in
                 guard let result = runner(query, options, records, cachedDocuments) else {
-                    return (nil, [:], [:], [:])
+                    return (nil, [:], [:], [:], [:], [:])
+                }
+                var snippetsByID: [String: UnifiedSessionMatchSnippet] = [:]
+                var hitCountsByID: [String: Int] = [:]
+                if let pattern = try? AgentSessionSearchPattern(query: query, options: options) {
+                    let indexDB = AdeckIndexDatabase.shared
+                    var extractedCount = 0
+                    for record in records where result.matchingSessionIDs.contains(record.id) {
+                        guard !Task.isCancelled, extractedCount < metadataPreloadLimit else { break }
+                        extractedCount += 1
+                        let titleHits = pattern.ranges(in: record.title).count
+                        let bodyText: String?
+                        if let doc = result.documents[record.id] {
+                            bodyText = doc.text
+                        } else if !record.isRemote {
+                            bodyText = indexDB.loadSearchDoc(
+                                docKey: AgentHistorySearch.docKey(for: record),
+                                mtime: record.lastModified.timeIntervalSince1970
+                            )
+                        } else {
+                            bodyText = nil
+                        }
+                        if let bodyText, !bodyText.isEmpty {
+                            let extracted = UnifiedSearchHighlighter.extractSnippets(
+                                fromBodyText: bodyText,
+                                pattern: pattern,
+                                maxSnippets: 1
+                            )
+                            if let first = extracted.snippets.first {
+                                snippetsByID[record.id] = first
+                            }
+                            hitCountsByID[record.id] = titleHits + extracted.totalHits
+                        } else if titleHits > 0 {
+                            hitCountsByID[record.id] = titleHits
+                        }
+                    }
                 }
                 guard shouldPreloadMetadata, !Task.isCancelled else {
-                    return (result, [:], [:], [:])
+                    return (result, [:], [:], [:], snippetsByID, hitCountsByID)
                 }
                 var previews: [String: AgentSessionRowPreview] = [:]
                 var counts: [String: Int] = [:]
@@ -1383,9 +1430,9 @@ final class AgentHistorySidebarModel: ObservableObject {
                     }
                     mtimes[record.id] = mtime
                 }
-                return (result, previews, counts, mtimes)
+                return (result, previews, counts, mtimes, snippetsByID, hitCountsByID)
             }
-            let (result, previews, counts, mtimes) = await withTaskCancellationHandler {
+            let (result, previews, counts, mtimes, snippetsByID, hitCountsByID) = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
@@ -1407,6 +1454,12 @@ final class AgentHistorySidebarModel: ObservableObject {
             self.mergeRowMetadata(previews: previews, counts: counts, mtimes: mtimes)
             if self.matchingSessionIDs != result.matchingSessionIDs {
                 self.matchingSessionIDs = result.matchingSessionIDs
+            }
+            if self.searchSnippets != snippetsByID {
+                self.searchSnippets = snippetsByID
+            }
+            if self.searchHitCounts != hitCountsByID {
+                self.searchHitCounts = hitCountsByID
             }
             if !self.hasResolvedSearchResults {
                 self.hasResolvedSearchResults = true
@@ -3138,6 +3191,8 @@ struct AgentHistoryPanel: View {
                                 enableHoverHighlight: false,
                                 initialSearchQuery: model.searchQuery,
                                 initialSearchOptions: model.searchOptions,
+                                matchedSnippet: model.hasSearchQuery ? model.searchSnippets[record.id] : nil,
+                                matchedHitCount: model.hasSearchQuery ? (model.searchHitCounts[record.id] ?? 0) : 0,
                                 preloadedPreview: model.rowPreviews[record.id],
                                 preloadedTurnCount: model.rowTurnCounts[record.id],
                                 skipsPerRowMetadataLoad: true,

@@ -159,6 +159,8 @@ struct VirtualizedTranscriptCollectionView<
     let itemsRevision: UInt64
     let contentFingerprint: String
     let scrollToBottomTrigger: UInt64
+    var scrollToItemID: String? = nil
+    var scrollToItemTrigger: UInt64 = 0
     let contentPadding: EdgeInsets
     var itemSpacing: CGFloat = 16
     var hasEarlierContent: Bool = false
@@ -201,6 +203,8 @@ struct VirtualizedTranscriptCollectionView<
                     itemsRevision: itemsRevision,
                     contentFingerprint: contentFingerprint,
                     scrollToBottomTrigger: scrollToBottomTrigger &+ localScrollToBottomTrigger,
+                    scrollToItemID: scrollToItemID,
+                    scrollToItemTrigger: scrollToItemTrigger,
                     contentPadding: contentPadding,
                     itemSpacing: itemSpacing,
                     hasEarlierContent: hasEarlierContent,
@@ -290,6 +294,8 @@ private struct TranscriptCollectionViewRepresentable<
     let itemsRevision: UInt64
     let contentFingerprint: String
     let scrollToBottomTrigger: UInt64
+    let scrollToItemID: String?
+    let scrollToItemTrigger: UInt64
     let contentPadding: EdgeInsets
     let itemSpacing: CGFloat
     let hasEarlierContent: Bool
@@ -414,6 +420,7 @@ private struct TranscriptCollectionViewRepresentable<
         private var lastShowsHeader = false
         private var lastShowsFooter = false
         private var lastScrollToBottomTrigger: UInt64 = 0
+        private var lastScrollToItemTrigger: UInt64 = 0
         private var lastCancelPrependToken: UInt64 = 0
 
         private var itemsByID: [String: Item] = [:]
@@ -571,6 +578,16 @@ private struct TranscriptCollectionViewRepresentable<
                 activePrependAnchor = nil
             }
 
+            let explicitItemScrollRequested = next.scrollToItemTrigger != lastScrollToItemTrigger
+                && next.scrollToItemID != nil
+            if explicitItemScrollRequested {
+                lastScrollToItemTrigger = next.scrollToItemTrigger
+                isUserScrolling = false
+                isPinnedToBottom = false
+                awaitingPrependAnchor = false
+                activePrependAnchor = nil
+            }
+
             let itemsChanged = sessionChanged
                 || next.itemsRevision != lastItemsRevision
                 || next.contentFingerprint != lastContentFingerprint
@@ -582,7 +599,12 @@ private struct TranscriptCollectionViewRepresentable<
                 || next.footerFingerprint != lastFooterFingerprint
 
             if !itemsChanged && !headerChanged && !footerChanged {
-                if explicitScrollRequested {
+                if explicitItemScrollRequested,
+                   let targetID = next.scrollToItemID,
+                   let indexPath = dataSource.indexPath(for: targetID) {
+                    collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: true)
+                    publishJumpButtonIfNeeded(deferred: true)
+                } else if explicitScrollRequested {
                     isPinnedToBottom = true
                     scrollToBottom(animated: true)
                     publishJumpButtonIfNeeded(deferred: true)
@@ -694,6 +716,16 @@ private struct TranscriptCollectionViewRepresentable<
                 } else {
                     isPinnedToBottom = false
                 }
+                publishJumpButtonIfNeeded(deferred: true)
+                return
+            }
+
+            if explicitItemScrollRequested,
+               let targetID = next.scrollToItemID,
+               let indexPath = dataSource.indexPath(for: targetID) {
+                hasPerformedInitialBottomScroll = true
+                isPinnedToBottom = false
+                collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: true)
                 publishJumpButtonIfNeeded(deferred: true)
                 return
             }

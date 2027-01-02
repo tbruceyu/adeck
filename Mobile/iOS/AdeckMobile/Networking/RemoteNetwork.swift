@@ -603,6 +603,25 @@ final class RemoteAPI {
         }
         return try JSONDecoder().decode(RemoteHistoryIndexResponse.self, from: data)
     }
+
+    /// Runs unified full-text session search across running Agents, Bots, and
+    /// historical CLI transcripts over the encrypted device channel (`sessions.search`).
+    func searchUnifiedSessions(
+        deviceID: String,
+        query: String,
+        scope: String = "all",
+        limit: Int = 50
+    ) async throws -> RemoteUnifiedSessionSearchResponse? {
+        let body: [String: Any] = [
+            "query": query,
+            "scope": scope,
+            "limit": limit,
+        ]
+        guard let data = try await deviceRPCRouter?(deviceID, "sessions.search", body) else {
+            return nil
+        }
+        return try JSONDecoder().decode(RemoteUnifiedSessionSearchResponse.self, from: data)
+    }
 }
 
 @MainActor

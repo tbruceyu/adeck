@@ -38,6 +38,7 @@ struct CodexSidebarDrawerView: View {
     let onDeleteDevice: (RemoteDevice) -> Void
     let onRenameAgent: (RemoteAgent) -> Void
     let onCloseAgent: (RemoteAgent) -> Void
+    let onOpenGlobalSearch: () -> Void
 
     @AppStorage(CodexSidebarPreferences.hideHistoricalSessionsKey)
     private var hideHistoricalSessions = false
@@ -74,7 +75,8 @@ struct CodexSidebarDrawerView: View {
         onRenameDevice: @escaping (RemoteDevice) -> Void,
         onDeleteDevice: @escaping (RemoteDevice) -> Void,
         onRenameAgent: @escaping (RemoteAgent) -> Void,
-        onCloseAgent: @escaping (RemoteAgent) -> Void
+        onCloseAgent: @escaping (RemoteAgent) -> Void,
+        onOpenGlobalSearch: @escaping () -> Void = {}
     ) {
         self.store = store
         self.observer = store.agents
@@ -104,6 +106,7 @@ struct CodexSidebarDrawerView: View {
         self.onDeleteDevice = onDeleteDevice
         self.onRenameAgent = onRenameAgent
         self.onCloseAgent = onCloseAgent
+        self.onOpenGlobalSearch = onOpenGlobalSearch
     }
 
     private var selectedDevice: RemoteDevice? {
@@ -166,32 +169,31 @@ struct CodexSidebarDrawerView: View {
         let referenceNow = Date()
 
         VStack(alignment: .leading, spacing: 0) {
-            // Top search bar + new Agent thread action
+            // Top search bar (tapping opens full-screen unified search) + new Agent thread action
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.textTertiary)
-                    TextField("Search bots & threads…", text: $searchQuery)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(Theme.textPrimary)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if !searchQuery.isEmpty {
-                        Button {
-                            searchQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.textTertiary)
-                        }
-                        .buttonStyle(.plain)
+                Button {
+                    MobileHaptics.light()
+                    onOpenGlobalSearch()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.textTertiary)
+                        Text(String(localized: "Search running agents, Bots & sessions…"))
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(Theme.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Theme.surfaceRaised.opacity(0.8))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Theme.surfaceRaised.opacity(0.8))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sidebar-global-search-button")
 
                 Button {
                     onStartNewThread(nil)

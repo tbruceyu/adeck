@@ -876,6 +876,28 @@ final class AdeckDaemonClient: @unchecked Sendable {
         }
     }
 
+    struct DaemonSessionSearchHit: Decodable, Identifiable, Equatable, Sendable {
+        let sessionID: String
+        let sessionKey: String
+        let sessionTitle: String
+        let messageID: String
+        let role: String
+        let snippet: String
+        let createdAt: String
+
+        var id: String { "\(sessionID):\(messageID)" }
+
+        private enum CodingKeys: String, CodingKey {
+            case sessionID = "session_id"
+            case sessionKey = "session_key"
+            case sessionTitle = "session_title"
+            case messageID = "message_id"
+            case role
+            case snippet
+            case createdAt = "created_at"
+        }
+    }
+
     struct DaemonSessionDetail: Decodable, Equatable, Sendable {
         let session: DaemonSession
         let messages: [DaemonMessage]
@@ -1339,6 +1361,15 @@ final class AdeckDaemonClient: @unchecked Sendable {
         struct Envelope: Decodable { let sessions: [DaemonSession] }
         let data = try await requestData("/v1/sessions?limit=\(max(1, min(limit, 200)))")
         return try JSONDecoder().decode(Envelope.self, from: data).sessions
+    }
+
+    func searchSessions(query: String, limit: Int = 50) async throws -> [DaemonSessionSearchHit] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        struct Envelope: Decodable { let hits: [DaemonSessionSearchHit] }
+        let data = try await requestData("/v1/sessions/search?q=\(encoded)&limit=\(max(1, min(limit, 50)))")
+        return try JSONDecoder().decode(Envelope.self, from: data).hits
     }
 
     func fetchSessionDetail(id: String) async throws -> DaemonSessionDetail {

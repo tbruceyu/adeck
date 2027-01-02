@@ -3133,6 +3133,18 @@ impl RemoteHostManager {
                 .await;
                 wrap_command_rpc_reply(req_id, res, "history")
             }
+            "sessions.search" => {
+                let search_params = crate::session_search::UnifiedSearchParams::from_value(&params);
+                let data = crate::session_search::execute_unified_session_search(
+                    &self.providers,
+                    &self.agent_core,
+                    &self.store,
+                    &self.data_dir,
+                    search_params,
+                )
+                .await;
+                json!({"type": "rpc_response", "id": req_id, "ok": true, "data": data})
+            }
             "agents.sessions" => {
                 let mut map = params.as_object().cloned().unwrap_or_default();
                 let requested_cwd = map

@@ -4733,6 +4733,10 @@ struct AgentSessionRow: View {
     var enableHoverHighlight = true
     var initialSearchQuery = ""
     var initialSearchOptions = AgentSessionSearchOptions()
+    /// Matched keyword-in-context snippet and hit count surfaced when filtering
+    /// the sidebar history list with a search query.
+    var matchedSnippet: UnifiedSessionMatchSnippet? = nil
+    var matchedHitCount: Int = 0
     /// Optional batch-preloaded preview & conversation turn count supplied by
     /// the parent model to avoid spawning per-row background tasks and layout
     /// mutations.
@@ -4796,7 +4800,13 @@ struct AgentSessionRow: View {
     }
 
     private var hasSubtitleLines: Bool {
-        displayedPrompt != nil || liveActivity != nil || displayedAssistantPreview != nil
+        matchedSnippet != nil || displayedPrompt != nil || liveActivity != nil || displayedAssistantPreview != nil
+    }
+
+    private var activeSearchPattern: AgentSessionSearchPattern? {
+        let trimmed = initialSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return try? AgentSessionSearchPattern(query: trimmed, options: initialSearchOptions)
     }
 
     private var rowTooltip: String {
@@ -4854,38 +4864,71 @@ struct AgentSessionRow: View {
                             let isPlaceholderTitle = record.isSyntheticSessionID
                                 && !record.titleIsSummary
                                 && record.title == String(localized: "New Session")
+                            let titleText = record.title.isEmpty ? record.shortID : record.title
+                            let pattern = activeSearchPattern
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(record.title.isEmpty ? record.shortID : record.title)
+                                Text(UnifiedSearchHighlighter.highlightedAttributedString(
+                                    titleText,
+                                    pattern: pattern,
+                                    baseColor: isPlaceholderTitle ? .secondary : nil
+                                ))
                                     .font(.system(size: 12, weight: isPlaceholderTitle ? .regular : .medium))
-                                    .foregroundStyle(isPlaceholderTitle ? .secondary : .primary)
                                     .lineLimit(hasSubtitleLines ? 1 : 2)
                                     .truncationMode(.tail)
                                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                                Text(AgentRelativeTime.string(from: record.lastModified))
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
-                                    .fixedSize()
+                                if matchedHitCount > 0, pattern != nil {
+                                    Text("\(matchedHitCount)")
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AdeckHighlight.foreground)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            Capsule().fill(AdeckHighlight.accent.opacity(0.14))
+                                        )
+                                        .fixedSize()
+                                } else {
+                                    Text(AgentRelativeTime.string(from: record.lastModified))
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.tertiary)
+                                        .fixedSize()
+                                }
                             }
 
-                            if let prompt = displayedPrompt {
-                                Text(String(format: String(localized: "You: %@"), prompt))
+                            if let matchedSnippet, pattern != nil {
+                                HStack(spacing: 5) {
+                                    UnifiedSearchRoleTag(role: matchedSnippet.role)
+                                    Text(UnifiedSearchHighlighter.highlightedAttributedString(
+                                        matchedSnippet.excerpt,
+                                        pattern: pattern,
+                                        baseColor: .secondary
+                                    ))
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                    .truncationMode(.tail)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-
-                            if let activity = liveActivity {
-                                activityLine(activity)
-                            } else if let reply = displayedAssistantPreview {
-                                Text(reply)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.tertiary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            } else {
+                                if let prompt = displayedPrompt {
+                                    Text(String(format: String(localized: "You: %@"), prompt))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                        .truncationMode(.tail)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+
+                                if let activity = liveActivity {
+                                    activityLine(activity)
+                                } else if let reply = displayedAssistantPreview {
+                                    Text(reply)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         }
                         Spacer(minLength: 0)
