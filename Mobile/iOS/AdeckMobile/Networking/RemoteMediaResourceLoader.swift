@@ -98,6 +98,15 @@ final class RemoteMediaResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         return asset
     }
 
+    /// Suspends background network prefetching cleanly without closing the loader
+    /// or discarding cached playback blocks, so returning from background keeps the
+    /// active `AVPlayer` paused at its current position without reloading from scratch.
+    @MainActor
+    func suspendForBackground() {
+        for task in prefetchTasks.values { task.cancel() }
+        prefetchTasks.removeAll()
+    }
+
     @MainActor
     func stop() {
         closed = true

@@ -64,6 +64,7 @@
 		A793F503A902044A2A5D1D6B /* CodexWorkspaceShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAEF2F2BD1A6685063F96520 /* CodexWorkspaceShellView.swift */; };
 		AA32EBBD019514B7D4F6421C /* MobileDevicePresenceObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20BFE0390C9E96EA051BEEE9 /* MobileDevicePresenceObserver.swift */; };
 		AB79D2404F0E9308BDF44F2C /* AccountSwitcherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04D02F8D037F2D6490195B42 /* AccountSwitcherView.swift */; };
+		AC429DC761D2DC6E2D132E99 /* RemoteFileViewerReloadPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E1B44A88665A668DE5EE891 /* RemoteFileViewerReloadPolicyTests.swift */; };
 		B2ADE865E0DECC777920CDD9 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CD9E48EABCACB82E635ECCD /* AgentModels.swift */; };
 		B32B545E446C0191728B8E4A /* CodexUnifiedDirectoryGrouper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80F5A07649F336F790BFECB8 /* CodexUnifiedDirectoryGrouper.swift */; };
 		B37A34E4495495C166CE0370 /* MobileDeviceIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 926FF03A0DCCE43F2671843A /* MobileDeviceIdentityTests.swift */; };
@@ -142,6 +143,7 @@
 		6CED6B3E01A8C14CE514ED86 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		6D2C17C2E546A9BCBA83E983 /* MobileTerminalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTerminalConnection.swift; sourceTree = "<group>"; };
 		6D855A213B5AA1AF0154CAC2 /* MobileDeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileDeviceIdentity.swift; sourceTree = "<group>"; };
+		6E1B44A88665A668DE5EE891 /* RemoteFileViewerReloadPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFileViewerReloadPolicyTests.swift; sourceTree = "<group>"; };
 		744D1BD484DF851C88034AD8 /* BotIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotIcon.swift; sourceTree = "<group>"; };
 		7793A917387FD5356A08C96A /* AccountVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountVault.swift; sourceTree = "<group>"; };
 		78CBB4E1C0487C34FFF46637 /* AdeckMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdeckMobileApp.swift; sourceTree = "<group>"; };
@@ -397,6 +399,7 @@
 				51884124FD294536F1A2CA23 /* ComposerAttachmentUploadTests.swift */,
 				926FF03A0DCCE43F2671843A /* MobileDeviceIdentityTests.swift */,
 				AEE267175BDC488265CFEC88 /* MobileSessionSearchTests.swift */,
+				6E1B44A88665A668DE5EE891 /* RemoteFileViewerReloadPolicyTests.swift */,
 				82DA0DB0C5552823934B4886 /* TokenCountFormatterTests.swift */,
 			);
 			path = AdeckMobileTests;
@@ -557,6 +560,7 @@
 				24ACC4B7372FE94E16674C52 /* ComposerAttachmentUploadTests.swift in Sources */,
 				B37A34E4495495C166CE0370 /* MobileDeviceIdentityTests.swift in Sources */,
 				58F941A13D29D55ADDCCA494 /* MobileSessionSearchTests.swift in Sources */,
+				AC429DC761D2DC6E2D132E99 /* RemoteFileViewerReloadPolicyTests.swift in Sources */,
 				6B8F7346FCFDFB45A9E84FDC /* TokenCountFormatterTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

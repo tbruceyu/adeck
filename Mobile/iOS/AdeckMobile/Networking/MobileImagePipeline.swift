@@ -287,6 +287,14 @@ final class RemoteImageVersionIndex {
     }
 
     @discardableResult
+    func remove(accountID: String, deviceID: String, path: String) -> URL? {
+        let key = RemoteImageVersionEntry.makeLookupKey(accountID: accountID, deviceID: deviceID, path: path)
+        guard let removed = entries.removeValue(forKey: key) else { return nil }
+        schedulePersist()
+        return removed.versionedURL
+    }
+
+    @discardableResult
     func removeAccount(_ accountID: String) -> [URL] {
         var removedURLs: [URL] = []
         let keysToRemove = entries.compactMap { key, entry in
@@ -1206,6 +1214,14 @@ final class MobileImagePipeline {
                     continuation.resume()
                 }
             }
+        }
+    }
+
+    /// Evicts any cached memory/disk representation for a single remote image so an
+    /// explicit manual refresh always fetches fresh metadata and bytes from the host.
+    func invalidateImage(accountID: String, deviceID: String, path: String) {
+        if let staleURL = versionIndex.remove(accountID: accountID, deviceID: deviceID, path: path) {
+            evict(url: staleURL)
         }
     }
 

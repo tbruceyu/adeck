@@ -167,10 +167,8 @@ struct RemoteFilesView: View {
                 }
             }
         }
-        .navigationDestination(for: RemoteFileEntry.self) { entry in
-            if let selectedDevice {
-                RemoteFileViewerView(store: store, deviceID: selectedDevice.id, entry: entry)
-            }
+        .navigationDestination(for: RemoteFileNavigationTarget.self) { target in
+            RemoteFileViewerView(store: store, deviceID: target.deviceID, entry: target.entry)
         }
     }
 
@@ -358,7 +356,7 @@ struct RemoteFilesView: View {
                         .padding(.top, 60)
                     } else {
                         ForEach(filteredEntries) { entry in
-                            entryRow(entry)
+                            entryRow(entry, deviceID: device.id)
                         }
                         if listing?.has_more == true && searchText.isEmpty {
                             Button {
@@ -395,7 +393,7 @@ struct RemoteFilesView: View {
     }
 
     @ViewBuilder
-    private func entryRow(_ entry: RemoteFileEntry) -> some View {
+    private func entryRow(_ entry: RemoteFileEntry, deviceID: String) -> some View {
         if entry.is_dir {
             Button {
                 currentPath = entry.path
@@ -412,7 +410,7 @@ struct RemoteFilesView: View {
             }
             .buttonStyle(.plain)
         } else {
-            NavigationLink(value: entry) {
+            NavigationLink(value: RemoteFileNavigationTarget(deviceID: deviceID, entry: entry)) {
                 rowBody(entry)
             }
             .buttonStyle(.plain)
@@ -640,6 +638,60 @@ struct RemoteFilesView: View {
     }
 }
 
+// MARK: - Stable File Preview Navigation & Sheet Identity + Reload Policy
+
+/// Stable `NavigationStack` destination carrying both `deviceID` and `entry` so
+/// foreground `store.devices` refreshes never recreate `RemoteFileViewerView`.
+struct RemoteFileNavigationTarget: Hashable, Sendable {
+    let deviceID: String
+    let entry: RemoteFileEntry
+}
+
+/// Stable `.sheet(item:)` payload for presenting `RemoteFileViewerView` from chat
+/// threads or Bot conversations without losing `@State` when parent views refresh.
+struct RemoteFilePreviewSheetTarget: Identifiable, Equatable, Sendable {
+    let deviceID: String
+    let filePath: String
+
+    var id: String { "\(deviceID)::\(filePath)" }
+}
+
+enum RemoteFileViewerPhaseKind: Equatable, Sendable {
+    case loading
+    case mediaStreaming
+    case textLoaded
+    case imageLoaded
+    case readyToDownload
+    case failed
+}
+
+/// Pure, unit-testable reload policy for `RemoteFileViewerView`:
+/// - Never automatically reloads when returning from iOS background.
+/// - Never re-runs initial fetch when SwiftUI re-enters `.task(id:)` for an already-loaded token.
+/// - Preserves existing preview content on screen during an explicit manual refresh.
+enum RemoteFileViewerReloadPolicy {
+    static func shouldExecutePrepare(loadedToken: Int?, currentToken: Int) -> Bool {
+        loadedToken != currentToken
+    }
+
+    static func shouldAutoReloadOnForegroundResume(phase: RemoteFileViewerPhaseKind) -> Bool {
+        false
+    }
+
+    static func shouldPreserveExistingContentDuringRefresh(
+        phase: RemoteFileViewerPhaseKind,
+        isManualRefresh: Bool
+    ) -> Bool {
+        guard isManualRefresh else { return false }
+        switch phase {
+        case .textLoaded, .imageLoaded, .mediaStreaming, .readyToDownload:
+            return true
+        case .loading, .failed:
+            return false
+        }
+    }
+}
+
 // MARK: - File Viewer Lifecycle Owner
 
 /// Keeps active downloads, AVPlayer instances, and temporary files alive across
@@ -658,8 +710,7 @@ private final class RemoteFileViewerLifecycle: ObservableObject {
 
     func suspendForBackground() {
         player?.pause()
-        mediaLoader?.stop()
-        mediaLoader = nil
+        mediaLoader?.suspendForBackground()
         transferClient.disconnectForBackground()
     }
 
@@ -710,7 +761,7 @@ struct RemoteFileViewerView: View {
     @State private var textPreview: String?
     @State private var textTruncated = false
     @State private var showRichPreview = true
-    @State private var linkedFilePath: String?
+    @State private var linkedFileTarget: RemoteFilePreviewSheetTarget?
     @State private var previewImage: UIImage?
     @State private var copiedImageFeedback = false
     @State private var copiedImageResetTask: Task<Void, Never>?
@@ -719,6 +770,9 @@ struct RemoteFileViewerView: View {
     @State private var downloadProgress: RemoteFileTransferProgress?
     @State private var downloadedResult: RemoteFileDownloadResult?
     @State private var isDownloading = false
+    @State private var isRefreshing = false
+    @State private var isManualRefreshPending = false
+    @State private var loadedPrepareToken: Int?
     @State private var sharingURL: URL?
     @State private var quickLookURL: URL?
     @State private var actionError: String?
@@ -781,6 +835,17 @@ struct RemoteFileViewerView: View {
         case imageLoaded
         case readyToDownload
         case failed(String)
+
+        var kind: RemoteFileViewerPhaseKind {
+            switch self {
+            case .loading: return .loading
+            case .mediaStreaming: return .mediaStreaming
+            case .textLoaded: return .textLoaded
+            case .imageLoaded: return .imageLoaded
+            case .readyToDownload: return .readyToDownload
+            case .failed: return .failed
+            }
+        }
     }
 
     var body: some View {
@@ -790,7 +855,7 @@ struct RemoteFileViewerView: View {
                 if let actionError {
                     ErrorBannerView(
                         message: actionError,
-                        onRetry: { prepareToken += 1 },
+                        onRetry: { triggerManualRefresh() },
                         onDismiss: { self.actionError = nil }
                     )
                     .padding(.horizontal, 12)
@@ -822,6 +887,20 @@ struct RemoteFileViewerView: View {
                                 .clipShape(Capsule())
                         }
                     }
+                    Button {
+                        triggerManualRefresh()
+                    } label: {
+                        if isRefreshing {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(Theme.accent)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(phase == .loading || isRefreshing)
+                    .accessibilityLabel(Text(String(localized: "Refresh")))
+                    .accessibilityIdentifier("remote-file-viewer-refresh-button")
                     if phase == .imageLoaded, let previewImage {
                         Button {
                             copyPreviewImage(previewImage)
@@ -856,7 +935,15 @@ struct RemoteFileViewerView: View {
             }
         }
         .task(id: prepareToken) {
-            await prepare()
+            guard RemoteFileViewerReloadPolicy.shouldExecutePrepare(
+                loadedToken: loadedPrepareToken,
+                currentToken: prepareToken
+            ) else {
+                return
+            }
+            let manual = isManualRefreshPending
+            isManualRefreshPending = false
+            await prepare(isManualRefresh: manual)
         }
         .onReceive(NotificationCenter.default.publisher(for: .adeckDidSuspendBackgroundConnections)) { _ in
             lifecycle.suspendForBackground()
@@ -893,19 +980,14 @@ struct RemoteFileViewerView: View {
                     .ignoresSafeArea()
             }
         }
-        .sheet(isPresented: Binding(
-            get: { linkedFilePath != nil },
-            set: { if !$0 { linkedFilePath = nil } }
-        )) {
-            if let linkedFilePath {
-                NavigationStack {
-                    RemoteFileViewerView(store: store, deviceID: deviceID, filePath: linkedFilePath)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Done") { self.linkedFilePath = nil }
-                            }
+        .sheet(item: $linkedFileTarget) { target in
+            NavigationStack {
+                RemoteFileViewerView(store: store, deviceID: target.deviceID, filePath: target.filePath)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { self.linkedFileTarget = nil }
                         }
-                }
+                    }
             }
         }
     }
@@ -935,7 +1017,7 @@ struct RemoteFileViewerView: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
                 Button("Retry") {
-                    prepareToken += 1
+                    triggerManualRefresh()
                 }
                 .buttonStyle(.borderedProminent)
                 Spacer()
@@ -1060,10 +1142,16 @@ struct RemoteFileViewerView: View {
                             fontSize: 14,
                             autoExpandTableDetails: false,
                             onOpenFile: { path in
-                                linkedFilePath = path
+                                linkedFileTarget = RemoteFilePreviewSheetTarget(
+                                    deviceID: deviceID,
+                                    filePath: path
+                                )
                             }
                         )
                         .padding(16)
+                    }
+                    .refreshable {
+                        await prepare(isManualRefresh: true)
                     }
                 } else {
                     ScrollView([.vertical, .horizontal]) {
@@ -1073,6 +1161,9 @@ struct RemoteFileViewerView: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
+                    }
+                    .refreshable {
+                        await prepare(isManualRefresh: true)
                     }
                 }
             }
@@ -1213,23 +1304,67 @@ struct RemoteFileViewerView: View {
         }
     }
 
-    private func prepare() async {
-        // Show cached image immediately if available while revalidating metadata.
+    private func triggerManualRefresh() {
+        guard !isRefreshing else { return }
+        MobileHaptics.light()
+        isManualRefreshPending = true
+        prepareToken += 1
+    }
+
+    private func prepare(isManualRefresh: Bool = false) async {
+        let tokenForRun = prepareToken
+        let preserveExisting = RemoteFileViewerReloadPolicy.shouldPreserveExistingContentDuringRefresh(
+            phase: phase.kind,
+            isManualRefresh: isManualRefresh
+        )
         let accountID = store.activeAccountID ?? "default"
-        if entry.kind == .image,
-           let mem = MobileImagePipeline.shared.cachedMemoryImage(
-            accountID: accountID,
-            deviceID: deviceID,
-            path: entry.path
-           ) {
-            previewImage = mem.image
-            phase = .imageLoaded
-        } else {
-            phase = .loading
+
+        if isManualRefresh {
+            isRefreshing = true
+            // Drop stale file transfer socket and any cached image entry so manual
+            // refresh always fetches fresh metadata & bytes from the remote host.
+            if transferClient.connected {
+                transferClient.disconnectForBackground()
+            }
+            if entry.kind == .image || stat?.kind == .image {
+                MobileImagePipeline.shared.invalidateImage(
+                    accountID: accountID,
+                    deviceID: deviceID,
+                    path: entry.path
+                )
+            }
         }
+
+        if !preserveExisting {
+            // Show cached image immediately on initial load while revalidating metadata.
+            if !isManualRefresh,
+               entry.kind == .image,
+               let mem = MobileImagePipeline.shared.cachedMemoryImage(
+                accountID: accountID,
+                deviceID: deviceID,
+                path: entry.path
+               ) {
+                previewImage = mem.image
+                phase = .imageLoaded
+            } else {
+                phase = .loading
+            }
+        }
+
+        defer {
+            if isManualRefresh {
+                isRefreshing = false
+            }
+        }
+
         guard let api = store.api else {
-            if previewImage == nil {
-                phase = .failed(String(localized: "Unable to connect. Check your connection and try again."))
+            loadedPrepareToken = tokenForRun
+            let message = String(localized: "Unable to connect. Check your connection and try again.")
+            if preserveExisting {
+                actionError = message
+                MobileHaptics.error()
+            } else if previewImage == nil {
+                phase = .failed(message)
             }
             return
         }
@@ -1241,19 +1376,43 @@ struct RemoteFileViewerView: View {
 
         do {
             let fileStat = try await api.fileStat(deviceID: deviceID, path: entry.path)
+            guard !Task.isCancelled else { return }
+            let statChanged = stat.map { $0.size != fileStat.size || $0.mtime != fileStat.mtime } ?? false
+            if isManualRefresh && statChanged, let previous = downloadedResult?.fileURL {
+                try? FileManager.default.removeItem(at: previous.deletingLastPathComponent())
+                downloadedResult = nil
+                lifecycle.tempFileURL = nil
+            }
             stat = fileStat
             guard !fileStat.is_dir else {
-                phase = .failed(RemoteAPIError(code: "is_directory", status: 409).localizedDescription)
+                loadedPrepareToken = tokenForRun
+                let message = RemoteAPIError(code: "is_directory", status: 409).localizedDescription
+                if preserveExisting {
+                    actionError = message
+                    MobileHaptics.error()
+                } else {
+                    phase = .failed(message)
+                }
                 return
             }
             guard fileStat.transferable, fileStat.size <= RemoteFileLimits.maxFileBytes else {
-                phase = .failed(RemoteAPIError(code: "file_too_large", status: 413).localizedDescription)
+                loadedPrepareToken = tokenForRun
+                let message = RemoteAPIError(code: "file_too_large", status: 413).localizedDescription
+                if preserveExisting {
+                    actionError = message
+                    MobileHaptics.error()
+                } else {
+                    phase = .failed(message)
+                }
                 return
             }
 
             let kind = fileStat.kind
             if (kind == .video || kind == .audio) && RemoteFileKind.supportsNativeAVPlayer(name: fileStat.name) {
+                let previousTime = isManualRefresh ? lifecycle.player?.currentTime() : nil
+                let wasPlaying = isManualRefresh && (lifecycle.player?.rate ?? 0) > 0
                 try await transferClient.ensureConnected(api: api, deviceID: deviceID, mode: store.mode)
+                guard !Task.isCancelled else { return }
                 lifecycle.mediaLoader?.stop()
                 let loader = RemoteMediaResourceLoader(
                     stat: fileStat,
@@ -1270,7 +1429,14 @@ struct RemoteFileViewerView: View {
                 let avPlayer = AVPlayer(playerItem: item)
                 lifecycle.player = avPlayer
                 phase = .mediaStreaming
-                avPlayer.play()
+                loadedPrepareToken = tokenForRun
+                if let previousTime, previousTime.isValid, previousTime.seconds > 0 {
+                    await avPlayer.seek(to: previousTime)
+                }
+                if !isManualRefresh || wasPlaying {
+                    avPlayer.play()
+                }
+                if isManualRefresh { MobileHaptics.success() }
                 return
             }
 
@@ -1294,19 +1460,26 @@ struct RemoteFileViewerView: View {
                     if chunk.rawData.isEmpty || chunk.eof { break }
                     offset += UInt64(chunk.rawData.count)
                 }
+                guard !Task.isCancelled else { return }
                 textPreview = String(data: buffer, encoding: .utf8)
                     ?? String(decoding: buffer, as: UTF8.self)
                 textTruncated = fileStat.size > UInt64(previewLen)
                 phase = .textLoaded
+                loadedPrepareToken = tokenForRun
+                if isManualRefresh { MobileHaptics.success() }
                 return
             }
 
             if kind == .image && fileStat.size <= RemoteFileLimits.inlineImagePreviewMaxBytes {
-                await loadCachedImagePreview(stat: fileStat)
+                await loadCachedImagePreview(stat: fileStat, preserveExistingOnError: preserveExisting)
+                loadedPrepareToken = tokenForRun
+                if isManualRefresh && actionError == nil { MobileHaptics.success() }
                 return
             }
 
             phase = .readyToDownload
+            loadedPrepareToken = tokenForRun
+            if isManualRefresh { MobileHaptics.success() }
         } catch is CancellationError where Task.isCancelled {
             return
         } catch {
@@ -1314,7 +1487,11 @@ struct RemoteFileViewerView: View {
                 store.handle(error)
                 return
             }
-            if previewImage == nil {
+            loadedPrepareToken = tokenForRun
+            if preserveExisting {
+                actionError = error.localizedDescription
+                MobileHaptics.error()
+            } else if previewImage == nil {
                 phase = .failed(error.localizedDescription)
             }
         }
@@ -1322,23 +1499,19 @@ struct RemoteFileViewerView: View {
 
     private func handleForegroundResume() {
         // Tear down any potentially half-open private file transfer socket left over
-        // from background suspension so subsequent loads/downloads open a fresh link.
+        // from background suspension without automatically reloading the active preview.
         if transferClient.connected {
             transferClient.disconnectForBackground()
         }
-        switch phase {
-        case .loading, .failed:
+        if RemoteFileViewerReloadPolicy.shouldAutoReloadOnForegroundResume(phase: phase.kind) {
             prepareToken += 1
-        case .mediaStreaming:
-            if lifecycle.mediaLoader == nil {
-                prepareToken += 1
-            }
-        case .textLoaded, .imageLoaded, .readyToDownload:
-            break
         }
     }
 
-    private func loadCachedImagePreview(stat: RemoteFileStat) async {
+    private func loadCachedImagePreview(
+        stat: RemoteFileStat,
+        preserveExistingOnError: Bool = false
+    ) async {
         actionError = nil
         if previewImage == nil {
             phase = .readyToDownload
@@ -1379,7 +1552,10 @@ struct RemoteFileViewerView: View {
                 store.handle(error)
                 return
             }
-            if previewImage == nil {
+            if preserveExistingOnError || previewImage != nil {
+                actionError = error.localizedDescription
+                MobileHaptics.error()
+            } else {
                 actionError = error.localizedDescription
                 phase = .readyToDownload
                 MobileHaptics.error()
@@ -1522,8 +1698,16 @@ private struct SandboxedHTMLPreviewWebView: UIViewRepresentable {
     let content: String
     let isSVG: Bool
 
-    final class Coordinator {
+    final class Coordinator: NSObject, WKNavigationDelegate {
         var lastLoadedHTML: String?
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            // Restore already-fetched HTML from memory if iOS reclaimed the
+            // WebContent process in the background, avoiding a network re-fetch.
+            if let html = lastLoadedHTML {
+                webView.loadHTMLString(html, baseURL: nil)
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -1534,6 +1718,7 @@ private struct SandboxedHTMLPreviewWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = UIColor(Theme.bg)
         webView.scrollView.backgroundColor = webView.backgroundColor

@@ -40,7 +40,7 @@ struct BotChatSheet: View {
     @State private var renamingSession: BotConversationSummary?
     @State private var renameDraft = ""
     @State private var deletingSession: BotConversationSummary?
-    @State private var previewFilePath: String?
+    @State private var previewFileTarget: RemoteFilePreviewSheetTarget?
     @State private var imageLightbox: MobileImageLightboxState?
     @State private var scrollToBottomTrigger: UInt64 = 0
     @State private var localNotice: String?
@@ -131,7 +131,7 @@ struct BotChatSheet: View {
                     }
                 },
                 onOpenFullViewer: { path in
-                    previewFilePath = path
+                    previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: device.id, filePath: path)
                 }
             )
         }
@@ -314,21 +314,16 @@ struct BotChatSheet: View {
             .sheet(item: $annotatingAttachment) { target in
                 annotationSheet(for: target)
             }
-            .sheet(isPresented: Binding(
-                get: { previewFilePath != nil },
-                set: { if !$0 { previewFilePath = nil } }
-            )) {
-                if let previewFilePath {
-                    NavigationStack {
-                        RemoteFileViewerView(
-                            store: store,
-                            deviceID: device.id,
-                            filePath: previewFilePath
-                        )
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Done") { self.previewFilePath = nil }
-                            }
+            .sheet(item: $previewFileTarget) { target in
+                NavigationStack {
+                    RemoteFileViewerView(
+                        store: store,
+                        deviceID: target.deviceID,
+                        filePath: target.filePath
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { self.previewFileTarget = nil }
                         }
                     }
                 }
@@ -1233,7 +1228,7 @@ struct BotChatSheet: View {
                     presentRemoteImageLightbox(paths: paths, selectedIndex: index)
                 },
                 onOpenFilePath: { path in
-                    previewFilePath = path
+                    previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: device.id, filePath: path)
                 },
                 onTapAttachmentCount: pendingLocal.isEmpty ? nil : {
                     presentOptimisticAttachmentsLightbox(for: message.id)
@@ -1275,7 +1270,7 @@ struct BotChatSheet: View {
                             if MobileImageLightboxState.isSupportedRasterImagePath(path) {
                                 presentRemoteImageLightbox(paths: [path], selectedIndex: 0)
                             } else {
-                                previewFilePath = path
+                                previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: device.id, filePath: path)
                             }
                         }
                     )
@@ -1506,7 +1501,7 @@ struct BotChatSheet: View {
                     if target.isImage && target.previewImage != nil {
                         presentComposerImageLightbox(selected: target)
                     } else if let remotePath = target.attachment.uploadedRemotePath {
-                        previewFilePath = remotePath
+                        previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: device.id, filePath: remotePath)
                     }
                 },
                 onAnnotateAttachment: { target in

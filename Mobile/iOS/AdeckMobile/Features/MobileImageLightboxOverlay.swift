@@ -207,10 +207,10 @@ struct MobileImageLightboxOverlay: View {
     var onAnnotate: ((MobileImageLightboxItem, UIImage) -> Void)? = nil
     var onOpenFullViewer: ((String) -> Void)? = nil
 
-    @Environment(\.scenePhase) private var scenePhase
     @State private var loadedImage: UIImage?
     @State private var reloadToken = 0
-    @State private var wasBackgrounded = false
+    @State private var loadedTaskKey: String?
+    @State private var isManualRefreshPending = false
     @State private var pixelDimensions: (width: Int, height: Int)?
     @State private var fileByteSize: UInt64?
     @State private var downloadProgress: RemoteFileTransferProgress?
@@ -364,17 +364,14 @@ struct MobileImageLightboxOverlay: View {
             keyFocusActive = true
         }
         .task(id: "\(item.id)#\(reloadToken)") {
+            let taskKey = "\(item.id)#\(reloadToken)"
+            guard loadedTaskKey != taskKey else { return }
+            let manual = isManualRefreshPending
+            isManualRefreshPending = false
             prefetchAdjacentItems(in: activeState)
-            await loadItem(item)
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background {
-                wasBackgrounded = true
-            } else if newPhase == .active, wasBackgrounded {
-                wasBackgrounded = false
-                if loadedImage == nil {
-                    reloadToken += 1
-                }
+            await loadItem(item, isManualRefresh: manual)
+            if !Task.isCancelled {
+                loadedTaskKey = taskKey
             }
         }
         .onDisappear {
@@ -382,6 +379,7 @@ struct MobileImageLightboxOverlay: View {
             copiedResetTask = nil
             MobileImagePipeline.shared.cancelAllPrefetches()
             loadedImage = nil
+            loadedTaskKey = nil
             downloadProgress = nil
             networkProgressFraction = nil
         }
@@ -433,6 +431,39 @@ struct MobileImageLightboxOverlay: View {
 
             // Right: quick action pills
             HStack(spacing: 4) {
+                if case .remote(let deviceID, let path) = item.source {
+                    Button {
+                        guard !isLoading else { return }
+                        MobileHaptics.light()
+                        let accountID = store.activeAccountID ?? "default"
+                        MobileImagePipeline.shared.invalidateImage(
+                            accountID: accountID,
+                            deviceID: deviceID,
+                            path: path
+                        )
+                        isManualRefreshPending = true
+                        reloadToken += 1
+                    } label: {
+                        Group {
+                            if isLoading {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(.white.opacity(0.9))
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.9))
+                            }
+                        }
+                        .frame(width: 30, height: 30)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoading)
+                    .accessibilityLabel(String(localized: "Refresh"))
+                }
+
                 if let image {
                     hudIconButton(
                         systemImage: copiedFeedback ? "checkmark" : "doc.on.doc",
@@ -904,8 +935,10 @@ struct MobileImageLightboxOverlay: View {
         }
     }
 
-    private func loadItem(_ item: MobileImageLightboxItem) async {
-        resetZoomAndPan()
+    private func loadItem(_ item: MobileImageLightboxItem, isManualRefresh: Bool = false) async {
+        if !isManualRefresh {
+            resetZoomAndPan()
+        }
         errorMessage = nil
         downloadProgress = nil
         networkProgressFraction = nil
@@ -962,7 +995,8 @@ struct MobileImageLightboxOverlay: View {
 
         case .remote(let deviceID, let path):
             let accountID = store.activeAccountID ?? "default"
-            if let mem = MobileImagePipeline.shared.cachedMemoryImage(
+            if !isManualRefresh,
+               let mem = MobileImagePipeline.shared.cachedMemoryImage(
                 accountID: accountID,
                 deviceID: deviceID,
                 path: path
@@ -979,9 +1013,11 @@ struct MobileImageLightboxOverlay: View {
                     return
                 }
             } else {
-                loadedImage = nil
-                pixelDimensions = nil
-                fileByteSize = nil
+                if !isManualRefresh {
+                    loadedImage = nil
+                    pixelDimensions = nil
+                    fileByteSize = nil
+                }
                 isLoading = true
             }
             defer { isLoading = false }

@@ -1192,7 +1192,7 @@ private struct CodexThreadDetailView: View {
     }
 
     @State private var selectedDiffPresentation: SelectedDiffPresentation?
-    @State private var previewFilePath: String?
+    @State private var previewFileTarget: RemoteFilePreviewSheetTarget?
     @State private var imageLightbox: MobileImageLightboxState?
     @State private var resolvingPromptIDs: Set<String> = []
     @State private var submittingPendingQuestionID: String?
@@ -1688,7 +1688,9 @@ private struct CodexThreadDetailView: View {
                 allDiffs: presentation.allDiffs,
                 workingDirectory: timelineState.workingDirectory ?? agent?.cwd,
                 onOpenFile: { path in
-                    previewFilePath = path
+                    if let deviceID = agent?.device_id {
+                        previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: deviceID, filePath: path)
+                    }
                 },
                 onSendFeedback: { snippet in
                     guard let agent else { return }
@@ -1700,21 +1702,16 @@ private struct CodexThreadDetailView: View {
                 }
             )
         }
-        .sheet(isPresented: Binding(
-            get: { previewFilePath != nil },
-            set: { if !$0 { previewFilePath = nil } }
-        )) {
-            if let previewFilePath, let agent {
-                NavigationStack {
-                    RemoteFileViewerView(
-                        store: store,
-                        deviceID: agent.device_id,
-                        filePath: previewFilePath
-                    )
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { self.previewFilePath = nil }
-                        }
+        .sheet(item: $previewFileTarget) { target in
+            NavigationStack {
+                RemoteFileViewerView(
+                    store: store,
+                    deviceID: target.deviceID,
+                    filePath: target.filePath
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { self.previewFileTarget = nil }
                     }
                 }
             }
@@ -1731,7 +1728,9 @@ private struct CodexThreadDetailView: View {
                     }
                 },
                 onOpenFullViewer: { path in
-                    previewFilePath = path
+                    if let deviceID = agent?.device_id {
+                        previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: deviceID, filePath: path)
+                    }
                 }
             )
         }
@@ -2918,7 +2917,7 @@ private struct CodexThreadDetailView: View {
                     if target.isImage && target.previewImage != nil {
                         presentComposerImageLightbox(selected: target)
                     } else if let remotePath = target.attachment.uploadedRemotePath {
-                        previewFilePath = remotePath
+                        previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: agent.device_id, filePath: remotePath)
                     }
                 },
                 onAnnotateAttachment: { target in
@@ -4654,7 +4653,7 @@ private struct CodexThreadDetailView: View {
         if MobileImageLightboxState.isSupportedRasterImagePath(path) {
             presentRemoteImageLightbox(paths: [path], selectedIndex: 0, deviceID: deviceID)
         } else {
-            previewFilePath = path
+            previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: deviceID, filePath: path)
         }
     }
 
@@ -4716,8 +4715,9 @@ private struct CodexThreadDetailView: View {
             }
             return
         }
-        if let firstRemotePath = submission.attachments.compactMap(\.attachment.uploadedRemotePath).first {
-            previewFilePath = firstRemotePath
+        if let firstRemotePath = submission.attachments.compactMap(\.attachment.uploadedRemotePath).first,
+           let deviceID = agent?.device_id {
+            previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: deviceID, filePath: firstRemotePath)
         }
     }
 
