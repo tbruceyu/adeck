@@ -1,14 +1,60 @@
 import SwiftUI
+import UIKit
 
 enum BotIconStyle: Sendable {
     case monochrome
     case branded
 }
 
+/// Caches rasterized branded `BotIcon` bitmaps per `(sizeTenths, scale)` so
+/// scrolling Bot transcripts never redraw 7 CoreGraphics paths & 5 gradients
+/// on every visible assistant message bubble header.
+@MainActor
+private enum BotBrandedIconCache {
+    private static var cache: [String: UIImage] = [:]
+
+    static func image(size: CGFloat, displayScale: CGFloat) -> UIImage? {
+        let clampedScale = max(1, min(displayScale, 3))
+        let key = "\(Int((size * 10).rounded()))@\(Int((clampedScale * 10).rounded()))"
+        if let hit = cache[key] {
+            return hit
+        }
+        let renderer = ImageRenderer(content: BotIconCanvas(size: size, style: .branded))
+        renderer.scale = clampedScale
+        guard let rendered = renderer.uiImage else { return nil }
+        if cache.count >= 24 {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[key] = rendered
+        return rendered
+    }
+}
+
 /// Simplified vector adaptation of the Adeck robot app icon used globally for Bots.
 struct BotIcon: View {
     var size: CGFloat = 20
     var style: BotIconStyle = .branded
+
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        if style == .branded,
+           size <= 32,
+           let cached = BotBrandedIconCache.image(size: size, displayScale: displayScale) {
+            Image(uiImage: cached)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            BotIconCanvas(size: size, style: style)
+        }
+    }
+}
+
+private struct BotIconCanvas: View {
+    let size: CGFloat
+    let style: BotIconStyle
 
     var body: some View {
         Canvas { context, canvasSize in

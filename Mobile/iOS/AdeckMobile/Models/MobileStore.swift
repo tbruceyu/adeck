@@ -1090,10 +1090,18 @@ final class MobileStore: ObservableObject {
 
             if activeAccountID == accountID {
                 isApplyingSession = true
-                devices = merged
-                hasLoadedDevices = true
-                selectedDeviceID = currentSession.preferences.selectedDeviceID
-                error = nil
+                if devices != merged {
+                    devices = merged
+                }
+                if !hasLoadedDevices {
+                    hasLoadedDevices = true
+                }
+                if selectedDeviceID != currentSession.preferences.selectedDeviceID {
+                    selectedDeviceID = currentSession.preferences.selectedDeviceID
+                }
+                if error != nil {
+                    error = nil
+                }
                 isApplyingSession = false
                 currentSession.deviceChannel.updateDevices(
                     merged,
@@ -1153,7 +1161,9 @@ final class MobileStore: ObservableObject {
         }
         if activeAccountID == accountID {
             isApplyingSession = true
-            devices = session.devices
+            if devices != session.devices {
+                devices = session.devices
+            }
             isApplyingSession = false
             session.deviceChannel.updateDevices(
                 session.devices,
@@ -1209,7 +1219,9 @@ final class MobileStore: ObservableObject {
         session.devices = Self.updating(devices: session.devices, with: update)
         if activeAccountID == accountID {
             isApplyingSession = true
-            devices = session.devices
+            if devices != session.devices {
+                devices = session.devices
+            }
             isApplyingSession = false
         }
     }

@@ -112,19 +112,41 @@ struct PendingReplyAwaiter: Equatable, Sendable {
 /// out-of-order overwrites, or "X replaced by Y" prose swaps.
 struct AgentThreadTimelineState: Equatable, Sendable {
     private static let nonConversationalBareCommands: Set<String> = [
-        "/clear", "/compact", "/model", "/effort", "/permissions",
+        "/clear", "/new", "/reset", "/compact", "/model", "/effort", "/permissions",
         "/cost", "/status", "/help", "/exit", "/quit", "/resume",
         "/login", "/logout", "/mcp", "/doctor", "/init", "/config",
         "/memory", "/vim", "/bug", "/fast", "/rename",
     ]
+    private static let conversationResetCommands: Set<String> = [
+        "/clear", "/new", "/reset",
+    ]
     static let staleSentExpirySeconds: TimeInterval = 30
     static let postStopReplyGraceSeconds: TimeInterval = 8
 
+    /// Cached per-turn projected entries keyed by `turn.id` so 120ms/250ms ticks
+    /// only re-project mutated turns while historical turns reuse COW-shared
+    /// `RenderedThreadEntry` buffers (enabling O(1) Swift buffer-identity equality
+    /// and avoiding repeated `trimmingCharacters` + `RemoteAgentCodeDiff.merged`).
+    private struct CachedTurnProjection: Sendable {
+        let signature: UInt64
+        let isRunningLatest: Bool
+        let entries: [RenderedThreadEntry]
+    }
+
     private(set) var committedDetail: RemoteAgentExecutionDetail? {
         didSet {
-            rebuildDiffCaches()
+            let nextFP = Self.detailDiffCacheFingerprint(committedDetail)
+            if nextFP != lastDiffCacheFingerprint {
+                lastDiffCacheFingerprint = nextFP
+                rebuildDiffCaches()
+            }
+            if committedDetail?.session_id != oldValue?.session_id {
+                projectedTurnCache.removeAll(keepingCapacity: true)
+            }
         }
     }
+    private var lastDiffCacheFingerprint: String = ""
+    private var projectedTurnCache: [String: CachedTurnProjection] = [:]
     private(set) var sessionDiffLookup: RemoteAgentDiffLookup = .empty
     private(set) var turnChangedPathKeys: [String: Set<String>] = [:]
     private(set) var lastAcceptedRequestSeq: UInt64 = 0
@@ -139,24 +161,124 @@ struct AgentThreadTimelineState: Equatable, Sendable {
         }
     }
 
+    /// Upper bound on accumulated paginated turns kept in RAM per session so
+    /// scrolling far back and staying on a live streaming thread stays bounded.
+    static let maxRetainedTurns = 160
+
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.committedDetail == rhs.committedDetail
-            && lhs.lastAcceptedRequestSeq == rhs.lastAcceptedRequestSeq
+        lhs.lastAcceptedRequestSeq == rhs.lastAcceptedRequestSeq
             && lhs.optimisticMessages == rhs.optimisticMessages
             && lhs.pendingReplyAwaiter == rhs.pendingReplyAwaiter
             && lhs.entries == rhs.entries
+            && lhs.committedDetail == rhs.committedDetail
     }
 
     init(initialDetail: RemoteAgentExecutionDetail? = nil, liveAgent: RemoteAgent? = nil, isDisconnected: Bool = false) {
         self.committedDetail = initialDetail
+        self.lastDiffCacheFingerprint = Self.detailDiffCacheFingerprint(initialDetail)
         self.sessionDiffLookup = Self.buildDiffLookup(for: initialDetail)
         self.turnChangedPathKeys = Self.buildTurnChangedPathKeys(for: initialDetail)
-        self.entries = Self.buildEntries(
+        self.entries = Self.buildBaseEntriesWithCache(
             committedDetail: committedDetail,
             liveAgent: liveAgent,
-            optimisticMessages: optimisticMessages,
-            isDisconnected: isDisconnected
+            isDisconnected: isDisconnected,
+            turnCache: &self.projectedTurnCache
         )
+        if !optimisticMessages.isEmpty || pendingReplyAwaiter != nil || liveAgent != nil {
+            self.entries = Self.appendOptimisticAndLiveActivity(
+                to: self.entries,
+                optimisticMessages: optimisticMessages,
+                pendingReplyAwaiter: pendingReplyAwaiter,
+                liveAgent: liveAgent,
+                isDisconnected: isDisconnected
+            )
+        }
+    }
+
+    private static func detailDiffCacheFingerprint(_ detail: RemoteAgentExecutionDetail?) -> String {
+        guard let detail, !detail.turns.isEmpty else { return "" }
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        let prime: UInt64 = 0x0000_0100_0000_01b3
+        @inline(__always)
+        func mix(_ str: String) {
+            for b in str.utf8 { h ^= UInt64(b); h &*= prime }
+            h ^= 0xFF; h &*= prime
+        }
+        mix(detail.session_id)
+        if let wd = detail.working_directory { mix(wd) }
+        var diffCount = 0
+        for turn in detail.turns where !turn.diffs.isEmpty {
+            mix(turn.id)
+            for diff in turn.diffs {
+                diffCount += 1
+                mix(diff.id)
+                mix(diff.file_path)
+                h ^= UInt64(bitPattern: Int64(diff.additions)); h &*= prime
+                h ^= UInt64(bitPattern: Int64(diff.deletions)); h &*= prime
+                h ^= UInt64(diff.patch.utf8.count); h &*= prime
+                if let first = diff.patch.utf8.first { h ^= UInt64(first); h &*= prime }
+                if let last = diff.patch.utf8.last { h ^= UInt64(last); h &*= prime }
+            }
+        }
+        return "\(diffCount):\(String(h, radix: 16))"
+    }
+
+    private static func turnProjectionSignature(_ turn: RemoteAgentTurn) -> UInt64 {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        let prime: UInt64 = 0x0000_0100_0000_01b3
+        @inline(__always)
+        func mixInt(_ v: Int) {
+            h ^= UInt64(bitPattern: Int64(v)); h &*= prime
+        }
+        @inline(__always)
+        func mixStr(_ s: String) {
+            mixInt(s.utf8.count)
+            for b in s.utf8 { h ^= UInt64(b); h &*= prime }
+            h ^= 0xFF; h &*= prime
+        }
+        mixStr(turn.id)
+        if let p = turn.prompt { mixStr(p) }
+        if let dur = turn.duration {
+            h ^= dur.bitPattern; h &*= prime
+        }
+        if let timeline = turn.timeline {
+            mixInt(timeline.count)
+            for block in timeline {
+                mixStr(block.id)
+                mixStr(block.kind)
+                if let t = block.text { mixStr(t) }
+                if let d = block.duration { h ^= d.bitPattern; h &*= prime }
+                if block.is_running == true { mixInt(1) }
+                if let tools = block.tools {
+                    mixInt(tools.count)
+                    for step in tools {
+                        mixStr(step.id)
+                        mixStr(step.status)
+                        mixInt(step.input.utf8.count)
+                        if let out = step.output { mixInt(out.utf8.count) }
+                    }
+                }
+            }
+        } else {
+            mixInt(turn.responses.count)
+            for r in turn.responses { mixStr(r) }
+            mixInt(turn.tools.count)
+            for step in turn.tools {
+                mixStr(step.id)
+                mixStr(step.status)
+                mixInt(step.input.utf8.count)
+                if let out = step.output { mixInt(out.utf8.count) }
+            }
+        }
+        mixInt(turn.diffs.count)
+        for diff in turn.diffs {
+            mixStr(diff.id)
+            mixStr(diff.file_path)
+            mixInt(diff.additions)
+            mixInt(diff.deletions)
+            mixInt(diff.patch.utf8.count)
+        }
+        return h
     }
 
     func changedPathKeys(forTurnID turnID: String) -> Set<String> {
@@ -270,6 +392,79 @@ struct AgentThreadTimelineState: Equatable, Sendable {
             }
         }
         return true
+    }
+
+    static func isConversationResetCommand(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"),
+              !trimmed.contains(where: \.isWhitespace) else {
+            return false
+        }
+        return conversationResetCommands.contains(trimmed.lowercased())
+    }
+
+    /// Detects an in-place conversation clear or switch (e.g. `/clear`, `/new`,
+    /// `/resume`) on the same live terminal surface `session_id` without falsely
+    /// firing on initial `nil -> realID` binding or Antigravity sibling
+    /// `transcript.jsonl` <-> `transcript_full.jsonl` upgrades.
+    static func didSwitchConversation(
+        from previous: RemoteAgent?,
+        to next: RemoteAgent
+    ) -> Bool {
+        guard let previous,
+              previous.device_id == next.device_id,
+              previous.session_id == next.session_id else {
+            return false
+        }
+        if next.effectiveConversationGeneration > previous.effectiveConversationGeneration {
+            return true
+        }
+        if next.isConversationCleared && !previous.isConversationCleared {
+            return true
+        }
+        if let prevID = previous.resumableSessionID,
+           let nextID = next.resumableSessionID {
+            return prevID != nextID
+        }
+        if let prevPath = normalizedTranscriptIdentityPath(previous.transcript_path),
+           let nextPath = normalizedTranscriptIdentityPath(next.transcript_path),
+           prevPath != nextPath {
+            return true
+        }
+        return false
+    }
+
+    private static func normalizedTranscriptIdentityPath(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        let standardized = (trimmed as NSString).standardizingPath
+        let fileName = (standardized as NSString).lastPathComponent
+        if fileName == "transcript.jsonl" || fileName == "transcript_full.jsonl" {
+            return (standardized as NSString).deletingLastPathComponent
+        }
+        return standardized
+    }
+
+    /// Resets the monotonic timeline cleanly after an explicit `/clear` or
+    /// in-place conversation switch so the monotonic `shouldAccept` guard never
+    /// blocks an empty or fewer-turn new conversation on the same surface ID.
+    mutating func resetForConversationClear(
+        liveAgent: RemoteAgent?,
+        isDisconnected: Bool
+    ) {
+        committedDetail = nil
+        lastAcceptedRequestSeq = 0
+        optimisticMessages = []
+        pendingReplyAwaiter = nil
+        entries = Self.buildEntries(
+            committedDetail: nil,
+            liveAgent: liveAgent,
+            optimisticMessages: [],
+            pendingReplyAwaiter: nil,
+            isDisconnected: isDisconnected
+        )
     }
 
     static func normalizeComparablePrompt(_ text: String) -> String {
@@ -556,10 +751,11 @@ struct AgentThreadTimelineState: Equatable, Sendable {
             }
         }
 
-        let baseEntries = Self.buildBaseEntries(
+        let baseEntries = Self.buildBaseEntriesWithCache(
             committedDetail: committedDetail,
             liveAgent: liveAgent,
-            isDisconnected: isDisconnected
+            isDisconnected: isDisconnected,
+            turnCache: &projectedTurnCache
         )
         if !optimisticMessages.isEmpty {
             optimisticMessages = Self.reconcileOptimisticMessages(
@@ -624,7 +820,13 @@ struct AgentThreadTimelineState: Equatable, Sendable {
         guard !earlierPrefix.isEmpty else {
             return incoming
         }
-        let combined = Array(earlierPrefix) + incoming.turns
+        var combined = Array(earlierPrefix) + incoming.turns
+        var resolvedStart = curStart
+        if combined.count > Self.maxRetainedTurns {
+            let dropped = combined.count - Self.maxRetainedTurns
+            combined = Array(combined.dropFirst(dropped))
+            resolvedStart += dropped
+        }
         return RemoteAgentExecutionDetail(
             session_id: incoming.session_id,
             working_directory: incoming.working_directory ?? current.working_directory,
@@ -634,8 +836,8 @@ struct AgentThreadTimelineState: Equatable, Sendable {
             checklist: incoming.checklist ?? current.checklist,
             snapshot_revision: incoming.snapshot_revision ?? current.snapshot_revision,
             content_signature: incoming.content_signature ?? current.content_signature,
-            start_turn_index: curStart,
-            has_more: curStart > 0
+            start_turn_index: resolvedStart,
+            has_more: resolvedStart > 0
         )
     }
 
@@ -721,11 +923,27 @@ struct AgentThreadTimelineState: Equatable, Sendable {
         liveAgent: RemoteAgent?,
         isDisconnected: Bool
     ) -> [RenderedThreadEntry] {
+        var ephemeralCache: [String: CachedTurnProjection] = [:]
+        return buildBaseEntriesWithCache(
+            committedDetail: committedDetail,
+            liveAgent: liveAgent,
+            isDisconnected: isDisconnected,
+            turnCache: &ephemeralCache
+        )
+    }
+
+    private static func buildBaseEntriesWithCache(
+        committedDetail: RemoteAgentExecutionDetail?,
+        liveAgent: RemoteAgent?,
+        isDisconnected: Bool,
+        turnCache: inout [String: CachedTurnProjection]
+    ) -> [RenderedThreadEntry] {
         var result: [RenderedThreadEntry] = []
         let isAgentRunning = (liveAgent?.status.isActive == true) && !isDisconnected
         let checklist = committedDetail?.checklist.flatMap { $0.steps.isEmpty ? nil : $0 }
 
         if let detail = committedDetail, !detail.turns.isEmpty {
+            result.reserveCapacity(detail.turns.count * 3 + 4)
             let explicitTurnID = checklist?.turn_id?.trimmingCharacters(in: .whitespacesAndNewlines)
             let matchedCommittedTurnID: String? = {
                 guard let explicitTurnID, !explicitTurnID.isEmpty else { return nil }
@@ -735,11 +953,27 @@ struct AgentThreadTimelineState: Equatable, Sendable {
             var emittedSessionChecklist = false
             for (turnIndex, turn) in detail.turns.enumerated() {
                 let isLatestTurn = turnIndex == detail.turns.count - 1
-                appendCommittedTurn(
-                    turn,
-                    isRunningLatest: isLatestTurn && isAgentRunning,
-                    into: &result
-                )
+                let isRunningLatest = isLatestTurn && isAgentRunning
+                let sig = turnProjectionSignature(turn)
+                if let cached = turnCache[turn.id],
+                   cached.signature == sig,
+                   cached.isRunningLatest == isRunningLatest {
+                    result.append(contentsOf: cached.entries)
+                } else {
+                    var turnEntries: [RenderedThreadEntry] = []
+                    turnEntries.reserveCapacity(4)
+                    appendCommittedTurn(
+                        turn,
+                        isRunningLatest: isRunningLatest,
+                        into: &turnEntries
+                    )
+                    turnCache[turn.id] = CachedTurnProjection(
+                        signature: sig,
+                        isRunningLatest: isRunningLatest,
+                        entries: turnEntries
+                    )
+                    result.append(contentsOf: turnEntries)
+                }
                 let turnChecklist: RemoteAgentSessionChecklist? = {
                     if let owned = turn.checklist, !owned.steps.isEmpty {
                         if matchedCommittedTurnID == turn.id {
@@ -763,6 +997,10 @@ struct AgentThreadTimelineState: Equatable, Sendable {
                         )
                     ))
                 }
+            }
+            if turnCache.count > detail.turns.count + 32 {
+                let liveIDs = Set(detail.turns.map(\.id))
+                turnCache = turnCache.filter { liveIDs.contains($0.key) }
             }
             if let liveAgent {
                 appendProvisionalTail(
@@ -1397,8 +1635,10 @@ struct AgentThreadTimelineState: Equatable, Sendable {
         // 1. Find the longest suffix of `committedTurns` matching a prefix of `liveTurns`,
         // verifying reply compatibility on overlapping turns so repeated prompts
         // (e.g. "continue" twice) align to the right turn boundary.
-        let maxOverlap = min(committedCount, liveCount)
+        // Pre-trim committed responses once outside the overlap loop to avoid O(min(N,M)^2) reallocations.
+        let maxOverlap = min(committedCount, liveCount, 16)
         if maxOverlap > 0 {
+            var trimmedCommittedResponsesCache: [Int: [String]] = [:]
             for overlap in stride(from: maxOverlap, through: 1, by: -1) {
                 let committedStart = committedCount - overlap
                 var promptsCompatible = true
@@ -1406,7 +1646,8 @@ struct AgentThreadTimelineState: Equatable, Sendable {
                 var hasExplicitPromptMatch = false
 
                 for k in 0..<overlap {
-                    let cPrompt = committedPrompts[committedStart + k]
+                    let cIdx = committedStart + k
+                    let cPrompt = committedPrompts[cIdx]
                     let lPrompt = liveTurns[k].prompt
                     if let lPrompt {
                         if cPrompt != lPrompt {
@@ -1427,11 +1668,18 @@ struct AgentThreadTimelineState: Equatable, Sendable {
                     // If both the committed turn and the live segment already have
                     // replies, verify they don't contradict an earlier turn when
                     // disambiguating repeated prompts.
-                    let committedTurn = committedTurns[committedStart + k]
+                    let committedTurn = committedTurns[cIdx]
                     let liveReplies = liveTurns[k].replies
                     if !committedTurn.responses.isEmpty && !liveReplies.isEmpty {
-                        let committedNorms = committedTurn.responses.map {
-                            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let committedNorms: [String]
+                        if let cached = trimmedCommittedResponsesCache[cIdx] {
+                            committedNorms = cached
+                        } else {
+                            let computed = committedTurn.responses.map {
+                                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            trimmedCommittedResponsesCache[cIdx] = computed
+                            committedNorms = computed
                         }
                         let hasAnyOverlap = liveReplies.contains { liveReply in
                             committedNorms.contains { cReply in
@@ -1552,8 +1800,14 @@ struct AgentThreadTimelineState: Equatable, Sendable {
                     )
                 }
             } else {
-                // Demote any prior committed assistant message marked `isLastInTurn` in this turn.
-                for idx in result.indices where result[idx].turnID == committedTurn.id {
+                // Demote any prior committed assistant message marked `isLastInTurn` in this turn
+                // (scan backward from insertion point so historical turns are never traversed).
+                var idx = insertIndex
+                while idx > result.startIndex {
+                    idx = result.index(before: idx)
+                    if result[idx].turnID != committedTurn.id {
+                        break
+                    }
                     if case .assistantMessage(let prevText, true, let prevDur, let prevProv) = result[idx].kind {
                         result[idx] = RenderedThreadEntry(
                             id: result[idx].id,
@@ -1585,7 +1839,8 @@ struct AgentThreadTimelineState: Equatable, Sendable {
         isAgentActive: Bool
     ) -> Bool {
         guard lastCommittedResponses.isEmpty, committedTurns.count > 1 else { return false }
-        for idx in 0..<(committedTurns.count - 1) {
+        let searchStart = max(0, committedTurns.count - 1 - 8)
+        for idx in searchStart..<(committedTurns.count - 1) {
             let matchesEarlier = committedTurns[idx].responses.contains { raw in
                 let existing = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 return existing == reply || existing.hasSuffix(reply)

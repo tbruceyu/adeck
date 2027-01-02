@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 import UIKit
 
@@ -588,6 +589,32 @@ final class MarkdownRenderCache: @unchecked Sendable {
         return cache
     }()
 
+    private let diffCache: NSCache<NSString, UnifiedDiffRenderPayload> = {
+        let cache = NSCache<NSString, UnifiedDiffRenderPayload>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 6 * 1024 * 1024
+        return cache
+    }()
+
+    func diffPayload(for patch: String, isDark: Bool, fontSize: CGFloat = 11.5) -> UnifiedDiffRenderPayload {
+        let sizeTenths = Int((fontSize * 10).rounded())
+        let salt = "\(isDark ? "d" : "l"):\(sizeTenths)"
+        let key = Self.makeKey(patch, salt: salt)
+        if let cached = diffCache.object(forKey: key),
+           cached.patch == patch,
+           cached.isDark == isDark,
+           cached.fontSizeTenths == sizeTenths {
+            return cached
+        }
+        let built = UnifiedDiffAttributedBuilder.build(patch: patch, isDark: isDark, fontSize: fontSize)
+        diffCache.setObject(
+            built,
+            forKey: key,
+            cost: max(256, patch.utf8.count * 4)
+        )
+        return built
+    }
+
     private static func makeKey(_ markdown: String, salt: String = "") -> NSString {
         var hasher = Hasher()
         hasher.combine(markdown.utf8.count)
@@ -663,30 +690,34 @@ final class MarkdownRenderCache: @unchecked Sendable {
            box.sizeTenths == sizeTenths {
             return box.attributed
         }
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace
-        )
-        var result: AttributedString?
-        if var attributed = try? AttributedString(markdown: raw, options: options) {
-            for run in attributed.runs {
-                if run.inlinePresentationIntent?.contains(.code) == true {
-                    attributed[run.range].font = .system(size: max(11, size - 1), design: .monospaced)
-                    attributed[run.range].foregroundColor = Theme.textPrimary
-                    attributed[run.range].backgroundColor = Theme.surfaceRaised
-                }
-                if run.link != nil {
-                    attributed[run.range].foregroundColor = Theme.accent
-                    attributed[run.range].underlineStyle = .single
-                }
-            }
-            result = attributed
-        }
+        let result = Self.parseInlineAttributedUncached(raw, size: size)
         inlineCache.setObject(
             InlineBox(raw: raw, sizeTenths: sizeTenths, attributed: result),
             forKey: key,
             cost: max(64, raw.utf8.count * 2)
         )
         return result
+    }
+
+    static func parseInlineAttributedUncached(_ raw: String, size: CGFloat) -> AttributedString? {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        guard var attributed = try? AttributedString(markdown: raw, options: options) else {
+            return nil
+        }
+        for run in attributed.runs {
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                attributed[run.range].font = .system(size: max(11, size - 1), design: .monospaced)
+                attributed[run.range].foregroundColor = Theme.textPrimary
+                attributed[run.range].backgroundColor = Theme.surfaceRaised
+            }
+            if run.link != nil {
+                attributed[run.range].foregroundColor = Theme.accent
+                attributed[run.range].underlineStyle = .single
+            }
+        }
+        return attributed
     }
 
     /// Pre-warms Markdown ASTs, file references, and inline `AttributedString`s
@@ -747,6 +778,180 @@ final class MarkdownRenderCache: @unchecked Sendable {
         blockCache.removeAllObjects()
         refCache.removeAllObjects()
         inlineCache.removeAllObjects()
+        diffCache.removeAllObjects()
+    }
+}
+
+/// Splits a live streaming Markdown reply into an immutable closed-block prefix
+/// (`committedPrefix`, 100% cache-hit in `MarkdownRenderCache`) and the small
+/// actively growing trailing block (`activeTail`, parsed directly without
+/// polluting the cache or running file-reference regexes).
+///
+/// Uses zero-allocation `UTF8` contiguous scanning + `memchr` for `\n` so a
+/// 15 KB reply splits in microseconds at 30 Hz without per-line `String` churn.
+enum StreamingMarkdownSplitter {
+    static func split(_ markdown: String) -> (committedPrefix: String, activeTail: String) {
+        let totalBytes = markdown.utf8.count
+        guard totalBytes > 160 else {
+            return ("", markdown)
+        }
+        var copy = markdown
+        let cutOffset: Int? = copy.withUTF8 { buffer -> Int? in
+            let count = buffer.count
+            guard count > 160, let base = buffer.baseAddress else { return nil }
+
+            var fenceChar: UInt8 = 0
+            var fenceLen = 0
+            var detailsDepth = 0
+            var lastSafeCut = -1
+
+            var lineStart = 0
+            while lineStart < count {
+                let lineEnd: Int
+                if let nlPtr = Darwin.memchr(base.advanced(by: lineStart), 0x0A, count - lineStart) {
+                    lineEnd = UnsafeRawPointer(nlPtr) - UnsafeRawPointer(base)
+                } else {
+                    lineEnd = count
+                }
+                let nextLineStart = lineEnd < count ? (lineEnd + 1) : count
+
+                var s = lineStart
+                while s < lineEnd {
+                    let b = base[s]
+                    if b == 0x20 || b == 0x09 || b == 0x0D { s += 1 } else { break }
+                }
+                var e = lineEnd
+                while e > s {
+                    let b = base[e - 1]
+                    if b == 0x20 || b == 0x09 || b == 0x0D { e -= 1 } else { break }
+                }
+
+                if fenceChar != 0 {
+                    if s < e && base[s] == fenceChar {
+                        var run = 0
+                        while s + run < e && base[s + run] == fenceChar {
+                            run += 1
+                        }
+                        if run >= fenceLen && s + run == e {
+                            fenceChar = 0
+                            fenceLen = 0
+                            if detailsDepth == 0 && nextLineStart < count {
+                                lastSafeCut = nextLineStart
+                            }
+                        }
+                    }
+                } else if s >= e {
+                    // Blank line outside fences and <details> is a safe block boundary.
+                    if detailsDepth == 0 && nextLineStart < count {
+                        lastSafeCut = nextLineStart
+                    }
+                } else {
+                    let first = base[s]
+                    if first == 0x60 || first == 0x7E { // '`' or '~'
+                        var run = 0
+                        while s + run < e && base[s + run] == first {
+                            run += 1
+                        }
+                        if run >= 3 {
+                            let restStart = s + run
+                            let restLen = e - restStart
+                            let invalidBacktick = first == 0x60
+                                && restLen > 0
+                                && Darwin.memchr(base.advanced(by: restStart), 0x60, restLen) != nil
+                            if !invalidBacktick {
+                                fenceChar = first
+                                fenceLen = run
+                            }
+                        }
+                    } else if first == 0x3C || detailsDepth > 0 {
+                        // Only inspect HTML tags when line starts with '<' or inside <details>.
+                        if Self.hasPrefixDetailsOpen(base: base, start: s, end: e) {
+                            detailsDepth += 1
+                        } else if detailsDepth > 0 && Self.containsDetailsClose(base: base, start: s, end: e) {
+                            detailsDepth = max(0, detailsDepth - 1)
+                            if detailsDepth == 0 && nextLineStart < count {
+                                lastSafeCut = nextLineStart
+                            }
+                        }
+                    }
+                }
+
+                lineStart = nextLineStart
+            }
+
+            return (lastSafeCut > 0 && lastSafeCut < count) ? lastSafeCut : nil
+        }
+
+        guard let cutOffset else {
+            return ("", markdown)
+        }
+        let utf8 = markdown.utf8
+        let cutIdx = utf8.index(utf8.startIndex, offsetBy: cutOffset)
+        return (String(markdown[..<cutIdx]), String(markdown[cutIdx...]))
+    }
+
+    @inline(__always)
+    private static func hasPrefixDetailsOpen(base: UnsafePointer<UInt8>, start: Int, end: Int) -> Bool {
+        guard end - start >= 8, base[start] == 0x3C else { return false } // '<'
+        if (base[start + 1] | 0x20) != 0x64 // 'd'
+            || (base[start + 2] | 0x20) != 0x65 // 'e'
+            || (base[start + 3] | 0x20) != 0x74 // 't'
+            || (base[start + 4] | 0x20) != 0x61 // 'a'
+            || (base[start + 5] | 0x20) != 0x69 // 'i'
+            || (base[start + 6] | 0x20) != 0x6C // 'l'
+            || (base[start + 7] | 0x20) != 0x73 // 's'
+        {
+            return false
+        }
+        if end - start == 8 { return true }
+        let next = base[start + 8]
+        return next == 0x3E || next == 0x20 || next == 0x09
+    }
+
+    private static func containsDetailsClose(base: UnsafePointer<UInt8>, start: Int, end: Int) -> Bool {
+        guard end - start >= 10 else { return false }
+        var p = start
+        while p <= end - 10 {
+            guard let lt = Darwin.memchr(base.advanced(by: p), 0x3C, (end - 9) - p) else {
+                return false
+            }
+            let pos = UnsafeRawPointer(lt) - UnsafeRawPointer(base)
+            if base[pos + 1] == 0x2F // '/'
+                && (base[pos + 2] | 0x20) == 0x64
+                && (base[pos + 3] | 0x20) == 0x65
+                && (base[pos + 4] | 0x20) == 0x74
+                && (base[pos + 5] | 0x20) == 0x61
+                && (base[pos + 6] | 0x20) == 0x69
+                && (base[pos + 7] | 0x20) == 0x6C
+                && (base[pos + 8] | 0x20) == 0x73
+                && base[pos + 9] == 0x3E
+            {
+                return true
+            }
+            p = pos + 1
+        }
+        return false
+    }
+}
+
+/// Equatable wrapper for immutable committed blocks during live streaming so
+/// SwiftUI skips diffing all earlier paragraphs/tables/code blocks at 30 Hz.
+private struct StreamingCommittedMarkdownBlocksView: View, Equatable {
+    let blocks: [MarkdownBlock]
+    let fontSize: CGFloat
+    let autoExpandTableDetails: Bool
+    let enableInlineTextSelection: Bool
+
+    var body: some View {
+        ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+            MarkdownBlockNodeView(
+                block: block,
+                fontSize: fontSize,
+                autoExpandTableDetails: autoExpandTableDetails,
+                enableInlineTextSelection: enableInlineTextSelection
+            )
+            .equatable()
+        }
     }
 }
 
@@ -759,6 +964,7 @@ struct RichMarkdownView: View, Equatable {
     var fontSize: CGFloat = 13.5
     var autoExpandTableDetails: Bool = true
     var enableInlineTextSelection: Bool = true
+    var isStreaming: Bool = false
     var diffLookup: RemoteAgentDiffLookup = .empty
     var suppressedFilePaths: Set<String> = []
     var onOpenFile: ((String) -> Void)? = nil
@@ -770,6 +976,7 @@ struct RichMarkdownView: View, Equatable {
             && lhs.fontSize == rhs.fontSize
             && lhs.autoExpandTableDetails == rhs.autoExpandTableDetails
             && lhs.enableInlineTextSelection == rhs.enableInlineTextSelection
+            && lhs.isStreaming == rhs.isStreaming
             && lhs.diffLookup == rhs.diffLookup
             && lhs.suppressedFilePaths == rhs.suppressedFilePaths
     }
@@ -779,7 +986,7 @@ struct RichMarkdownView: View, Equatable {
     }
 
     private var fileReferences: [MarkdownFileReference] {
-        guard onOpenFile != nil else { return [] }
+        guard !isStreaming, onOpenFile != nil else { return [] }
         return MarkdownRenderCache.shared.fileReferences(
             for: markdown,
             workingDirectory: workingDirectory
@@ -805,16 +1012,43 @@ struct RichMarkdownView: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                MarkdownBlockNodeView(
-                    block: block,
-                    fontSize: fontSize,
-                    autoExpandTableDetails: autoExpandTableDetails,
-                    enableInlineTextSelection: enableInlineTextSelection
-                )
-            }
-            if let onOpenFile, !fileReferences.isEmpty {
-                fileReferenceStrip(fileReferences, onOpenFile: onOpenFile)
+            if isStreaming {
+                let split = StreamingMarkdownSplitter.split(markdown)
+                if !split.committedPrefix.isEmpty {
+                    let committedBlocks = MarkdownRenderCache.shared.blocks(for: split.committedPrefix)
+                    StreamingCommittedMarkdownBlocksView(
+                        blocks: committedBlocks,
+                        fontSize: fontSize,
+                        autoExpandTableDetails: autoExpandTableDetails,
+                        enableInlineTextSelection: enableInlineTextSelection
+                    )
+                    .equatable()
+                }
+                if !split.activeTail.isEmpty {
+                    let tailBlocks = MarkdownDocumentParser.parse(split.activeTail)
+                    ForEach(Array(tailBlocks.enumerated()), id: \.offset) { _, block in
+                        MarkdownBlockNodeView(
+                            block: block,
+                            fontSize: fontSize,
+                            autoExpandTableDetails: autoExpandTableDetails,
+                            enableInlineTextSelection: enableInlineTextSelection,
+                            bypassInlineCache: true
+                        )
+                    }
+                }
+            } else {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    MarkdownBlockNodeView(
+                        block: block,
+                        fontSize: fontSize,
+                        autoExpandTableDetails: autoExpandTableDetails,
+                        enableInlineTextSelection: enableInlineTextSelection
+                    )
+                    .equatable()
+                }
+                if let onOpenFile, !fileReferences.isEmpty {
+                    fileReferenceStrip(fileReferences, onOpenFile: onOpenFile)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -938,17 +1172,18 @@ private struct MarkdownBlockNodeView: View, Equatable {
     let fontSize: CGFloat
     let autoExpandTableDetails: Bool
     var enableInlineTextSelection: Bool = true
+    var bypassInlineCache: Bool = false
 
     var body: some View {
         switch block {
         case .heading(let level, let text):
-            Self.inlineText(text, size: headingSize(level), weight: .bold)
+            Self.inlineText(text, size: headingSize(level), weight: .bold, bypassCache: bypassInlineCache)
                 .foregroundStyle(Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, level <= 2 ? 4 : 2)
 
         case .paragraph(let text):
-            Self.inlineText(text, size: fontSize)
+            Self.inlineText(text, size: fontSize, bypassCache: bypassInlineCache)
                 .foregroundStyle(Theme.textPrimary)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1036,7 +1271,21 @@ private struct MarkdownBlockNodeView: View, Equatable {
         }
     }
 
-    static func inlineText(_ raw: String, size: CGFloat, weight: Font.Weight = .regular) -> Text {
+    static func inlineText(
+        _ raw: String,
+        size: CGFloat,
+        weight: Font.Weight = .regular,
+        bypassCache: Bool = false
+    ) -> Text {
+        if bypassCache {
+            if MarkdownRenderCache.mayContainInlineMarkdown(raw),
+               let attributed = MarkdownRenderCache.parseInlineAttributedUncached(raw, size: size) {
+                return Text(attributed)
+                    .font(.system(size: size, weight: weight))
+            }
+            return Text(raw)
+                .font(.system(size: size, weight: weight))
+        }
         if let attributed = MarkdownRenderCache.shared.inlineAttributed(raw, size: size) {
             return Text(attributed)
                 .font(.system(size: size, weight: weight))
@@ -1283,55 +1532,386 @@ private struct MarkdownTableView: View {
     }
 }
 
-/// Color-coded unified diff renderer shared by Markdown `diff` blocks and the Changed Files viewer.
-struct UnifiedDiffCodeView: View {
-    let patch: String
-    var enableInlineTextSelection: Bool = true
+extension String {
+    /// Zero-allocation O(1)-typical check for whether a string contains any
+    /// non-whitespace character, avoiding `trimmingCharacters(in:)` allocations
+    /// on multi-kilobyte transcripts and tool outputs inside SwiftUI `body`.
+    var hasNonWhitespaceContent: Bool {
+        for byte in utf8 {
+            if byte < 0x80 {
+                if byte != 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x0D && byte != 0x0C && byte != 0x0B {
+                    return true
+                }
+            } else {
+                // Non-ASCII byte: check Unicode scalars cleanly.
+                for scalar in unicodeScalars {
+                    if !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+        return false
+    }
+}
 
-    private var lines: [String] {
-        patch.components(separatedBy: "\n")
+/// Immutable cached render payload for a unified diff chunk rendered via native
+/// TextKit (`UnifiedDiffTextView`) instead of per-line SwiftUI `VStack` nodes.
+final class UnifiedDiffRenderPayload: @unchecked Sendable {
+    static let lineKindContext: UInt8 = 0
+    static let lineKindMeta: UInt8 = 1
+    static let lineKindHunk: UInt8 = 2
+    static let lineKindAdded: UInt8 = 3
+    static let lineKindRemoved: UInt8 = 4
+
+    let patch: String
+    let isDark: Bool
+    let fontSizeTenths: Int
+    let lineHeight: CGFloat
+    let charAdvance: CGFloat
+    let attributedText: NSAttributedString
+    let lineKinds: [UInt8]
+    let maxLineColumns: Int
+
+    var lineCount: Int { lineKinds.count }
+
+    init(
+        patch: String,
+        isDark: Bool,
+        fontSizeTenths: Int,
+        lineHeight: CGFloat,
+        charAdvance: CGFloat,
+        attributedText: NSAttributedString,
+        lineKinds: [UInt8],
+        maxLineColumns: Int
+    ) {
+        self.patch = patch
+        self.isDark = isDark
+        self.fontSizeTenths = fontSizeTenths
+        self.lineHeight = lineHeight
+        self.charAdvance = charAdvance
+        self.attributedText = attributedText
+        self.lineKinds = lineKinds
+        self.maxLineColumns = maxLineColumns
+    }
+}
+
+enum UnifiedDiffAttributedBuilder {
+    static let defaultFontSize: CGFloat = 11.5
+    static let verticalInset: CGFloat = 2
+    static let horizontalInset: CGFloat = 6
+
+    static func lineHeight(for fontSize: CGFloat) -> CGFloat {
+        ceil(fontSize * 1.48)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                let row = Text(line.isEmpty ? " " : line)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(foregroundColor(for: line))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(backgroundColor(for: line))
-                if enableInlineTextSelection {
-                    row.textSelection(.enabled)
-                } else {
-                    row
+    /// Splits a large unified diff into fixed line-count chunks so `RemoteCodeDiffSheet`
+    /// can render giant patches lazily with uniform full-width alignment across chunks.
+    static func chunks(
+        for patch: String,
+        linesPerChunk: Int = 80
+    ) -> (chunks: [String], maxColumns: Int, totalLines: Int) {
+        guard !patch.isEmpty else { return ([""], 0, 1) }
+        let safeChunkSize = max(1, linesPerChunk)
+        var chunks: [String] = []
+        var maxColumns = 0
+        var totalLines = 0
+        var currentChunkLines: [Substring] = []
+        currentChunkLines.reserveCapacity(safeChunkSize)
+
+        var cursor = patch.startIndex
+        while cursor <= patch.endIndex {
+            let lineEnd = patch[cursor...].firstIndex(of: "\n") ?? patch.endIndex
+            let line = patch[cursor..<lineEnd]
+            let cols = estimatedColumns(of: line)
+            if cols > maxColumns { maxColumns = cols }
+            currentChunkLines.append(line)
+            totalLines += 1
+            if currentChunkLines.count >= safeChunkSize {
+                chunks.append(currentChunkLines.joined(separator: "\n"))
+                currentChunkLines.removeAll(keepingCapacity: true)
+            }
+            if lineEnd == patch.endIndex {
+                break
+            }
+            cursor = patch.index(after: lineEnd)
+        }
+        if !currentChunkLines.isEmpty {
+            chunks.append(currentChunkLines.joined(separator: "\n"))
+        }
+        if chunks.isEmpty {
+            chunks = [""]
+        }
+        return (chunks, maxColumns, max(1, totalLines))
+    }
+
+    static func estimatedCharAdvance(fontSize: CGFloat = defaultFontSize) -> CGFloat {
+        let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let sample = NSAttributedString(string: "MMMMMMMMMM", attributes: [.font: font])
+        return ceil(sample.size().width / 10.0 * 100.0) / 100.0
+    }
+
+    static func build(
+        patch: String,
+        isDark: Bool,
+        fontSize: CGFloat = defaultFontSize
+    ) -> UnifiedDiffRenderPayload {
+        let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+        let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let lineH = lineHeight(for: fontSize)
+        let charAdvance = estimatedCharAdvance(fontSize: fontSize)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = lineH
+        paragraph.maximumLineHeight = lineH
+        paragraph.lineBreakMode = .byClipping
+
+        let colorMeta = UIColor(Theme.textTertiary).resolvedColor(with: traits)
+        let colorHunk = UIColor(Theme.linkBlue).resolvedColor(with: traits)
+        let colorAdded = UIColor(Theme.diffAdded).resolvedColor(with: traits)
+        let colorRemoved = UIColor(Theme.diffRemoved).resolvedColor(with: traits)
+        let colorContext = UIColor(Theme.codeText).resolvedColor(with: traits)
+
+        let metaAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colorMeta, .paragraphStyle: paragraph]
+        let hunkAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colorHunk, .paragraphStyle: paragraph]
+        let addedAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colorAdded, .paragraphStyle: paragraph]
+        let removedAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colorRemoved, .paragraphStyle: paragraph]
+        let contextAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colorContext, .paragraphStyle: paragraph]
+
+        let result = NSMutableAttributedString()
+        var lineKinds: [UInt8] = []
+        var maxColumns = 0
+
+        let estimatedLines = max(1, patch.utf8.count / 36)
+        lineKinds.reserveCapacity(estimatedLines)
+
+        var cursor = patch.startIndex
+        var isFirstLine = true
+        while cursor <= patch.endIndex {
+            let lineEnd = patch[cursor...].firstIndex(of: "\n") ?? patch.endIndex
+            let slice = patch[cursor..<lineEnd]
+            let kind = classifyLine(slice)
+            lineKinds.append(kind)
+            let cols = estimatedColumns(of: slice)
+            if cols > maxColumns { maxColumns = cols }
+
+            let attrs: [NSAttributedString.Key: Any] = switch kind {
+            case UnifiedDiffRenderPayload.lineKindMeta: metaAttrs
+            case UnifiedDiffRenderPayload.lineKindHunk: hunkAttrs
+            case UnifiedDiffRenderPayload.lineKindAdded: addedAttrs
+            case UnifiedDiffRenderPayload.lineKindRemoved: removedAttrs
+            default: contextAttrs
+            }
+
+            if !isFirstLine {
+                result.append(NSAttributedString(string: "\n", attributes: contextAttrs))
+            }
+            isFirstLine = false
+            let lineString = slice.isEmpty ? " " : String(slice)
+            result.append(NSAttributedString(string: lineString, attributes: attrs))
+
+            if lineEnd == patch.endIndex {
+                break
+            }
+            cursor = patch.index(after: lineEnd)
+        }
+
+        if lineKinds.isEmpty {
+            lineKinds.append(UnifiedDiffRenderPayload.lineKindContext)
+            result.append(NSAttributedString(string: " ", attributes: contextAttrs))
+        }
+
+        return UnifiedDiffRenderPayload(
+            patch: patch,
+            isDark: isDark,
+            fontSizeTenths: Int((fontSize * 10).rounded()),
+            lineHeight: lineH,
+            charAdvance: charAdvance,
+            attributedText: result,
+            lineKinds: lineKinds,
+            maxLineColumns: maxColumns
+        )
+    }
+
+    private static func classifyLine(_ line: Substring) -> UInt8 {
+        if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
+            return UnifiedDiffRenderPayload.lineKindMeta
+        }
+        if line.hasPrefix("@@") {
+            return UnifiedDiffRenderPayload.lineKindHunk
+        }
+        if line.hasPrefix("+") {
+            return UnifiedDiffRenderPayload.lineKindAdded
+        }
+        if line.hasPrefix("-") {
+            return UnifiedDiffRenderPayload.lineKindRemoved
+        }
+        return UnifiedDiffRenderPayload.lineKindContext
+    }
+
+    private static func estimatedColumns(of line: Substring) -> Int {
+        var cols = 0
+        for scalar in line.unicodeScalars {
+            if scalar == "\t" {
+                cols += 4
+            } else if scalar.value >= 0x1100 {
+                cols += 2
+            } else {
+                cols += 1
+            }
+        }
+        return cols
+    }
+}
+
+/// Native TextKit diff view drawing full-width per-line tint bands directly in
+/// `draw(_:)` clipped to the dirty rect — rendering 1,000-line patches in a single
+/// UIView instead of ~7,000 SwiftUI nodes.
+final class UnifiedDiffTextView: UITextView {
+    private var lineKinds: [UInt8] = []
+    private var diffLineHeight: CGFloat = UnifiedDiffAttributedBuilder.lineHeight(for: UnifiedDiffAttributedBuilder.defaultFontSize)
+    private var isDarkAppearance = false
+    private var addedBgColor: UIColor = .clear
+    private var removedBgColor: UIColor = .clear
+    private var hunkBgColor: UIColor = .clear
+    private var lastAppliedSignature: String = ""
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        backgroundColor = .clear
+        isOpaque = false
+        isEditable = false
+        isScrollEnabled = false
+        dataDetectorTypes = []
+        adjustsFontForContentSizeCategory = false
+        textContainerInset = UIEdgeInsets(
+            top: UnifiedDiffAttributedBuilder.verticalInset,
+            left: UnifiedDiffAttributedBuilder.horizontalInset,
+            bottom: UnifiedDiffAttributedBuilder.verticalInset,
+            right: UnifiedDiffAttributedBuilder.horizontalInset
+        )
+        self.textContainer.lineFragmentPadding = 0
+        self.textContainer.widthTracksTextView = false
+        self.textContainer.size = CGSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func apply(payload: UnifiedDiffRenderPayload, enableSelection: Bool) {
+        if isSelectable != enableSelection {
+            isSelectable = enableSelection
+        }
+        isUserInteractionEnabled = enableSelection
+        let sig = "\(ObjectIdentifier(payload).hashValue):\(payload.isDark)"
+        guard sig != lastAppliedSignature else { return }
+        lastAppliedSignature = sig
+        lineKinds = payload.lineKinds
+        diffLineHeight = payload.lineHeight
+        isDarkAppearance = payload.isDark
+
+        let traits = UITraitCollection(userInterfaceStyle: payload.isDark ? .dark : .light)
+        addedBgColor = UIColor(Theme.diffAddedBg).resolvedColor(with: traits)
+        removedBgColor = UIColor(Theme.diffRemovedBg).resolvedColor(with: traits)
+        hunkBgColor = UIColor(Theme.diffHunkBg).resolvedColor(with: traits)
+
+        attributedText = payload.attributedText
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard !lineKinds.isEmpty, let ctx = UIGraphicsGetCurrentContext() else {
+            super.draw(rect)
+            return
+        }
+        let topInset = textContainerInset.top
+        let lineH = max(1, diffLineHeight)
+        let firstLine = max(0, Int(floor((rect.minY - topInset) / lineH)))
+        let lastLine = min(lineKinds.count - 1, Int(ceil((rect.maxY - topInset) / lineH)))
+        if firstLine <= lastLine {
+            let fullWidth = bounds.width
+            for index in firstLine...lastLine {
+                let color: UIColor? = switch lineKinds[index] {
+                case UnifiedDiffRenderPayload.lineKindAdded: addedBgColor
+                case UnifiedDiffRenderPayload.lineKindRemoved: removedBgColor
+                case UnifiedDiffRenderPayload.lineKindHunk: hunkBgColor
+                default: nil
+                }
+                if let color {
+                    ctx.setFillColor(color.cgColor)
+                    ctx.fill(CGRect(
+                        x: 0,
+                        y: topInset + CGFloat(index) * lineH,
+                        width: fullWidth,
+                        height: lineH
+                    ))
                 }
             }
         }
+        super.draw(rect)
+    }
+}
+
+private struct UnifiedDiffTextViewRepresentable: UIViewRepresentable {
+    let payload: UnifiedDiffRenderPayload
+    let enableInlineTextSelection: Bool
+    let minContentWidth: CGFloat
+
+    func makeUIView(context: Context) -> UnifiedDiffTextView {
+        let view = UnifiedDiffTextView(frame: .zero, textContainer: nil)
+        view.apply(payload: payload, enableSelection: enableInlineTextSelection)
+        return view
     }
 
-    private func foregroundColor(for line: String) -> Color {
-        if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
-            return Theme.textTertiary
-        }
-        if line.hasPrefix("@@") {
-            return Theme.linkBlue
-        }
-        if line.hasPrefix("+") {
-            return Theme.diffAdded
-        }
-        if line.hasPrefix("-") {
-            return Theme.diffRemoved
-        }
-        return Theme.codeText
+    func updateUIView(_ uiView: UnifiedDiffTextView, context: Context) {
+        uiView.apply(payload: payload, enableSelection: enableInlineTextSelection)
     }
 
-    private func backgroundColor(for line: String) -> Color {
-        if line.hasPrefix("+++") || line.hasPrefix("---") { return .clear }
-        if line.hasPrefix("@@") { return Theme.diffHunkBg }
-        if line.hasPrefix("+") { return Theme.diffAddedBg }
-        if line.hasPrefix("-") { return Theme.diffRemovedBg }
-        return .clear
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: UnifiedDiffTextView,
+        context: Context
+    ) -> CGSize? {
+        let textWidth = ceil(CGFloat(payload.maxLineColumns) * payload.charAdvance)
+            + UnifiedDiffAttributedBuilder.horizontalInset * 2 + 8
+        let proposedW = proposal.width ?? 0
+        let width = max(max(textWidth, minContentWidth), proposedW.isFinite ? proposedW : 0)
+        let height = ceil(CGFloat(max(1, payload.lineCount)) * payload.lineHeight)
+            + UnifiedDiffAttributedBuilder.verticalInset * 2
+        return CGSize(width: max(1, width), height: max(payload.lineHeight, height))
+    }
+}
+
+/// Color-coded unified diff renderer shared by Markdown `diff` blocks and the Changed Files viewer.
+/// Backed by a single cached native `UITextView` + TextKit payload instead of per-line SwiftUI rows.
+struct UnifiedDiffCodeView: View, Equatable {
+    let patch: String
+    var enableInlineTextSelection: Bool = true
+    var minContentWidth: CGFloat = 0
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    nonisolated static func == (lhs: UnifiedDiffCodeView, rhs: UnifiedDiffCodeView) -> Bool {
+        lhs.patch == rhs.patch
+            && lhs.enableInlineTextSelection == rhs.enableInlineTextSelection
+            && lhs.minContentWidth == rhs.minContentWidth
+    }
+
+    var body: some View {
+        let payload = MarkdownRenderCache.shared.diffPayload(
+            for: patch,
+            isDark: colorScheme == .dark
+        )
+        UnifiedDiffTextViewRepresentable(
+            payload: payload,
+            enableInlineTextSelection: enableInlineTextSelection,
+            minContentWidth: minContentWidth
+        )
     }
 }

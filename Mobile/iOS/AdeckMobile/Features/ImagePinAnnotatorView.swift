@@ -167,6 +167,39 @@ enum MobileImageAnnotationRenderer {
     }
 }
 
+/// Responsive vertical split calculator for `ImagePinAnnotatorView` so the
+/// bottom annotation note input stays comfortably visible and unclipped when
+/// the software keyboard (including tall CJK predictive bars) appears.
+enum MobileImageAnnotatorLayout {
+    static let pickerHeightEstimate: CGFloat = 52
+    static let minNotesHeightIdle: CGFloat = 180
+    static let minNotesHeightEditing: CGFloat = 140
+    static let minCanvasHeightIdle: CGFloat = 180
+    static let maxCanvasHeightIdle: CGFloat = 360
+    static let maxCanvasHeightEditing: CGFloat = 200
+
+    static func showsToolPicker(availableHeight: CGFloat, isEditingNote: Bool) -> Bool {
+        guard isEditingNote else { return true }
+        return availableHeight >= 380
+    }
+
+    static func canvasHeight(availableHeight: CGFloat, isEditingNote: Bool) -> CGFloat {
+        guard availableHeight > 0 else { return 0 }
+        let pickerOverhead: CGFloat = showsToolPicker(
+            availableHeight: availableHeight,
+            isEditingNote: isEditingNote
+        ) ? pickerHeightEstimate : 0
+        let minNotes = isEditingNote ? minNotesHeightEditing : minNotesHeightIdle
+        let remainingForCanvas = max(0, availableHeight - pickerOverhead - minNotes - 1)
+        if isEditingNote {
+            let preferred = min(maxCanvasHeightEditing, availableHeight * 0.42)
+            return max(0, min(preferred, remainingForCanvas))
+        }
+        let preferred = min(maxCanvasHeightIdle, max(minCanvasHeightIdle, availableHeight * 0.50))
+        return max(0, min(preferred, remainingForCanvas))
+    }
+}
+
 struct ImagePinAnnotatorView: View {
     let sourceImage: UIImage
     let onApply: (UIImage, [MobileImageAnnotationItem]) -> Void
@@ -180,23 +213,48 @@ struct ImagePinAnnotatorView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("Tool", selection: $tool) {
-                    Label("Pin", systemImage: "mappin.circle.fill").tag(MobileImageAnnotationTool.pin)
-                    Label("Box", systemImage: "rectangle.dashed").tag(MobileImageAnnotationTool.box)
+            GeometryReader { proxy in
+                let isEditingNote = focusedNoteID != nil
+                let showPicker = MobileImageAnnotatorLayout.showsToolPicker(
+                    availableHeight: proxy.size.height,
+                    isEditingNote: isEditingNote
+                )
+                let canvasHeight = MobileImageAnnotatorLayout.canvasHeight(
+                    availableHeight: proxy.size.height,
+                    isEditingNote: isEditingNote
+                )
+
+                VStack(spacing: 0) {
+                    if showPicker {
+                        Picker("Tool", selection: $tool) {
+                            Label(
+                                String(localized: "image_annotator.tool.pin", defaultValue: "Pin"),
+                                systemImage: "mappin.circle.fill"
+                            )
+                            .tag(MobileImageAnnotationTool.pin)
+                            Label("Box", systemImage: "rectangle.dashed")
+                                .tag(MobileImageAnnotationTool.box)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    }
+
+                    if canvasHeight > 0 {
+                        canvas
+                            .frame(maxWidth: .infinity)
+                            .frame(height: canvasHeight)
+                            .background(Theme.surfaceDeep)
+
+                        Divider().overlay(Theme.border)
+                    }
+
+                    notesList
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .layoutPriority(1)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-
-                canvas
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 300)
-                    .background(Theme.surfaceDeep)
-
-                Divider().overlay(Theme.border)
-
-                notesList
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+                .animation(.easeOut(duration: 0.2), value: isEditingNote)
             }
             .background(Theme.bg)
             .navigationTitle("Annotate Image")
@@ -231,6 +289,13 @@ struct ImagePinAnnotatorView: View {
                         .fontWeight(.semibold)
                         .disabled(annotations.isEmpty)
                     }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(String(localized: "Done")) {
+                        focusedNoteID = nil
+                    }
+                    .fontWeight(.semibold)
                 }
             }
         }
@@ -390,15 +455,16 @@ struct ImagePinAnnotatorView: View {
                         .padding(.top, 24)
                     } else {
                         ForEach($annotations) { $item in
-                            HStack(spacing: 10) {
+                            HStack(alignment: .center, spacing: 10) {
                                 Text("#\(item.index)")
                                     .font(.system(size: 11, weight: .bold).monospacedDigit())
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3)
                                     .background(Capsule().fill(Theme.danger))
-                                TextField("Add note for #\(item.index)…", text: $item.note)
-                                    .font(.system(size: 13))
+                                TextField("Add note for #\(item.index)…", text: $item.note, axis: .vertical)
+                                    .lineLimit(1...3)
+                                    .font(.system(size: 14))
                                     .foregroundStyle(Theme.textPrimary)
                                     .focused($focusedNoteID, equals: item.id)
                                 Button {
@@ -410,11 +476,18 @@ struct ImagePinAnnotatorView: View {
                                     MobileHaptics.light()
                                 } label: {
                                     Image(systemName: "trash")
+                                        .font(.system(size: 14))
                                         .foregroundStyle(Theme.textTertiary)
+                                        .frame(width: 30, height: 30)
+                                        .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                                 .accessibilityLabel(Text("Delete"))
                             }
-                            .padding(10)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(minHeight: 46)
+                            .fixedSize(horizontal: false, vertical: true)
                             .background(Theme.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .overlay(
@@ -422,11 +495,15 @@ struct ImagePinAnnotatorView: View {
                                     .stroke(selectedID == item.id ? Theme.accent : Theme.border)
                             )
                             .id(item.id)
-                            .onTapGesture { selectedID = item.id }
+                            .onTapGesture {
+                                selectedID = item.id
+                                focusedNoteID = item.id
+                            }
                         }
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: annotations.count) { oldCount, newCount in
@@ -434,6 +511,13 @@ struct ImagePinAnnotatorView: View {
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo(lastID, anchor: .bottom)
                     }
+                }
+            }
+            .onChange(of: focusedNoteID) { _, newFocusedID in
+                guard let newFocusedID else { return }
+                selectedID = newFocusedID
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(newFocusedID, anchor: .center)
                 }
             }
         }

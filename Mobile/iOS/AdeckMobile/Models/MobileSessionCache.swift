@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import os
 import SQLite3
@@ -59,6 +60,8 @@ actor MobileSessionCache {
     private let limits: Limits
     private nonisolated(unsafe) var db: OpaquePointer?
     private var writesSinceLastPrune = 0
+    private var knownSavedSessionIDsByDevice: [String: Set<String>] = [:]
+    private var lastSavedAgentDigestByKey: [String: String] = [:]
 
     init(accountID: String, baseDirectoryURL: URL? = nil, limits: Limits = .default) {
         let root = baseDirectoryURL ?? Self.defaultRootDirectoryURL()
@@ -199,9 +202,11 @@ actor MobileSessionCache {
         return ids
     }
 
-    func saveAgentSnapshot(_ snapshot: RemoteAgentDeviceSnapshot, deviceName: String) {
-        guard ensureOpen(), let db, let blob = encodeCompressed(snapshot) else { return }
+    @discardableResult
+    func saveAgentSnapshot(_ snapshot: RemoteAgentDeviceSnapshot, deviceName: String) -> Bool {
+        guard ensureOpen(), let db, let blob = encodeCompressed(snapshot) else { return false }
         let now = Date().timeIntervalSince1970
+        var savedArchiveChanged = false
 
         execute("BEGIN IMMEDIATE;")
         let snapSQL = """
@@ -220,61 +225,70 @@ actor MobileSessionCache {
             sqlite3_finalize(stmt)
         }
 
-        // Reconcile superseded saved rows whose ephemeral live `session_id` changed
-        // (e.g. after a macOS restart regenerated routing UUIDs) so SQLite never
-        // accumulates duplicate history entries for currently running conversations.
-        let existingSaved = loadSavedAgentSessionsUnchecked(deviceID: snapshot.device_id, db: db)
+        // Load lightweight set of known saved session IDs once per device (no BLOB reads)
+        // so streaming ticks with already-known sessions skip decompressing all 300 saved rows.
+        var knownIDs = loadKnownSavedSessionIDs(deviceID: snapshot.device_id, db: db)
         let incomingSessionIDs = Set(snapshot.agents.map(\.session_id))
-        var reconciledOldSessionIDs = Set<String>()
-        let lastSelectedKey = "last_agent::\(snapshot.device_id)"
-        var currentLastSelected = readMeta(key: lastSelectedKey)
+        let hasNewSessionID = snapshot.agents.contains { !knownIDs.contains($0.session_id) }
 
-        for agent in snapshot.agents {
-            let newCacheKey = Self.sessionKey(deviceID: agent.device_id, sessionID: agent.session_id)
-            for existing in existingSaved where !incomingSessionIDs.contains(existing.sessionID) {
-                guard !reconciledOldSessionIDs.contains(existing.sessionID),
-                      existing.sessionID != agent.session_id,
-                      agent.representsSameLogicalSession(as: existing.agent) else {
-                    continue
-                }
-                reconciledOldSessionIDs.insert(existing.sessionID)
-                let oldCacheKey = Self.sessionKey(deviceID: existing.deviceID, sessionID: existing.sessionID)
+        if hasNewSessionID && !knownIDs.isEmpty {
+            // Only decompress existing saved rows when an unseen `session_id` arrives,
+            // reconciling superseded ephemeral UUIDs (e.g. after a macOS restart).
+            let existingSaved = loadSavedAgentSessionsUnchecked(deviceID: snapshot.device_id, db: db)
+            var reconciledOldSessionIDs = Set<String>()
+            let lastSelectedKey = "last_agent::\(snapshot.device_id)"
+            var currentLastSelected = readMeta(key: lastSelectedKey)
 
-                // Preserve any cached offline transcript by migrating it to the new session key
-                // when the new key does not already have cached detail.
-                let migrateDetailSQL = """
-                    UPDATE OR IGNORE cached_agent_details
-                    SET cache_key = ?, session_id = ?
-                    WHERE cache_key = ?;
-                    """
-                var migrateStmt: OpaquePointer?
-                if sqlite3_prepare_v2(db, migrateDetailSQL, -1, &migrateStmt, nil) == SQLITE_OK, let migrateStmt {
-                    bindText(migrateStmt, index: 1, value: newCacheKey)
-                    bindText(migrateStmt, index: 2, value: agent.session_id)
-                    bindText(migrateStmt, index: 3, value: oldCacheKey)
-                    _ = sqlite3_step(migrateStmt)
-                    sqlite3_finalize(migrateStmt)
-                }
-
-                for table in ["cached_agent_details", "saved_agent_sessions"] {
-                    let deleteSQL = "DELETE FROM \(table) WHERE cache_key = ?;"
-                    var deleteStmt: OpaquePointer?
-                    if sqlite3_prepare_v2(db, deleteSQL, -1, &deleteStmt, nil) == SQLITE_OK, let deleteStmt {
-                        bindText(deleteStmt, index: 1, value: oldCacheKey)
-                        _ = sqlite3_step(deleteStmt)
-                        sqlite3_finalize(deleteStmt)
+            for agent in snapshot.agents where !knownIDs.contains(agent.session_id) {
+                let newCacheKey = Self.sessionKey(deviceID: agent.device_id, sessionID: agent.session_id)
+                for existing in existingSaved where !incomingSessionIDs.contains(existing.sessionID) {
+                    guard !reconciledOldSessionIDs.contains(existing.sessionID),
+                          existing.sessionID != agent.session_id,
+                          agent.representsSameLogicalSession(as: existing.agent) else {
+                        continue
                     }
-                }
+                    reconciledOldSessionIDs.insert(existing.sessionID)
+                    knownIDs.remove(existing.sessionID)
+                    let oldCacheKey = Self.sessionKey(deviceID: existing.deviceID, sessionID: existing.sessionID)
+                    lastSavedAgentDigestByKey.removeValue(forKey: oldCacheKey)
+                    savedArchiveChanged = true
 
-                if currentLastSelected == existing.agent.id {
-                    currentLastSelected = agent.id
-                    writeMeta(key: lastSelectedKey, value: agent.id)
+                    // Preserve any cached offline transcript by migrating it to the new session key
+                    // when the new key does not already have cached detail.
+                    let migrateDetailSQL = """
+                        UPDATE OR IGNORE cached_agent_details
+                        SET cache_key = ?, session_id = ?
+                        WHERE cache_key = ?;
+                        """
+                    var migrateStmt: OpaquePointer?
+                    if sqlite3_prepare_v2(db, migrateDetailSQL, -1, &migrateStmt, nil) == SQLITE_OK, let migrateStmt {
+                        bindText(migrateStmt, index: 1, value: newCacheKey)
+                        bindText(migrateStmt, index: 2, value: agent.session_id)
+                        bindText(migrateStmt, index: 3, value: oldCacheKey)
+                        _ = sqlite3_step(migrateStmt)
+                        sqlite3_finalize(migrateStmt)
+                    }
+
+                    for table in ["cached_agent_details", "saved_agent_sessions"] {
+                        let deleteSQL = "DELETE FROM \(table) WHERE cache_key = ?;"
+                        var deleteStmt: OpaquePointer?
+                        if sqlite3_prepare_v2(db, deleteSQL, -1, &deleteStmt, nil) == SQLITE_OK, let deleteStmt {
+                            bindText(deleteStmt, index: 1, value: oldCacheKey)
+                            _ = sqlite3_step(deleteStmt)
+                            sqlite3_finalize(deleteStmt)
+                        }
+                    }
+
+                    if currentLastSelected == existing.agent.id {
+                        currentLastSelected = agent.id
+                        writeMeta(key: lastSelectedKey, value: agent.id)
+                    }
                 }
             }
         }
 
-        // Persist every observed Agent into the per-user saved session archive so
-        // previously viewed or completed sessions stay browsable even after exit.
+        // Persist changed Agents into the per-user saved session archive, skipping
+        // LZFSE re-compression for unchanged rows.
         let upsertSQL = """
             INSERT OR REPLACE INTO saved_agent_sessions
             (cache_key, device_id, session_id, agent_id, device_name, title, cwd, source, display_name, last_activity, last_seen_live_at, payload, byte_size)
@@ -283,8 +297,12 @@ actor MobileSessionCache {
         var upsertStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, upsertSQL, -1, &upsertStmt, nil) == SQLITE_OK, let upsertStmt {
             for agent in snapshot.agents {
-                guard let agentBlob = encodeCompressed(agent) else { continue }
                 let cacheKey = Self.sessionKey(deviceID: agent.device_id, sessionID: agent.session_id)
+                let digest = "\(deviceName)|\(agent.id)|\(agent.title)|\(agent.cwd ?? "")|\(agent.last_activity)|\(agent.status.rawValue)|\(agent.resumableSessionID ?? "")|\(agent.transcript_path ?? "")|\(agent.last_assistant_message?.utf8.count ?? 0)"
+                if knownIDs.contains(agent.session_id) && lastSavedAgentDigestByKey[cacheKey] == digest {
+                    continue
+                }
+                guard let agentBlob = encodeCompressed(agent) else { continue }
                 sqlite3_reset(upsertStmt)
                 sqlite3_clear_bindings(upsertStmt)
                 bindText(upsertStmt, index: 1, value: cacheKey)
@@ -301,11 +319,38 @@ actor MobileSessionCache {
                 bindBlob(upsertStmt, index: 12, data: agentBlob)
                 sqlite3_bind_int64(upsertStmt, 13, Int64(agentBlob.count))
                 _ = sqlite3_step(upsertStmt)
+                knownIDs.insert(agent.session_id)
+                lastSavedAgentDigestByKey[cacheKey] = digest
+                savedArchiveChanged = true
             }
             sqlite3_finalize(upsertStmt)
         }
+        knownSavedSessionIDsByDevice[snapshot.device_id] = knownIDs
         execute("COMMIT;")
         noteWriteAndMaybePrune()
+        return savedArchiveChanged
+    }
+
+    private func loadKnownSavedSessionIDs(
+        deviceID: String,
+        db: OpaquePointer
+    ) -> Set<String> {
+        if let cached = knownSavedSessionIDsByDevice[deviceID] {
+            return cached
+        }
+        let sql = "SELECT session_id FROM saved_agent_sessions WHERE device_id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, value: deviceID)
+        var ids = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let sid = readText(stmt, col: 0), !sid.isEmpty {
+                ids.insert(sid)
+            }
+        }
+        knownSavedSessionIDsByDevice[deviceID] = ids
+        return ids
     }
 
     private func loadSavedAgentSessionsUnchecked(
@@ -413,6 +458,8 @@ actor MobileSessionCache {
             }
         }
         execute("COMMIT;")
+        knownSavedSessionIDsByDevice[deviceID]?.remove(sessionID)
+        lastSavedAgentDigestByKey.removeValue(forKey: key)
         execute("PRAGMA incremental_vacuum(32);")
         execute("PRAGMA wal_checkpoint(TRUNCATE);")
     }
@@ -483,6 +530,17 @@ actor MobileSessionCache {
         sqlite3_bind_double(stmt, 12, now)
         _ = sqlite3_step(stmt)
         noteWriteAndMaybePrune()
+    }
+
+    func deleteAgentDetail(deviceID: String, sessionID: String) {
+        guard ensureOpen(), let db else { return }
+        let key = Self.sessionKey(deviceID: deviceID, sessionID: sessionID)
+        let sql = "DELETE FROM cached_agent_details WHERE cache_key = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, value: key)
+        _ = sqlite3_step(stmt)
     }
 
     /// Updates cached timestamp & last_activity metadata when conditional fetch returns `unchanged: true`.
@@ -643,6 +701,8 @@ actor MobileSessionCache {
         }
         try? FileManager.default.removeItem(at: directoryURL)
         writesSinceLastPrune = 0
+        knownSavedSessionIDsByDevice.removeAll()
+        lastSavedAgentDigestByKey.removeAll()
     }
 
     func enforceBudgetsNow(now: Date = Date()) {
@@ -672,6 +732,8 @@ actor MobileSessionCache {
         }
 
         execute("COMMIT;")
+        knownSavedSessionIDsByDevice.removeAll(keepingCapacity: true)
+        lastSavedAgentDigestByKey.removeAll(keepingCapacity: true)
         execute("PRAGMA incremental_vacuum(64);")
         execute("PRAGMA wal_checkpoint(TRUNCATE);")
     }
@@ -680,7 +742,9 @@ actor MobileSessionCache {
 
     private func ensureOpen() -> Bool {
         if let existing = db {
-            if FileManager.default.fileExists(atPath: dbURL.path) {
+            // Fast POSIX access(F_OK) syscall (~1 us) detects external iOS Caches
+            // directory purges immediately without FileManager overhead.
+            if Darwin.access(dbURL.path, F_OK) == 0 {
                 return true
             }
             // iOS or an external cache cleaner purged the Caches directory while open;
@@ -688,6 +752,8 @@ actor MobileSessionCache {
             sqlite3_close(existing)
             self.db = nil
             writesSinceLastPrune = 0
+            knownSavedSessionIDsByDevice.removeAll()
+            lastSavedAgentDigestByKey.removeAll()
         }
         let fm = FileManager.default
         do {
@@ -810,10 +876,11 @@ actor MobileSessionCache {
 
     private func noteWriteAndMaybePrune() {
         writesSinceLastPrune += 1
-        if writesSinceLastPrune >= 8 || totalStoredPayloadBytes() > limits.maxTotalBytes {
-            writesSinceLastPrune = 0
-            enforceBudgetsNow()
-        }
+        // Avoid running 5 full-table SUM scans on every single write; only evaluate
+        // budget enforcement once every 16 writes.
+        guard writesSinceLastPrune >= 16 else { return }
+        writesSinceLastPrune = 0
+        enforceBudgetsNow()
     }
 
     private func touchAgentDetailAccess(cacheKey: String) {
@@ -894,6 +961,7 @@ actor MobileSessionCache {
     private func totalStoredPayloadBytes() -> Int64 {
         queryInt64("""
             SELECT COALESCE((SELECT SUM(byte_size) FROM cached_agent_snapshots), 0)
+                 + COALESCE((SELECT SUM(byte_size) FROM cached_agent_history_index), 0)
                  + COALESCE((SELECT SUM(byte_size) FROM saved_agent_sessions), 0)
                  + COALESCE((SELECT SUM(byte_size) FROM cached_agent_details), 0)
                  + COALESCE((SELECT SUM(byte_size) FROM cached_bot_lists), 0)

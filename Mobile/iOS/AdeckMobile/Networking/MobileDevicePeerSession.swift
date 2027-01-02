@@ -1,4 +1,297 @@
+import Darwin
 import Foundation
+
+// MARK: - Zero-ObjC-Bridge Wire Envelope Extractor & Background Decoder
+
+/// Extracted top-level fields of an E2EE device-channel wire envelope with the
+/// raw UTF-8 slice of `"data"` preserved intact so `agents.detail`,
+/// `agents.history`, and `"agents"` snapshots never pay the 4-pass
+/// `JSONSerialization.jsonObject -> isValidJSONObject -> JSONSerialization.data -> JSONDecoder`
+/// tax on `@MainActor`.
+struct RawWireEnvelope: Sendable {
+    let type: String
+    let id: String?
+    let ok: Bool?
+    let error: String?
+    let topic: String?
+    let dataSlice: Data?
+}
+
+/// Fast single-pass UTF-8 scanner for top-level JSON object fields in RFC 8259
+/// wire envelopes. Uses `memchr` SIMD scanning across string literals and raw
+/// pointer indexing so nested `{...}` and `[...]` payloads skip in microseconds
+/// with zero `NSDictionary`/`NSArray` allocations.
+enum RawJSONEnvelopeExtractor {
+    static func extract(from data: Data) -> RawWireEnvelope? {
+        data.withUnsafeBytes { rawBuffer -> RawWireEnvelope? in
+            let count = rawBuffer.count
+            guard count >= 2, let base = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return nil
+            }
+            var idx = 0
+
+            while idx < count {
+                let b = base[idx]
+                if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { idx += 1 } else { break }
+            }
+            guard idx < count, base[idx] == 0x7B else { return nil } // '{'
+            idx += 1
+
+            var typeValue: String?
+            var idValue: String?
+            var okValue: Bool?
+            var errorValue: String?
+            var topicValue: String?
+            var dataRange: Range<Int>?
+
+            while idx < count {
+                while idx < count {
+                    let b = base[idx]
+                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { idx += 1 } else { break }
+                }
+                guard idx < count else { return nil }
+                if base[idx] == 0x7D { // '}'
+                    idx += 1
+                    break
+                }
+                guard base[idx] == 0x22 else { return nil } // '"'
+                let keyStart = idx + 1
+                guard let keyEnd = Self.findStringClosingQuote(base: base, count: count, afterOpenQuote: keyStart) else {
+                    return nil
+                }
+                idx = keyEnd + 1
+
+                while idx < count {
+                    let b = base[idx]
+                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { idx += 1 } else { break }
+                }
+                guard idx < count, base[idx] == 0x3A else { return nil } // ':'
+                idx += 1
+
+                while idx < count {
+                    let b = base[idx]
+                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { idx += 1 } else { break }
+                }
+                guard idx < count else { return nil }
+
+                let valStart = idx
+                let valEnd: Int
+                let first = base[idx]
+                if first == 0x7B || first == 0x5B { // '{' or '['
+                    guard let end = Self.scanCompositeEnd(base: base, count: count, start: idx) else {
+                        return nil
+                    }
+                    valEnd = end
+                    idx = end
+                } else if first == 0x22 { // '"'
+                    guard let closeQuote = Self.findStringClosingQuote(base: base, count: count, afterOpenQuote: idx + 1) else {
+                        return nil
+                    }
+                    valEnd = closeQuote + 1
+                    idx = valEnd
+                } else {
+                    while idx < count {
+                        let b = base[idx]
+                        if b == 0x2C || b == 0x7D || b == 0x5D
+                            || b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                            break
+                        }
+                        idx += 1
+                    }
+                    guard idx > valStart else { return nil }
+                    valEnd = idx
+                }
+
+                let valLen = valEnd - valStart
+                let keyLen = keyEnd - keyStart
+                switch keyLen {
+                case 2:
+                    if base[keyStart] == 0x69, base[keyStart + 1] == 0x64 { // "id"
+                        if valLen >= 2, base[valStart] == 0x22 {
+                            idValue = Self.decodeJSONString(
+                                data: data,
+                                base: base,
+                                start: valStart + 1,
+                                end: valEnd - 1
+                            )
+                        }
+                    } else if base[keyStart] == 0x6F, base[keyStart + 1] == 0x6B { // "ok"
+                        if valLen == 4, base[valStart] == 0x74 {
+                            okValue = true
+                        } else if valLen == 5, base[valStart] == 0x66 {
+                            okValue = false
+                        }
+                    }
+                case 4:
+                    if base[keyStart] == 0x74, base[keyStart + 1] == 0x79,
+                       base[keyStart + 2] == 0x70, base[keyStart + 3] == 0x65 { // "type"
+                        if valLen >= 2, base[valStart] == 0x22 {
+                            typeValue = Self.decodeJSONString(
+                                data: data,
+                                base: base,
+                                start: valStart + 1,
+                                end: valEnd - 1
+                            )
+                        }
+                    } else if base[keyStart] == 0x64, base[keyStart + 1] == 0x61,
+                              base[keyStart + 2] == 0x74, base[keyStart + 3] == 0x61 { // "data"
+                        let isNull = valLen == 4
+                            && base[valStart] == 0x6E
+                            && base[valStart + 1] == 0x75
+                            && base[valStart + 2] == 0x6C
+                            && base[valStart + 3] == 0x6C
+                        if !isNull {
+                            dataRange = valStart..<valEnd
+                        }
+                    }
+                case 5:
+                    if base[keyStart] == 0x74, base[keyStart + 1] == 0x6F,
+                       base[keyStart + 2] == 0x70, base[keyStart + 3] == 0x69,
+                       base[keyStart + 4] == 0x63 { // "topic"
+                        if valLen >= 2, base[valStart] == 0x22 {
+                            topicValue = Self.decodeJSONString(
+                                data: data,
+                                base: base,
+                                start: valStart + 1,
+                                end: valEnd - 1
+                            )
+                        }
+                    } else if base[keyStart] == 0x65, base[keyStart + 1] == 0x72,
+                              base[keyStart + 2] == 0x72, base[keyStart + 3] == 0x6F,
+                              base[keyStart + 4] == 0x72 { // "error"
+                        if valLen >= 2, base[valStart] == 0x22 {
+                            errorValue = Self.decodeJSONString(
+                                data: data,
+                                base: base,
+                                start: valStart + 1,
+                                end: valEnd - 1
+                            )
+                        }
+                    }
+                default:
+                    break
+                }
+
+                while idx < count {
+                    let b = base[idx]
+                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { idx += 1 } else { break }
+                }
+                if idx < count, base[idx] == 0x2C { // ','
+                    idx += 1
+                    continue
+                }
+                if idx < count, base[idx] == 0x7D { // '}'
+                    idx += 1
+                    break
+                }
+                return nil
+            }
+
+            guard let typeValue else { return nil }
+            let slice: Data? = dataRange.map { data.subdata(in: $0) }
+            return RawWireEnvelope(
+                type: typeValue,
+                id: idValue,
+                ok: okValue,
+                error: errorValue,
+                topic: topicValue,
+                dataSlice: slice
+            )
+        }
+    }
+
+    /// SIMD-accelerated search (`Darwin.memchr`) for the unescaped closing `"`
+    /// of a JSON string literal starting at `afterOpenQuote`.
+    @inline(__always)
+    private static func findStringClosingQuote(
+        base: UnsafePointer<UInt8>,
+        count: Int,
+        afterOpenQuote start: Int
+    ) -> Int? {
+        var p = start
+        while p < count {
+            guard let found = Darwin.memchr(base.advanced(by: p), 0x22, count - p) else {
+                return nil
+            }
+            let quotePos = UnsafeRawPointer(found) - UnsafeRawPointer(base)
+            var backslashes = 0
+            var scan = quotePos - 1
+            while scan >= start && base[scan] == 0x5C {
+                backslashes += 1
+                scan -= 1
+            }
+            if (backslashes & 1) == 0 {
+                return quotePos
+            }
+            p = quotePos + 1
+        }
+        return nil
+    }
+
+    /// Scans a nested `{...}` or `[...]` JSON value using `memchr` to leap across
+    /// string literals at hardware SIMD speed, returning the exclusive end index.
+    private static func scanCompositeEnd(
+        base: UnsafePointer<UInt8>,
+        count: Int,
+        start: Int
+    ) -> Int? {
+        var depth = 0
+        var idx = start
+        while idx < count {
+            let b = base[idx]
+            if b == 0x22 { // '"' -> jump straight over the entire string literal
+                guard let closeQuote = findStringClosingQuote(base: base, count: count, afterOpenQuote: idx + 1) else {
+                    return nil
+                }
+                idx = closeQuote + 1
+                continue
+            }
+            if b == 0x7B || b == 0x5B {
+                depth += 1
+            } else if b == 0x7D || b == 0x5D {
+                depth -= 1
+                if depth == 0 {
+                    return idx + 1
+                }
+            }
+            idx += 1
+        }
+        return nil
+    }
+
+    private static func decodeJSONString(
+        data: Data,
+        base: UnsafePointer<UInt8>,
+        start: Int,
+        end: Int
+    ) -> String? {
+        let len = end - start
+        if len == 0 { return "" }
+        if Darwin.memchr(base.advanced(by: start), 0x5C, len) == nil {
+            return String(decoding: UnsafeBufferPointer(start: base.advanced(by: start), count: len), as: UTF8.self)
+        }
+        let slice = data.subdata(in: (start - 1)..<(end + 1))
+        return try? JSONDecoder().decode(String.self, from: slice)
+    }
+}
+
+/// Decodes large JSON payloads (e.g. `agents.detail`, `agents.history`, `"agents"`
+/// snapshots) off `@MainActor` on the cooperative thread pool.
+enum RemoteBackgroundJSONDecoder {
+    private static let offloadThresholdBytes = 4_096
+
+    static func decode<T: Decodable & Sendable>(
+        _ type: T.Type,
+        from data: Data
+    ) async throws -> T {
+        if data.count < offloadThresholdBytes {
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(T.self, from: data)
+        }.value
+    }
+}
 
 /// Device-level multiplexed end-to-end encrypted WebRTC P2P (`e2ee_p2p_v2`,
 /// `"adeck-device-v1"`) with automatic opaque WebSocket Splice Relay fallback
@@ -63,6 +356,8 @@ final class MobileDevicePeerSession: ObservableObject {
 
     var modeProvider: (() -> String)?
     var onEvent: ((String, Any) -> Void)?
+    var onRawEvent: ((String, Data) -> Void)?
+    var hasLegacyEventListener: ((String) -> Bool)?
     var onTerminalFrame: (([String: Any]) -> Void)?
     var onStateChange: (() -> Void)?
     var onUnauthorized: ((String) -> Void)?
@@ -631,9 +926,8 @@ final class MobileDevicePeerSession: ObservableObject {
                 self.markReady(transport: .p2p)
             }
             created.onData = { [weak self] data in
-                guard let self, self.generation == current,
-                      let packet = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-                self.ingestEnvelope(packet)
+                guard let self, self.generation == current else { return }
+                self.ingestRawPacket(data)
             }
             created.onHostKeyMismatch = { [weak self] info in
                 guard let self, self.generation == current else { return }
@@ -695,14 +989,17 @@ final class MobileDevicePeerSession: ObservableObject {
                 guard let self, self.generation == current else { return }
                 self.markReady(transport: .wsRelay)
             }
+            splice.onRawTextMessage = { [weak self] data in
+                guard let self, self.generation == current else { return }
+                self.ingestRawPacket(data)
+            }
             splice.onJSONMessage = { [weak self] payload in
                 guard let self, self.generation == current else { return }
                 self.ingestEnvelope(payload)
             }
             splice.onBinaryMessage = { [weak self] data in
-                guard let self, self.generation == current,
-                      let packet = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-                self.ingestEnvelope(packet)
+                guard let self, self.generation == current else { return }
+                self.ingestRawPacket(data)
             }
             splice.onClose = { [weak self] code in
                 guard let self, self.generation == current else { return }
@@ -878,6 +1175,45 @@ final class MobileDevicePeerSession: ObservableObject {
         _ = sendEnvelope(["type": "subscribe", "topics": Array(subscribedTopics).sorted()])
     }
 
+    private func ingestRawPacket(_ rawData: Data) {
+        if let envelope = RawJSONEnvelopeExtractor.extract(from: rawData) {
+            switch envelope.type {
+            case "pong":
+                lastDataPlaneActivityAt = Date()
+                hostConfirmedDevicePing = true
+                lastDataPlanePongAt = Date()
+                dataPlaneProbeTask?.cancel()
+                dataPlaneProbeTask = nil
+                return
+            case "rpc_response":
+                lastDataPlaneActivityAt = Date()
+                guard let id = envelope.id,
+                      let cont = pendingRPCs.removeValue(forKey: id) else { return }
+                if envelope.ok == true {
+                    cont.resume(returning: envelope.dataSlice ?? Data("{}".utf8))
+                } else {
+                    let code = envelope.error ?? "rpc_failed"
+                    cont.resume(throwing: RemoteAPIError(code: code, status: 500))
+                }
+                return
+            case "event":
+                lastDataPlaneActivityAt = Date()
+                guard let topic = envelope.topic, let dataSlice = envelope.dataSlice else { return }
+                onRawEvent?(topic, dataSlice)
+                if hasLegacyEventListener?(topic) ?? true,
+                   let obj = try? JSONSerialization.jsonObject(with: dataSlice) {
+                    onEvent?(topic, obj)
+                }
+                return
+            default:
+                break
+            }
+        }
+        if let packet = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] {
+            ingestEnvelope(packet)
+        }
+    }
+
     private func ingestEnvelope(_ packet: [String: Any]) {
         lastDataPlaneActivityAt = Date()
         guard let kind = packet["type"] as? String else { return }
@@ -940,9 +1276,20 @@ final class MobileDeviceChannelManager: ObservableObject {
     private var devicesByID: [String: RemoteDevice] = [:]
     private var currentAPI: RemoteAPI?
     private var topicListeners: [String: [UUID: (Any) -> Void]] = [:]
+    private var rawTopicListeners: [String: [UUID: (Data) -> Void]] = [:]
     private var stateListeners: [UUID: () -> Void] = [:]
 
     init() {
+        session.hasLegacyEventListener = { [weak self] topic in
+            guard let self else { return false }
+            return !(self.topicListeners[topic]?.isEmpty ?? true)
+        }
+        session.onRawEvent = { [weak self] topic, rawData in
+            guard let self, let listeners = self.rawTopicListeners[topic] else { return }
+            for handler in listeners.values {
+                handler(rawData)
+            }
+        }
         session.onEvent = { [weak self] topic, data in
             guard let self, let listeners = self.topicListeners[topic] else { return }
             for handler in listeners.values {
@@ -1033,9 +1380,36 @@ final class MobileDeviceChannelManager: ObservableObject {
         bucket.removeValue(forKey: token)
         if bucket.isEmpty {
             topicListeners.removeValue(forKey: topic)
-            session.unsubscribe(topics: [topic])
+            if rawTopicListeners[topic]?.isEmpty ?? true {
+                session.unsubscribe(topics: [topic])
+            }
         } else {
             topicListeners[topic] = bucket
+        }
+    }
+
+    /// Subscribes directly to the raw UTF-8 `"data"` JSON slice for `topic`,
+    /// bypassing `JSONSerialization` on `@MainActor`.
+    @discardableResult
+    func subscribeRaw(topic: String, handler: @escaping (Data) -> Void) -> UUID {
+        let token = UUID()
+        var bucket = rawTopicListeners[topic] ?? [:]
+        bucket[token] = handler
+        rawTopicListeners[topic] = bucket
+        session.subscribe(topics: [topic])
+        return token
+    }
+
+    func unsubscribeRaw(topic: String, token: UUID) {
+        guard var bucket = rawTopicListeners[topic] else { return }
+        bucket.removeValue(forKey: token)
+        if bucket.isEmpty {
+            rawTopicListeners.removeValue(forKey: topic)
+            if topicListeners[topic]?.isEmpty ?? true {
+                session.unsubscribe(topics: [topic])
+            }
+        } else {
+            rawTopicListeners[topic] = bucket
         }
     }
 
@@ -1067,7 +1441,7 @@ final class MobileDeviceChannelManager: ObservableObject {
         return try await session.callData(method: method, params: params)
     }
 
-    func callDecodable<T: Decodable>(
+    func callDecodable<T: Decodable & Sendable>(
         deviceID: String,
         method: String,
         params: [String: Any] = [:]
@@ -1075,18 +1449,34 @@ final class MobileDeviceChannelManager: ObservableObject {
         guard let data = try await callRPCData(deviceID: deviceID, method: method, params: params) else {
             return nil
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        return try await RemoteBackgroundJSONDecoder.decode(T.self, from: data)
     }
 
     private func syncPublishedState() {
-        activeDeviceID = session.deviceID
-        state = session.state
-        stage = session.stage
-        transport = session.transport
-        hostKeyFingerprint = session.hostKeyFingerprint
-        hostKeyMismatch = session.hostKeyMismatch
-        error = session.error
-        isP2PCircuitOpen = session.isP2PCircuitOpen
+        if activeDeviceID != session.deviceID {
+            activeDeviceID = session.deviceID
+        }
+        if state != session.state {
+            state = session.state
+        }
+        if stage != session.stage {
+            stage = session.stage
+        }
+        if transport != session.transport {
+            transport = session.transport
+        }
+        if hostKeyFingerprint != session.hostKeyFingerprint {
+            hostKeyFingerprint = session.hostKeyFingerprint
+        }
+        if hostKeyMismatch != session.hostKeyMismatch {
+            hostKeyMismatch = session.hostKeyMismatch
+        }
+        if error != session.error {
+            error = session.error
+        }
+        if isP2PCircuitOpen != session.isP2PCircuitOpen {
+            isP2PCircuitOpen = session.isP2PCircuitOpen
+        }
         for listener in stateListeners.values {
             listener()
         }

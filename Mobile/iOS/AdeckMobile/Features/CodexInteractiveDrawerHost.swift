@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -62,12 +63,22 @@ private protocol CodexDrawerHostControlling: AnyObject {
     func setOpen(_ open: Bool, animated: Bool)
 }
 
+/// Fine-grained observable visibility flag so `CodexSidebarDrawerView` freezes
+/// expensive O(H log H) archive/project grouping while completely off-screen,
+/// waking up on frame 0 before any open tap or interactive edge drag begins.
+@MainActor
+@Observable
+final class CodexDrawerVisibility {
+    var isVisible: Bool = false
+}
+
 /// Imperative, non-ObservableObject handle for opening and closing the left
 /// workspace drawer directly on CoreAnimation layers without re-evaluating
 /// SwiftUI view hierarchies.
 @MainActor
 final class CodexDrawerController {
     fileprivate weak var host: (any CodexDrawerHostControlling)?
+    let visibility = CodexDrawerVisibility()
 
     var isOpen: Bool {
         host?.isOpen ?? false
@@ -117,7 +128,8 @@ struct CodexInteractiveDrawerHost<MainContent: View, DrawerContent: View>: UIVie
     func makeUIViewController(context: Context) -> CodexInteractiveDrawerViewController<MainContent, DrawerContent> {
         let vc = CodexInteractiveDrawerViewController(
             mainRootView: main(),
-            drawerRootView: drawer()
+            drawerRootView: drawer(),
+            visibility: controller.visibility
         )
         vc.isGestureEnabled = isGestureEnabled
         vc.applyPreferredColorScheme(preferredColorScheme)
@@ -143,6 +155,7 @@ final class CodexInteractiveDrawerViewController<MainContent: View, DrawerConten
 {
     private let mainHost: UIHostingController<MainContent>
     private let drawerHost: UIHostingController<DrawerContent>
+    private let visibility: CodexDrawerVisibility
 
     private let scrimView = UIView()
     private let drawerWrapperView = UIView()
@@ -178,9 +191,14 @@ final class CodexInteractiveDrawerViewController<MainContent: View, DrawerConten
     private var pendingMainRootView: MainContent?
     private var pendingDrawerRootView: DrawerContent?
 
-    init(mainRootView: MainContent, drawerRootView: DrawerContent) {
+    init(
+        mainRootView: MainContent,
+        drawerRootView: DrawerContent,
+        visibility: CodexDrawerVisibility = CodexDrawerVisibility()
+    ) {
         self.mainHost = UIHostingController(rootView: mainRootView)
         self.drawerHost = UIHostingController(rootView: drawerRootView)
+        self.visibility = visibility
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -332,7 +350,21 @@ final class CodexInteractiveDrawerViewController<MainContent: View, DrawerConten
             return
         }
         mainHost.rootView = main
-        drawerHost.rootView = drawer
+        if isOpen || activeAnimator != nil || !drawerWrapperView.isHidden {
+            pendingDrawerRootView = nil
+            drawerHost.rootView = drawer
+        } else {
+            // Keep the off-screen closed drawer frozen so 120ms streaming snapshots
+            // never re-evaluate sidebar history/project grouping.
+            pendingDrawerRootView = drawer
+        }
+    }
+
+    private func flushPendingDrawerContentIfNeeded() {
+        if let pendingDrawer = pendingDrawerRootView {
+            pendingDrawerRootView = nil
+            drawerHost.rootView = pendingDrawer
+        }
     }
 
     private func flushPendingContentIfNeeded() {
@@ -340,9 +372,8 @@ final class CodexInteractiveDrawerViewController<MainContent: View, DrawerConten
             pendingMainRootView = nil
             mainHost.rootView = pendingMain
         }
-        if let pendingDrawer = pendingDrawerRootView {
-            pendingDrawerRootView = nil
-            drawerHost.rootView = pendingDrawer
+        if isOpen || activeAnimator != nil || !drawerWrapperView.isHidden {
+            flushPendingDrawerContentIfNeeded()
         }
     }
 
@@ -491,9 +522,14 @@ final class CodexInteractiveDrawerViewController<MainContent: View, DrawerConten
     // MARK: - CoreAnimation Layer Updates
 
     private func prepareVisibleForTransition() {
+        if !visibility.isVisible {
+            visibility.isVisible = true
+        }
+        flushPendingDrawerContentIfNeeded()
         drawerWrapperView.isHidden = false
         scrimView.isHidden = false
         scrimView.isUserInteractionEnabled = true
+        drawerHost.view.layoutIfNeeded()
     }
 
     private func applyOffset(_ offset: CGFloat) {
@@ -511,6 +547,9 @@ final class CodexInteractiveDrawerViewController<MainContent: View, DrawerConten
         scrimView.isUserInteractionEnabled = isOpen
         mainHost.view.accessibilityElementsHidden = isOpen
         drawerWrapperView.accessibilityElementsHidden = !isOpen
+        if visibility.isVisible != isOpen {
+            visibility.isVisible = isOpen
+        }
     }
 
     @discardableResult

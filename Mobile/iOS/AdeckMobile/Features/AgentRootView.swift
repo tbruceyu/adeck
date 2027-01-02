@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -6,9 +7,18 @@ enum AgentImageAttachmentProcessor {
     static let maximumDimension: CGFloat = 1_600
     static let maximumByteCount = 200_000
 
+    /// Downsamples directly via `CGImageSourceCreateThumbnailAtIndex` to avoid
+    /// allocating a full-resolution RGBA bitmap (e.g., ~48 MB for a 12 MP photo)
+    /// while preserving EXIF orientation cleanly.
     static func process(_ sourceData: Data) throws -> RemoteAgentAttachment {
-        guard let source = UIImage(data: sourceData) else { throw ProcessingError.invalidImage }
-        var image = resized(source, maximumDimension: maximumDimension)
+        var image: UIImage
+        if let downsampled = downsampleFromData(sourceData, maximumDimension: maximumDimension) {
+            image = flattenOpaqueIfNeeded(downsampled)
+        } else if let source = UIImage(data: sourceData) {
+            image = resized(source, maximumDimension: maximumDimension)
+        } else {
+            throw ProcessingError.invalidImage
+        }
 
         for _ in 0..<10 {
             if let data = compressed(image), data.count <= maximumByteCount {
@@ -19,6 +29,62 @@ enum AgentImageAttachmentProcessor {
             image = resized(image, maximumDimension: nextDimension)
         }
         throw ProcessingError.couldNotCompress
+    }
+
+    /// Encodes, compresses, and pre-decodes a `UIImage` (camera / paste / annotation)
+    /// completely off `@MainActor` so the UI never hitches on JPEG compression.
+    static func processUIImage(_ image: UIImage) async throws -> (attachment: RemoteAgentAttachment, preview: UIImage) {
+        try await Task.detached(priority: .userInitiated) {
+            guard let rawData = image.jpegData(compressionQuality: 0.9) ?? image.pngData() else {
+                throw ProcessingError.invalidImage
+            }
+            let processed = try process(rawData)
+            let decoded = downsampleFromData(processed.data, maximumDimension: 640)
+                ?? UIImage(data: processed.data)
+                ?? image
+            let preview = decoded.preparingForDisplay() ?? decoded
+            return (processed, preview)
+        }.value
+    }
+
+    /// Processes raw image `Data` and returns a pre-decoded preview image off `@MainActor`.
+    static func processDataWithPreview(_ sourceData: Data) async throws -> (attachment: RemoteAgentAttachment, preview: UIImage) {
+        try await Task.detached(priority: .userInitiated) {
+            let processed = try process(sourceData)
+            guard let decoded = downsampleFromData(processed.data, maximumDimension: 640)
+                ?? UIImage(data: processed.data) else {
+                throw ProcessingError.invalidImage
+            }
+            let preview = decoded.preparingForDisplay() ?? decoded
+            return (processed, preview)
+        }.value
+    }
+
+    private static func downsampleFromData(_ data: Data, maximumDimension: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary
+        ) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: false,
+            kCGImageSourceThumbnailMaxPixelSize: max(64, Int(maximumDimension.rounded())),
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
+    }
+
+    private static func flattenOpaqueIfNeeded(_ image: UIImage) -> UIImage {
+        guard let alpha = image.cgImage?.alphaInfo else { return image }
+        switch alpha {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return image
+        default:
+            return resized(image, maximumDimension: max(image.size.width, image.size.height))
+        }
     }
 
     private static func compressed(_ image: UIImage) -> Data? {

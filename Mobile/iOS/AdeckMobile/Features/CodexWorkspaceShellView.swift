@@ -432,6 +432,7 @@ struct CodexWorkspaceShellView: View {
         } drawer: {
             CodexSidebarDrawerView(
                 store: store,
+                drawerVisibility: drawerController.visibility,
                 selectedAgentID: selectedAgentID,
                 isBotCanvasActive: isBotCanvasActive,
                 preferredLaunchCwd: preferredLaunchCwd,
@@ -1095,6 +1096,12 @@ private struct PendingMobileSubmission {
     let deliveryMode: String?
 }
 
+private struct LocalConversationClearGuard: Equatable {
+    let preClearGeneration: Int
+    let preClearResumableID: String?
+    let expiresAt: Date
+}
+
 private struct CodexThreadDetailView: View {
     @ObservedObject var store: MobileStore
     @ObservedObject private var observer: MobileAgentObserver
@@ -1130,6 +1137,7 @@ private struct CodexThreadDetailView: View {
     @State private var failedAutoLoadBeforeIndex: Int?
     @State private var cancelPrependAnchorToken: UInt64 = 0
     @State private var presentation: AgentDetailPresentationState
+    @State private var localClearGuard: LocalConversationClearGuard?
 
     @ObservedObject private var followUpStore = CodexMobileFollowUpStore.shared
 
@@ -1141,9 +1149,7 @@ private struct CodexThreadDetailView: View {
     @State private var actionError: String?
     @State private var actionNotice: String?
     @State private var noticeDismissTask: Task<Void, Never>?
-    @State private var draftText = ""
-    @State private var caretUTF16: Int = 0
-    @State private var requestedCaretUTF16: Int?
+    @State private var draftController = CodexComposerDraftController()
     @State private var scrollToBottomTrigger: UInt64 = 0
     @State private var scrollToEntryID: String?
     @State private var scrollToEntryTrigger: UInt64 = 0
@@ -1155,7 +1161,7 @@ private struct CodexThreadDetailView: View {
     let searchActivationToken: UInt64
     @State private var postSendRefreshToken: UInt64 = 0
     @State private var pendingSubmissions: [String: PendingMobileSubmission] = [:]
-    @StateObject private var responseStreamReveal = MobileResponseStreamRevealController()
+    @State private var responseStreamReveal = MobileResponseStreamRevealController()
     @State private var dictationToken: UUID?
     @State private var selectedSkill: RemoteAgentSkill?
     @State private var showingSkills = false
@@ -1168,12 +1174,12 @@ private struct CodexThreadDetailView: View {
     @State private var annotatingAttachment: CodexMobileComposerAttachment?
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @StateObject private var attachmentCoordinator = MobileComposerAttachmentCoordinator()
-    @State private var activeTrigger: CodexMobileTrigger?
     @State private var workspaceFiles: [String] = []
     @State private var workspaceFilesLoadedKey: String?
     @State private var workspaceFilesTask: Task<Void, Never>?
     @State private var mentionableBots: [CodexMobileBotMention]
     @State private var botProfilesRefreshTask: Task<Void, Never>?
+    @State private var lastBotProfilesRefreshAt: Date?
     @State private var historyNavigator = CodexMobileHistoryNavigator()
     @State private var followUpHandlerToken: UUID?
     @State private var followUpHandlerDeviceID: String?
@@ -1197,7 +1203,6 @@ private struct CodexThreadDetailView: View {
     @State private var resolvingPromptIDs: Set<String> = []
     @State private var submittingPendingQuestionID: String?
     @State private var submittedPendingQuestionID: String?
-    @State private var composerFocused = false
     @State private var suppressBackgroundDismissUntil: Date = .distantPast
 
     init(
@@ -1255,8 +1260,22 @@ private struct CodexThreadDetailView: View {
         _mentionableBots = State(initialValue: initialBots)
 
         if let initialAgent {
-            _draftText = State(initialValue: store.agents.draft(for: initialAgent))
-            if let cachedState = store.agents.cachedTimelineState(
+            _draftController = State(
+                initialValue: CodexComposerDraftController(
+                    initialText: store.agents.draft(for: initialAgent)
+                )
+            )
+            let isFreshlyCleared = initialAgent.isConversationCleared
+                && initialAgent.resumableSessionID == nil
+                && (initialAgent.transcript_path?.isEmpty != false)
+            if isFreshlyCleared {
+                _timelineState = State(initialValue: AgentThreadTimelineState(
+                    initialDetail: nil,
+                    liveAgent: initialAgent,
+                    isDisconnected: initialPresentation.isDisconnected
+                ))
+                _hasHydratedDiskCache = State(initialValue: true)
+            } else if let cachedState = store.agents.cachedTimelineState(
                 deviceID: initialAgent.device_id,
                 sessionID: initialAgent.session_id
             ) {
@@ -1281,8 +1300,32 @@ private struct CodexThreadDetailView: View {
         }
     }
 
-    private var liveAgent: RemoteAgent? { observer.agents.first { $0.id == agentID } }
+    private var liveAgent: RemoteAgent? { observer.agent(id: agentID) }
     private var agent: RemoteAgent? { presentation.displayedAgent }
+
+    // Non-body proxies into the isolated `@Observable` draft controller.
+    // Never read these inside `CodexThreadDetailView.body` so keystrokes and
+    // caret movements invalidate ONLY `CodexThreadComposerHost`.
+    private var draftText: String {
+        get { draftController.text }
+        nonmutating set { draftController.text = newValue }
+    }
+    private var caretUTF16: Int {
+        get { draftController.caretUTF16 }
+        nonmutating set { draftController.caretUTF16 = newValue }
+    }
+    private var requestedCaretUTF16: Int? {
+        get { draftController.requestedCaretUTF16 }
+        nonmutating set { draftController.requestedCaretUTF16 = newValue }
+    }
+    private var activeTrigger: CodexMobileTrigger? {
+        get { draftController.activeTrigger }
+        nonmutating set { draftController.activeTrigger = newValue }
+    }
+    private var composerFocused: Bool {
+        get { draftController.isFocused }
+        nonmutating set { draftController.isFocused = newValue }
+    }
     private var isDisconnected: Bool { presentation.isDisconnected }
     private var isSocketOffline: Bool { !observer.connected }
     private var isEffectivelyOffline: Bool { isDisconnected || isSocketOffline }
@@ -1394,8 +1437,11 @@ private struct CodexThreadDetailView: View {
             ?? .defaultMode
     }
 
-    private func inlineCompletions(for agent: RemoteAgent) -> (header: String, items: [CodexMobileCompletionItem]) {
-        guard let trigger = activeTrigger else { return ("", []) }
+    private func inlineCompletions(
+        for agent: RemoteAgent,
+        trigger: CodexMobileTrigger? = nil
+    ) -> (header: String, items: [CodexMobileCompletionItem]) {
+        guard let trigger = trigger ?? activeTrigger else { return ("", []) }
         let caps = composerCapabilities(for: agent)
         switch trigger {
         case .fileMention(_, let query):
@@ -1657,21 +1703,16 @@ private struct CodexThreadDetailView: View {
             if let agent, let sourceImage = target.previewImage {
                 ImagePinAnnotatorView(sourceImage: sourceImage) { annotatedImage, items in
                     Task {
-                        if let jpegData = annotatedImage.jpegData(compressionQuality: 0.9) {
-                            do {
-                                let processed = try await Task.detached(priority: .userInitiated) {
-                                    try AgentImageAttachmentProcessor.process(jpegData)
-                                }.value
-                                let preview = UIImage(data: processed.data) ?? annotatedImage
-                                attachmentCoordinator.updateAnnotation(
-                                    id: target.id,
-                                    attachment: processed,
-                                    previewImage: preview,
-                                    prompt: "annotated"
-                                )
-                            } catch {
-                                self.actionError = String(localized: "The annotated image could not be compressed.")
-                            }
+                        do {
+                            let result = try await AgentImageAttachmentProcessor.processUIImage(annotatedImage)
+                            attachmentCoordinator.updateAnnotation(
+                                id: target.id,
+                                attachment: result.attachment,
+                                previewImage: result.preview,
+                                prompt: "annotated"
+                            )
+                        } catch {
+                            self.actionError = String(localized: "The annotated image could not be compressed.")
                         }
                         let updated = MobileImageAnnotationPromptFormatter.appendingNotes(
                             items,
@@ -1827,12 +1868,6 @@ private struct CodexThreadDetailView: View {
             selectedPhotos = []
             Task { await loadAttachments(from: picked) }
         }
-        .onChange(of: draftText) { _, newValue in
-            updateInlineTrigger(text: newValue, caret: caretUTF16)
-        }
-        .onChange(of: caretUTF16) { _, newCaret in
-            updateInlineTrigger(text: draftText, caret: newCaret)
-        }
         .onChange(of: observer.lastSettledOptimisticID) { _, settledID in
             guard let settledID,
                   let displayed = presentation.displayedAgent,
@@ -1852,16 +1887,52 @@ private struct CodexThreadDetailView: View {
             )
         }
         .onChange(of: liveAgent, initial: true) { _, newAgent in
+            let previousAgent = presentation.displayedAgent
+            if let newAgent, let guardState = localClearGuard {
+                let isStillStalePreClearSnapshot = Date() < guardState.expiresAt
+                    && !newAgent.isConversationCleared
+                    && newAgent.effectiveConversationGeneration <= guardState.preClearGeneration
+                    && newAgent.resumableSessionID == guardState.preClearResumableID
+                if isStillStalePreClearSnapshot {
+                    return
+                }
+                localClearGuard = nil
+            }
+            let switchedConversation = newAgent.map {
+                AgentThreadTimelineState.didSwitchConversation(from: previousAgent, to: $0)
+            } ?? false
             presentation.reconcile(liveAgent: newAgent)
             if newAgent != nil {
                 resumeResetTask?.cancel()
                 resumeResetTask = nil
                 isResumingArchived = false
             }
-            timelineState.reconcile(
-                liveAgent: presentation.displayedAgent,
-                isDisconnected: presentation.isDisconnected
-            )
+            if switchedConversation, let newAgent {
+                detailLoadTask?.cancel()
+                detailLoadTask = nil
+                detailLoadDirty = false
+                olderTurnsLoadTask?.cancel()
+                olderTurnsLoadTask = nil
+                loadingOlderTurns = false
+                failedAutoLoadBeforeIndex = nil
+                initialDetailRetryCount = 0
+                hasHydratedDiskCache = true
+                pendingSubmissions.removeAll()
+                observer.clearCachedConversationState(
+                    deviceID: newAgent.device_id,
+                    sessionID: newAgent.session_id
+                )
+                timelineState.resetForConversationClear(
+                    liveAgent: presentation.displayedAgent,
+                    isDisconnected: presentation.isDisconnected
+                )
+                syncResponseStreamReveal(seedOnly: true)
+            } else {
+                timelineState.reconcile(
+                    liveAgent: presentation.displayedAgent,
+                    isDisconnected: presentation.isDisconnected
+                )
+            }
             if let displayed = presentation.displayedAgent {
                 observer.cacheTimelineState(
                     timelineState,
@@ -1885,14 +1956,6 @@ private struct CodexThreadDetailView: View {
     }
 
     // MARK: - Thread Header & Empty State Helpers
-
-    private struct RenderedThreadDisplayItem: Identifiable, Equatable {
-        let entry: RenderedThreadEntry
-        let displayMarkdownOverride: String?
-        let isRevealing: Bool
-
-        var id: String { entry.id }
-    }
 
     private func streamSessionIdentity(for agent: RemoteAgent? = nil) -> String? {
         guard let target = agent ?? self.agent else { return nil }
@@ -1922,32 +1985,12 @@ private struct CodexThreadDetailView: View {
             && canFetchRemoteDetail
             && !timelineState.entries.isEmpty
         let resolvedWorkingDir = timelineState.workingDirectory ?? agent.cwd
-        let activeRevealID = responseStreamReveal.activeReveal?.blockID
-        let displayItems: [RenderedThreadDisplayItem] = timelineState.entries.map { entry in
-            if let activeRevealID,
-               entry.id == activeRevealID,
-               case .assistantMessage(let fullText, _, _, _) = entry.kind {
-                let slice = responseStreamReveal.displayMarkdown(for: entry.id, fullText: fullText)
-                return RenderedThreadDisplayItem(
-                    entry: entry,
-                    displayMarkdownOverride: slice.isRevealing ? slice.markdown : nil,
-                    isRevealing: slice.isRevealing
-                )
-            }
-            return RenderedThreadDisplayItem(
-                entry: entry,
-                displayMarkdownOverride: nil,
-                isRevealing: false
-            )
-        }
-        let combinedRevision = timelineState.entriesRevision
-            ^ (responseStreamReveal.revealRevision &* 0x9e37_79b9_7f4a_7c15)
 
         return VirtualizedTranscriptCollectionView(
-            sessionKey: "\(agent.device_id)::\(agent.session_id)",
-            items: displayItems,
-            itemsRevision: combinedRevision,
-            contentFingerprint: "\(resolvedWorkingDir ?? "")::\(timelineState.sessionDiffLookup.fingerprint)::\(activeFocusedMatchEntryID ?? "")",
+            sessionKey: "\(agent.device_id)::\(agent.session_id)::\(agent.effectiveConversationGeneration)",
+            items: timelineState.entries,
+            itemsRevision: timelineState.entriesRevision,
+            contentFingerprint: "\(resolvedWorkingDir ?? "")::\(activeFocusedMatchEntryID ?? "")",
             scrollToBottomTrigger: scrollToBottomTrigger,
             scrollToItemID: scrollToEntryID,
             scrollToItemTrigger: scrollToEntryTrigger,
@@ -1959,6 +2002,29 @@ private struct CodexThreadDetailView: View {
             showsHeader: showsLoadEarlierHeader,
             headerFingerprint: "\(loadingOlderTurns):\(timelineState.remainingEarlierTurnCount)",
             isScrollLocked: isScrollLocked,
+            isActivelyStreaming: responseStreamReveal.activeBlockID != nil,
+            reuseClassKey: { entry in
+                switch entry.kind {
+                case .userPrompt, .optimisticUserPrompt: return 0
+                case .assistantMessage: return 1
+                case .toolGroup: return 2
+                case .changedFiles: return 3
+                case .taskChecklist: return 4
+                case .pendingReply, .liveActivity: return 5
+                }
+            },
+            contextMenuPayload: { entry in
+                switch entry.kind {
+                case .userPrompt(let text):
+                    return TranscriptContextMenuPayload(copyText: text, isMarkdown: false)
+                case .optimisticUserPrompt(_, let text, _, _, _):
+                    return TranscriptContextMenuPayload(copyText: text, isMarkdown: false)
+                case .assistantMessage(let text, _, _, _):
+                    return TranscriptContextMenuPayload(copyText: text, isMarkdown: true)
+                case .toolGroup, .changedFiles, .taskChecklist, .pendingReply, .liveActivity:
+                    return nil
+                }
+            },
             onLoadEarlier: {
                 if timelineState.committedDetail == nil {
                     cancelPrependAnchorToken &+= 1
@@ -1979,14 +2045,14 @@ private struct CodexThreadDetailView: View {
             emptyContent: {
                 emptyThreadPlaceholder(for: agent)
             },
-            rowContent: { item in
+            rowContent: { entry in
                 CodexThreadEntryRow(
-                    entry: item.entry,
-                    displayMarkdownOverride: item.displayMarkdownOverride,
-                    isRevealing: item.isRevealing,
+                    entry: entry,
+                    streamReveal: responseStreamReveal,
+                    enableInPlaceMenu: false,
                     workingDirectory: resolvedWorkingDir,
                     diffLookup: timelineState.sessionDiffLookup,
-                    suppressedFilePaths: timelineState.changedPathKeys(forTurnID: item.entry.turnID),
+                    suppressedFilePaths: timelineState.changedPathKeys(forTurnID: entry.turnID),
                     onOpenFile: { path in
                         openFileOrImageLightbox(path, deviceID: agent.device_id)
                     },
@@ -2020,15 +2086,15 @@ private struct CodexThreadDetailView: View {
                     }
                 )
                 .equatable()
-                .padding(item.id == activeFocusedMatchEntryID ? 6 : 0)
+                .padding(entry.id == activeFocusedMatchEntryID ? 6 : 0)
                 .background(
-                    item.id == activeFocusedMatchEntryID
+                    entry.id == activeFocusedMatchEntryID
                         ? RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(Theme.accent.opacity(0.08))
                         : nil
                 )
                 .overlay(
-                    item.id == activeFocusedMatchEntryID
+                    entry.id == activeFocusedMatchEntryID
                         ? RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(Theme.accent.opacity(0.45), lineWidth: 1.2)
                         : nil
@@ -2833,12 +2899,14 @@ private struct CodexThreadDetailView: View {
                 }
             }
 
-            let completion = inlineCompletions(for: agent)
             let caps = composerCapabilities(for: agent)
             let history = followUpStore.history(
                 deviceID: agent.device_id,
                 sessionID: agent.session_id
             )
+            let completionSourceSig = "\(agent.id)|\(mentionableBots.count)|\(workspaceFiles.count)|\(availableSkills.count)"
+            let hasBlockingUploads = attachmentCoordinator.hasInFlightUploads || attachmentCoordinator.hasFailedUploads
+            let hasAttachments = !attachmentCoordinator.attachments.isEmpty
 
             let isComposerRunning: Bool = switch savedSessionMode {
             case .live:
@@ -2863,30 +2931,36 @@ private struct CodexThreadDetailView: View {
                 String(localized: "Saved session (read-only)")
             }
 
-            CodexComposerView(
-                text: draftBinding(agent),
+            CodexThreadComposerHost(
+                draftController: draftController,
+                savedSessionMode: savedSessionMode,
+                isSocketOffline: isSocketOffline,
+                hasBlockingUploads: hasBlockingUploads,
+                hasAttachments: hasAttachments,
                 placeholder: composerPlaceholder,
-                isFocused: $composerFocused,
                 isEffectivelyOffline: isComposerOfflineMode,
-                isSending: false,
                 isAgentRunning: isComposerRunning,
                 isStopping: interrupting,
-                canSend: canSend(agent),
-                supportsAttachments: true,
                 isLoadingAttachment: attachmentCoordinator.isPreparing,
                 selectedSkill: selectedSkill,
                 attachments: attachmentCoordinator.attachments,
                 transferSummary: attachmentCoordinator.transferSummary,
-                completionHeader: completion.header,
-                completionItems: completion.items,
+                completionSourceSignature: completionSourceSig,
+                resolveCompletions: { trigger in
+                    inlineCompletions(for: agent, trigger: trigger)
+                },
                 supportsBotMentions: !mentionableBots.isEmpty,
                 recentPrompts: history,
                 isDictationListening: dictation.isListening,
                 sendAccessibilityLabel: savedSessionMode == .autoResumeOnPrompt(isResuming: false)
                     ? "Send and resume session"
                     : nil,
-                caretUTF16: $caretUTF16,
-                requestedCaretUTF16: $requestedCaretUTF16,
+                onDraftChanged: { value in
+                    observer.setDraft(value, for: agent)
+                },
+                onTextOrCaretChanged: { text, caret in
+                    updateInlineTrigger(text: text, caret: caret)
+                },
                 onRemoveSkill: { selectedSkill = nil },
                 onOpenSkills: { showingSkills = true },
                 onOpenSlashCommands: { showingCommands = true },
@@ -2911,7 +2985,7 @@ private struct CodexThreadDetailView: View {
                     acceptInlineCompletion(item, for: agent)
                 },
                 onDismissCompletion: {
-                    activeTrigger = nil
+                    draftController.clearTrigger()
                 },
                 onPreviewAttachment: { target in
                     if target.isImage && target.previewImage != nil {
@@ -3070,6 +3144,22 @@ private struct CodexThreadDetailView: View {
         return "\(agent.device_id)::\(agent.session_id)"
     }
 
+    /// O(1) edge+length signature avoiding full multi-KB FNV-1a scans of
+    /// `last_user_prompt` / `last_assistant_message` on every SwiftUI `body` pass.
+    private static func fastEdgeSignature(_ text: String) -> String {
+        let utf8 = text.utf8
+        let count = utf8.count
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325 ^ UInt64(count)
+        let prime: UInt64 = 0x0000_0100_0000_01b3
+        let head = utf8.prefix(128)
+        for b in head { h ^= UInt64(b); h &*= prime }
+        if count > 128 {
+            let tail = utf8.suffix(128)
+            for b in tail { h ^= UInt64(b); h &*= prime }
+        }
+        return "\(count):\(String(h, radix: 16))"
+    }
+
     private var detailRefreshKey: String {
         guard let agent, canFetchRemoteDetail else { return "disconnected" }
         if isDisconnected {
@@ -3081,12 +3171,8 @@ private struct CodexThreadDetailView: View {
                 agent.transcript_path ?? "",
             ].joined(separator: "|")
         }
-        let promptHash = agent.last_user_prompt.map {
-            String(AgentThreadTimelineState.stableFNV1a64($0), radix: 16)
-        } ?? ""
-        let replyHash = agent.last_assistant_message.map {
-            String(AgentThreadTimelineState.stableFNV1a64($0), radix: 16)
-        } ?? ""
+        let promptHash = agent.last_user_prompt.map(Self.fastEdgeSignature) ?? ""
+        let replyHash = agent.last_assistant_message.map(Self.fastEdgeSignature) ?? ""
         return [
             agent.device_id,
             agent.session_id,
@@ -3094,6 +3180,11 @@ private struct CodexThreadDetailView: View {
             agent.last_activity,
             String(agent.conversationMessages.count),
             agent.current_tool ?? "",
+            agent.hook_session_id ?? "",
+            agent.provider_session_id ?? "",
+            agent.transcript_path ?? "",
+            String(agent.effectiveConversationGeneration),
+            agent.isConversationCleared ? "1" : "0",
             promptHash,
             replyHash,
             String(postSendRefreshToken),
@@ -3182,6 +3273,14 @@ private struct CodexThreadDetailView: View {
     @discardableResult
     private func loadExecutionDetail(forceFetch: Bool = false) async -> Bool {
         guard let api = store.api, let agent, canFetchRemoteDetail else { return false }
+        let isFreshlyCleared = agent.isConversationCleared
+            && agent.resumableSessionID == nil
+            && (agent.transcript_path?.isEmpty != false)
+        if isFreshlyCleared {
+            hasHydratedDiskCache = true
+            detailLoadFailed = false
+            return true
+        }
         if timelineState.committedDetail == nil && !hasHydratedDiskCache {
             await hydrateDetailFromDiskCacheIfNeeded()
         }
@@ -3479,16 +3578,15 @@ private struct CodexThreadDetailView: View {
 
     private func updateInlineTrigger(text: String, caret: Int) {
         guard let agent else {
-            activeTrigger = nil
+            draftController.clearTrigger()
             return
         }
         let caps = composerCapabilities(for: agent)
-        let detected = CodexMobileTriggerParser.detect(
-            in: text,
-            caretUTF16: caret,
+        let (_, detected) = draftController.syncTriggerIfNeeded(
+            text: text,
+            caret: caret,
             skillPrefix: caps.skillPrefix
         )
-        activeTrigger = detected
         if case .fileMention = detected {
             ensureBotProfilesLoaded(for: agent)
             ensureWorkspaceFilesLoaded(for: agent)
@@ -3515,8 +3613,15 @@ private struct CodexThreadDetailView: View {
         guard !isComposerOfflineMode,
               store.bots.selectedDeviceID == agent.device_id,
               store.bots.availability != .unsupported else { return }
-        botProfilesRefreshTask?.cancel()
+        if botProfilesRefreshTask != nil { return }
+        if let last = lastBotProfilesRefreshAt,
+           Date().timeIntervalSince(last) < 30,
+           !mentionableBots.isEmpty {
+            return
+        }
+        lastBotProfilesRefreshAt = Date()
         botProfilesRefreshTask = Task {
+            defer { botProfilesRefreshTask = nil }
             await store.bots.refreshBotProfiles()
             guard !Task.isCancelled else { return }
             syncMentionableBots(deviceID: agent.device_id)
@@ -3965,6 +4070,50 @@ private struct CodexThreadDetailView: View {
                         showNotice(String(localized: "Unsent draft in terminal — staged safely on Mac."))
                     } else {
                         showNotice(String(localized: "Queued on Mac — will send automatically when ready."))
+                    }
+                    postSendRefreshToken &+= 1
+                    return
+                }
+                if AgentThreadTimelineState.isConversationResetCommand(submission.value) {
+                    let preClear = presentation.displayedAgent ?? targetAgent
+                    localClearGuard = LocalConversationClearGuard(
+                        preClearGeneration: preClear.effectiveConversationGeneration,
+                        preClearResumableID: preClear.resumableSessionID,
+                        expiresAt: Date().addingTimeInterval(3.0)
+                    )
+                    detailLoadTask?.cancel()
+                    detailLoadTask = nil
+                    detailLoadDirty = false
+                    olderTurnsLoadTask?.cancel()
+                    olderTurnsLoadTask = nil
+                    loadingOlderTurns = false
+                    failedAutoLoadBeforeIndex = nil
+                    initialDetailRetryCount = 0
+                    hasHydratedDiskCache = true
+                    pendingSubmissions.removeAll()
+                    presentation.clearDisplayedConversationFields()
+                    observer.clearCachedConversationState(
+                        deviceID: agent.device_id,
+                        sessionID: agent.session_id
+                    )
+                    timelineState.resetForConversationClear(
+                        liveAgent: presentation.displayedAgent,
+                        isDisconnected: isDisconnected
+                    )
+                    syncResponseStreamReveal(seedOnly: true)
+                    if let displayed = presentation.displayedAgent {
+                        observer.cacheTimelineState(
+                            timelineState,
+                            deviceID: displayed.device_id,
+                            sessionID: displayed.session_id
+                        )
+                    }
+                    if autoFlushedItem != nil {
+                        observer.noteFollowUpFlushCompleted(
+                            deviceID: agent.device_id,
+                            sessionID: agent.session_id,
+                            outcome: .sent
+                        )
                     }
                     postSendRefreshToken &+= 1
                     return
@@ -4887,6 +5036,8 @@ private struct CodexNewThreadCanvasView: View {
     @State private var workspaceFilesTask: Task<Void, Never>?
     @State private var mentionableBots: [CodexMobileBotMention]
     @State private var botProfilesRefreshTask: Task<Void, Never>?
+    @State private var lastBotProfilesRefreshAt: Date?
+    @State private var lastInlineTriggerInputKey = ""
     @State private var historyNavigator = CodexMobileHistoryNavigator()
     @State private var dictationToken: UUID?
     @State private var composerFocused = false
@@ -5594,21 +5745,16 @@ private struct CodexNewThreadCanvasView: View {
             if let sourceImage = target.previewImage {
                 ImagePinAnnotatorView(sourceImage: sourceImage) { annotatedImage, items in
                     Task {
-                        if let jpegData = annotatedImage.jpegData(compressionQuality: 0.9) {
-                            do {
-                                let processed = try await Task.detached(priority: .userInitiated) {
-                                    try AgentImageAttachmentProcessor.process(jpegData)
-                                }.value
-                                let preview = UIImage(data: processed.data) ?? annotatedImage
-                                attachmentCoordinator.updateAnnotation(
-                                    id: target.id,
-                                    attachment: processed,
-                                    previewImage: preview,
-                                    prompt: "annotated"
-                                )
-                            } catch {
-                                self.launchError = String(localized: "The annotated image could not be compressed.")
-                            }
+                        do {
+                            let result = try await AgentImageAttachmentProcessor.processUIImage(annotatedImage)
+                            attachmentCoordinator.updateAnnotation(
+                                id: target.id,
+                                attachment: result.attachment,
+                                previewImage: result.preview,
+                                prompt: "annotated"
+                            )
+                        } catch {
+                            self.launchError = String(localized: "The annotated image could not be compressed.")
                         }
                         taskText = MobileImageAnnotationPromptFormatter.appendingNotes(
                             items,
@@ -6180,12 +6326,17 @@ private struct CodexNewThreadCanvasView: View {
     // MARK: - Composer Attachments, Inline Triggers & History
 
     private func updateInlineTrigger(text: String, caret: Int) {
+        let inputKey = "\(caret)|\(text.utf8.count)|\(text)"
+        guard inputKey != lastInlineTriggerInputKey else { return }
+        lastInlineTriggerInputKey = inputKey
         let detected = CodexMobileTriggerParser.detect(
             in: text,
             caretUTF16: caret,
             skillPrefix: composerCapabilities.skillPrefix
         )
-        activeTrigger = detected
+        if activeTrigger != detected {
+            activeTrigger = detected
+        }
         if case .fileMention = detected, let deviceID = store.selectedDeviceID {
             ensureBotProfilesLoaded(deviceID: deviceID)
             ensureWorkspaceFilesLoaded(deviceID: deviceID)
@@ -6211,8 +6362,15 @@ private struct CodexNewThreadCanvasView: View {
         syncMentionableBots(deviceID: deviceID)
         guard store.bots.selectedDeviceID == deviceID,
               store.bots.availability != .unsupported else { return }
-        botProfilesRefreshTask?.cancel()
+        if botProfilesRefreshTask != nil { return }
+        if let last = lastBotProfilesRefreshAt,
+           Date().timeIntervalSince(last) < 30,
+           !mentionableBots.isEmpty {
+            return
+        }
+        lastBotProfilesRefreshAt = Date()
         botProfilesRefreshTask = Task {
+            defer { botProfilesRefreshTask = nil }
             await store.bots.refreshBotProfiles()
             guard !Task.isCancelled else { return }
             syncMentionableBots(deviceID: deviceID)

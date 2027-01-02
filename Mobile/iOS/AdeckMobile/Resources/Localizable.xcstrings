@@ -4053,6 +4053,23 @@
         }
       }
     },
+    "Context Limit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Context Limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文上限"
+          }
+        }
+      }
+    },
     "Context Window": {
       "extractionState": "manual",
       "localizations": {
@@ -13302,6 +13319,38 @@
         }
       }
     },
+    "Show %lld more steps": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show %lld more steps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开其余 %lld 个步骤"
+          }
+        }
+      }
+    },
+    "Show full output": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show full output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示完整输出"
+          }
+        }
+      }
+    },
     "Show Git diff summary.": {
       "localizations": {
         "en": {
@@ -16204,6 +16253,23 @@
         }
       }
     },
+    "Token Usage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token Usage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token 用量"
+          }
+        }
+      }
+    },
     "Too many simultaneous uploads": {
       "extractionState": "manual",
       "localizations": {
@@ -17733,6 +17799,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "用户名全局唯一；如仅修改用户名，新密码留空即可。"
+          }
+        }
+      }
+    },
+    "image_annotator.tool.pin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记点"
           }
         }
       }

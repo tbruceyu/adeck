@@ -455,6 +455,7 @@ final class RemoteE2EEV2ClientSession {
 final class RemoteE2EESpliceClientChannel {
     var onReady: (() -> Void)?
     var onJSONMessage: (([String: Any]) -> Void)?
+    var onRawTextMessage: ((Data) -> Void)?
     var onBinaryMessage: ((Data) -> Void)?
     var onHostKeyMismatch: ((RemoteHostKeyMismatchInfo) -> Void)?
     var onClose: ((String) -> Void)?
@@ -780,9 +781,12 @@ final class RemoteE2EESpliceClientChannel {
         case .string(let ct):
             do {
                 let plaintext = try session.openText(ct)
-                if let data = plaintext.data(using: .utf8),
-                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    onJSONMessage?(obj)
+                if let data = plaintext.data(using: .utf8) {
+                    if let onRawTextMessage {
+                        onRawTextMessage(data)
+                    } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        onJSONMessage?(obj)
+                    }
                 }
             } catch {
                 if session.exceededDecryptFailures {

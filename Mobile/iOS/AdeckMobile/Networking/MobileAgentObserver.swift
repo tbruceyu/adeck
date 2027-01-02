@@ -10,13 +10,35 @@ final class MobileAgentObserver: ObservableObject {
     }
 
     @Published private(set) var agents: [RemoteAgent] = [] {
-        didSet { archivedSessionsCache.removeAll(keepingCapacity: true) }
+        didSet {
+            var nextByID: [String: RemoteAgent] = Dictionary(minimumCapacity: agents.count)
+            var nextIdentitySet: Set<String> = Set(minimumCapacity: agents.count)
+            for agent in agents {
+                nextByID[agent.id] = agent
+                nextIdentitySet.insert(
+                    "\(agent.device_id)|\(agent.session_id)|\(agent.hook_session_id ?? "")|\(agent.provider_session_id ?? "")|\(agent.transcript_path ?? "")"
+                )
+            }
+            agentsByID = nextByID
+            if nextIdentitySet != liveSessionIdentityKeys {
+                liveSessionIdentityKeys = nextIdentitySet
+                archivedSessionsCache.removeAll(keepingCapacity: true)
+            }
+        }
     }
     @Published private(set) var savedSessions: [SavedAgentSessionRecord] = [] {
-        didSet { archivedSessionsCache.removeAll(keepingCapacity: true) }
+        didSet {
+            if savedSessions != oldValue {
+                archivedSessionsCache.removeAll(keepingCapacity: true)
+            }
+        }
     }
     @Published private(set) var syncedHistoryByDevice: [String: [RemoteHistorySessionSummary]] = [:] {
-        didSet { archivedSessionsCache.removeAll(keepingCapacity: true) }
+        didSet {
+            if syncedHistoryByDevice != oldValue {
+                archivedSessionsCache.removeAll(keepingCapacity: true)
+            }
+        }
     }
     @Published private(set) var isSyncingHistory = false
     @Published private(set) var prompts: [RemoteAgentPrompt] = []
@@ -32,6 +54,14 @@ final class MobileAgentObserver: ObservableObject {
     /// view to advance its carried-over bubble from `.sending` to `.sent`.
     @Published private(set) var lastSettledOptimisticID: String?
 
+    /// O(1) lookup table synchronized with `agents` so thread detail views avoid
+    /// linear scans over `agents` on every render.
+    private(set) var agentsByID: [String: RemoteAgent] = [:]
+
+    func agent(id: String) -> RemoteAgent? {
+        agentsByID[id]
+    }
+
     var onUnauthorized: ((String) -> Void)?
     var deviceNameProvider: ((String) -> String)?
 
@@ -44,14 +74,14 @@ final class MobileAgentObserver: ObservableObject {
     private let socket = RemoteSocket()
     private var drafts: [String: String] = [:]
     private var stablePromptOrderBySession: [String: PromptOrderTrack] = [:]
-    private var executionDetailCache: [String: RemoteAgentExecutionDetail] = [:] {
-        didSet { archivedSessionsCache.removeAll(keepingCapacity: true) }
-    }
+    private var liveSessionIdentityKeys: Set<String> = []
+    private var executionDetailCache: [String: RemoteAgentExecutionDetail] = [:]
+    private var executionDetailFingerprintByKey: [String: String] = [:]
     private var executionDetailLastActivity: [String: String] = [:]
     private var executionDetailOrder: [String] = []
     private var archivedSessionsCache: [String: (deviceName: String, records: [SavedAgentSessionRecord])] = [:]
     private var timelineStateCache: [String: AgentThreadTimelineState] = [:]
-    private var serializedSendTails: [String: Task<Void, Never>] = [:]
+    private var serializedSendTails: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     private var followUpFlushGate = CodexMobileFollowUpFlushGate()
     private var followUpFlushTasks: [String: Task<Void, Never>] = [:]
     private var followUpFlushTargets: [String: Date] = [:]
@@ -62,6 +92,7 @@ final class MobileAgentObserver: ObservableObject {
     private var retryCount = 0
     private var socketOpened = false
     private var flushTask: Task<Void, Never>?
+    private var rawDecodeTask: Task<Void, Never>?
     private var offlineFlushTask: Task<Void, Never>?
     private var snapshotPersistTasks: [String: Task<Void, Never>] = [:]
     private var detailPersistTasks: [String: Task<Void, Never>] = [:]
@@ -88,7 +119,9 @@ final class MobileAgentObserver: ObservableObject {
     private var legacyWatchedDeviceIDs: [String] = []
     private var snapshots: [String: RemoteAgentDeviceSnapshot] = [:]
     private var pendingSnapshots: [String: RemoteAgentDeviceSnapshot] = [:]
+    private var pendingRawSnapshots: [String: (data: Data, fallbackDeviceID: String)] = [:]
     private var awaitingFreshSnapshotDevices: Set<String> = []
+    private var hydratedSavedSessionsDevices: Set<String> = []
     private var draftStore: MobileDraftStore?
     private var offlineQueue: MobileOfflineMessageQueue?
     private var attentionInbox: MobileAttentionInboxStore?
@@ -114,6 +147,13 @@ final class MobileAgentObserver: ObservableObject {
         self.attentionInbox = attentionInbox
         self.quickCommands = quickCommands
         self.sessionCache = sessionCache
+    }
+
+    func ingestHistorySummariesForTesting(
+        _ summaries: [RemoteHistorySessionSummary],
+        deviceID: String
+    ) {
+        syncedHistoryByDevice[deviceID] = summaries
     }
 
     /// Archived / historical sessions for `deviceID` that are NOT currently in the live `agents` list,
@@ -313,6 +353,8 @@ final class MobileAgentObserver: ObservableObject {
             hook_session_id: p.hook_session_id,
             provider_session_id: mergedProviderSID,
             transcript_path: mergedTranscript,
+            conversation_generation: p.conversation_generation,
+            conversation_cleared: p.conversation_cleared,
             pending_launch: p.pending_launch
         )
         return SavedAgentSessionRecord(
@@ -626,6 +668,25 @@ final class MobileAgentObserver: ObservableObject {
         timelineStateCache["\(deviceID)::\(sessionID)"]
     }
 
+    /// Purges all L1 and L2 cached conversation detail/timeline entries for a
+    /// live surface whose conversation was cleared or switched in place (`/clear`,
+    /// `/new`, `/resume`) so stale turns cannot be resurrected.
+    func clearCachedConversationState(deviceID: String, sessionID: String) {
+        let key = "\(deviceID)::\(sessionID)"
+        detailPersistTasks.removeValue(forKey: key)?.cancel()
+        executionDetailCache.removeValue(forKey: key)
+        executionDetailLastActivity.removeValue(forKey: key)
+        timelineStateCache.removeValue(forKey: key)
+        executionDetailOrder.removeAll { $0 == key }
+        cachedDetailSessionIDsByDevice[deviceID]?.remove(sessionID)
+        stablePromptOrderBySession.removeValue(forKey: key)
+        if let sessionCache {
+            Task {
+                await sessionCache.deleteAgentDetail(deviceID: deviceID, sessionID: sessionID)
+            }
+        }
+    }
+
     /// Finds the newly launched live agent matching a pending saved-session resume,
     /// preferring exact launch `operationID` match, then logical session identity,
     /// then any newly appeared agent on the same remote host.
@@ -723,6 +784,16 @@ final class MobileAgentObserver: ObservableObject {
         lastSettledOptimisticID = optimisticID
     }
 
+    private static func detailPersistenceFingerprint(_ detail: RemoteAgentExecutionDetail) -> String {
+        let lastTurn = detail.turns.last
+        let lastRespLen = lastTurn?.responses.last?.utf8.count ?? 0
+        let lastTimelineCount = lastTurn?.timeline?.count ?? 0
+        let lastToolsCount = lastTurn?.tools.count ?? 0
+        let lastDiffsCount = lastTurn?.diffs.count ?? 0
+        let firstTurnID = detail.turns.first?.id ?? ""
+        return "\(detail.session_id)|\(detail.content_signature ?? -1)|\(detail.turns.count)|\(firstTurnID)|\(lastTurn?.id ?? "")|\(lastTimelineCount)|\(lastToolsCount)|\(lastDiffsCount)|\(lastRespLen)"
+    }
+
     func cacheTimelineState(
         _ state: AgentThreadTimelineState,
         deviceID: String,
@@ -732,13 +803,22 @@ final class MobileAgentObserver: ObservableObject {
         let key = "\(deviceID)::\(sessionID)"
         timelineStateCache[key] = state
         if let detail = state.committedDetail {
-            executionDetailCache[key] = detail
-            let resolvedActivity = lastActivity
-                ?? agents.first(where: { $0.device_id == deviceID && $0.session_id == sessionID })?.last_activity
-                ?? executionDetailLastActivity[key]
-                ?? ""
-            executionDetailLastActivity[key] = resolvedActivity
-            schedulePersistDetail(detail, deviceID: deviceID, sessionID: sessionID, lastActivity: resolvedActivity)
+            let nextFP = Self.detailPersistenceFingerprint(detail)
+            let isNewKey = executionDetailCache[key] == nil
+            let detailChanged = isNewKey || executionDetailFingerprintByKey[key] != nextFP
+            if detailChanged {
+                executionDetailCache[key] = detail
+                executionDetailFingerprintByKey[key] = nextFP
+                if isNewKey {
+                    archivedSessionsCache.removeAll(keepingCapacity: true)
+                }
+                let resolvedActivity = lastActivity
+                    ?? agents.first(where: { $0.device_id == deviceID && $0.session_id == sessionID })?.last_activity
+                    ?? executionDetailLastActivity[key]
+                    ?? ""
+                executionDetailLastActivity[key] = resolvedActivity
+                schedulePersistDetail(detail, deviceID: deviceID, sessionID: sessionID, lastActivity: resolvedActivity)
+            }
         }
         touchDetailOrder(key)
     }
@@ -750,14 +830,23 @@ final class MobileAgentObserver: ObservableObject {
         lastActivity: String? = nil
     ) {
         let key = "\(deviceID)::\(sessionID)"
+        let nextFP = Self.detailPersistenceFingerprint(detail)
+        let isNewKey = executionDetailCache[key] == nil
+        let detailChanged = isNewKey || executionDetailFingerprintByKey[key] != nextFP
         executionDetailCache[key] = detail
+        executionDetailFingerprintByKey[key] = nextFP
+        if isNewKey {
+            archivedSessionsCache.removeAll(keepingCapacity: true)
+        }
         let resolvedActivity = lastActivity
             ?? agents.first(where: { $0.device_id == deviceID && $0.session_id == sessionID })?.last_activity
             ?? executionDetailLastActivity[key]
             ?? ""
         executionDetailLastActivity[key] = resolvedActivity
         touchDetailOrder(key)
-        schedulePersistDetail(detail, deviceID: deviceID, sessionID: sessionID, lastActivity: resolvedActivity)
+        if detailChanged {
+            schedulePersistDetail(detail, deviceID: deviceID, sessionID: sessionID, lastActivity: resolvedActivity)
+        }
     }
 
     func markExecutionDetailValidated(
@@ -785,6 +874,7 @@ final class MobileAgentObserver: ObservableObject {
         while executionDetailOrder.count > Self.maxCachedDetails {
             let evicted = executionDetailOrder.removeFirst()
             executionDetailCache.removeValue(forKey: evicted)
+            executionDetailFingerprintByKey.removeValue(forKey: evicted)
             executionDetailLastActivity.removeValue(forKey: evicted)
             timelineStateCache.removeValue(forKey: evicted)
         }
@@ -811,7 +901,10 @@ final class MobileAgentObserver: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.detailPersistTasks.removeValue(forKey: key)
-                self.cachedDetailSessionIDsByDevice[deviceID, default: []].insert(sessionID)
+                let inserted = self.cachedDetailSessionIDsByDevice[deviceID, default: []].insert(sessionID).inserted
+                if inserted {
+                    self.archivedSessionsCache.removeAll(keepingCapacity: true)
+                }
                 if let idx = self.savedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.sessionID == sessionID }),
                    !self.savedSessions[idx].hasCachedDetail {
                     let prev = self.savedSessions[idx]
@@ -901,18 +994,10 @@ final class MobileAgentObserver: ObservableObject {
                 }
             }
             deviceStateToken = channel.addStateListener(syncEncryptedState)
-            deviceAgentsToken = channel.subscribe(topic: "agents") { [weak self] raw in
+            deviceAgentsToken = channel.subscribeRaw(topic: "agents") { [weak self] rawData in
                 guard let self, self.generation == current else { return }
-                guard var object = raw as? [String: Any] else { return }
                 let fallbackID = self.encryptedWatchedDeviceIDs.first ?? ""
-                if (object["device_id"] as? String)?.isEmpty ?? true {
-                    object["device_id"] = fallbackID
-                }
-                guard let data = try? JSONSerialization.data(withJSONObject: object),
-                      let snapshot = try? JSONDecoder().decode(RemoteAgentDeviceSnapshot.self, from: data),
-                      self.watchedDeviceIDs.contains(snapshot.device_id)
-                else { return }
-                self.ingest(snapshot)
+                self.ingestRawSnapshot(rawData, fallbackDeviceID: fallbackID)
             }
             syncEncryptedState()
         }
@@ -953,6 +1038,8 @@ final class MobileAgentObserver: ObservableObject {
         retryCount = 0
         flushTask?.cancel()
         flushTask = nil
+        rawDecodeTask?.cancel()
+        rawDecodeTask = nil
         offlineFlushTask?.cancel()
         offlineFlushTask = nil
         cancelAllFollowUpFlushes(resetGate: true)
@@ -960,9 +1047,9 @@ final class MobileAgentObserver: ObservableObject {
         prefetchTask = nil
         for (_, task) in historySyncTasks { task.cancel() }
         historySyncTasks.removeAll()
-        isSyncingHistory = false
+        if isSyncingHistory { isSyncingHistory = false }
         if let token = deviceAgentsToken {
-            deviceChannel?.unsubscribe(topic: "agents", token: token)
+            deviceChannel?.unsubscribeRaw(topic: "agents", token: token)
             deviceAgentsToken = nil
         }
         if let token = deviceStateToken {
@@ -971,30 +1058,33 @@ final class MobileAgentObserver: ObservableObject {
         }
         socket.close()
         socketOpened = false
-        connected = false
-        isSyncingSnapshot = false
-        connectionPhase = .idle
+        if connected { connected = false }
+        if isSyncingSnapshot { isSyncingSnapshot = false }
+        if connectionPhase != .idle { connectionPhase = .idle }
         currentAPI = nil
         watchedDeviceIDs = []
         encryptedWatchedDeviceIDs = []
         legacyWatchedDeviceIDs = []
         pendingSnapshots = [:]
+        pendingRawSnapshots = [:]
         awaitingFreshSnapshotDevices = []
         if clearSnapshots {
             hydrateTask?.cancel()
             hydrateTask = nil
             snapshots = [:]
-            agents = []
-            savedSessions = []
-            syncedHistoryByDevice = [:]
+            if !agents.isEmpty { agents = [] }
+            if !savedSessions.isEmpty { savedSessions = [] }
+            if !syncedHistoryByDevice.isEmpty { syncedHistoryByDevice = [:] }
             syncedHistorySignatureByDevice = [:]
             cachedDetailSessionIDsByDevice = [:]
+            executionDetailFingerprintByKey = [:]
+            hydratedSavedSessionsDevices = []
             runPinnedSessionTokensByDevice = [:]
             runPinnedSnapshotsByDevice = [:]
-            prompts = []
-            catalogs = [:]
-            hasReceivedInitialSnapshot = false
-            isShowingCachedSnapshot = false
+            if !prompts.isEmpty { prompts = [] }
+            if !catalogs.isEmpty { catalogs = [:] }
+            if hasReceivedInitialSnapshot { hasReceivedInitialSnapshot = false }
+            if isShowingCachedSnapshot { isShowingCachedSnapshot = false }
         }
     }
 
@@ -1006,12 +1096,16 @@ final class MobileAgentObserver: ObservableObject {
         operation: @escaping @MainActor () async -> Void
     ) {
         let key = "\(deviceID)::\(sessionID)"
-        let previous = serializedSendTails[key]
-        let next = Task { @MainActor in
+        let previous = serializedSendTails[key]?.task
+        let token = UUID()
+        let next = Task { @MainActor [weak self] in
             await previous?.value
             await operation()
+            if let self, self.serializedSendTails[key]?.token == token {
+                self.serializedSendTails.removeValue(forKey: key)
+            }
         }
-        serializedSendTails[key] = next
+        serializedSendTails[key] = (token, next)
     }
 
     func sendMessage(
@@ -1158,7 +1252,7 @@ final class MobileAgentObserver: ObservableObject {
         } else {
             drafts[key] = value
         }
-        draftStore?.set(value, for: key)
+        draftStore?.setDebounced(value, for: key)
     }
 
     func clearDraft(_ expectedValue: String, for agent: RemoteAgent) {
@@ -1579,9 +1673,7 @@ final class MobileAgentObserver: ObservableObject {
         let value = AgentSkillPrompt.build(
             skillName: item.skillName,
             text: item.text,
-            imageDefaultText: RemoteAttachmentPromptDefaults.defaultText(
-                for: item.attachments.map(\.attachment)
-            )
+            imageDefaultText: RemoteAttachmentPromptDefaults.defaultText(for: item.attachments.map(\.attachment))
         )
         if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             CodexMobileFollowUpStore.shared.recordHistory(
@@ -1624,8 +1716,8 @@ final class MobileAgentObserver: ObservableObject {
                    paths.count == item.attachments.count {
                     for (path, attachmentItem) in zip(paths, item.attachments) {
                         guard attachmentItem.isImage,
-                              !attachmentItem.attachment.data.isEmpty,
-                              let preview = attachmentItem.previewImage else { continue }
+                              let preview = attachmentItem.previewImage,
+                              !attachmentItem.attachment.data.isEmpty else { continue }
                         MobileImagePipeline.shared.seedUploadedImage(
                             accountID: "default",
                             deviceID: agent.device_id,
@@ -1815,15 +1907,37 @@ final class MobileAgentObserver: ObservableObject {
         }
     }
 
+    /// Coalesces raw encrypted `"agents"` payloads BEFORE JSON decoding so bursts
+    /// inside the 120 ms window decode only the latest frame off `@MainActor`.
+    private func ingestRawSnapshot(_ rawData: Data, fallbackDeviceID: String) {
+        let wasDisconnected = !connected
+        let isFirstForDevice = snapshots[fallbackDeviceID] == nil
+            || awaitingFreshSnapshotDevices.contains(fallbackDeviceID)
+        pendingRawSnapshots[fallbackDeviceID] = (rawData, fallbackDeviceID)
+        if !connected { connected = true }
+        if connectionPhase != .connected { connectionPhase = .connected }
+        retryCount = 0
+        if error != nil { error = nil }
+        if isFirstForDevice {
+            flushPendingRawSnapshotsThenCommit(syncHistoryOnFirst: true)
+        } else {
+            scheduleFlush()
+        }
+        if wasDisconnected {
+            triggerOfflineFlush(includeFailed: false)
+            evaluateFollowUpFlushes()
+        }
+    }
+
     func ingest(_ snapshot: RemoteAgentDeviceSnapshot) {
         let wasDisconnected = !connected
         let isFirstForDevice = snapshots[snapshot.device_id] == nil
             || awaitingFreshSnapshotDevices.contains(snapshot.device_id)
         pendingSnapshots[snapshot.device_id] = snapshot
-        connected = true
-        connectionPhase = .connected
+        if !connected { connected = true }
+        if connectionPhase != .connected { connectionPhase = .connected }
         retryCount = 0
-        error = nil
+        if error != nil { error = nil }
         if isFirstForDevice {
             flushPendingSnapshotsNow()
             syncHistoryIndex(deviceID: snapshot.device_id)
@@ -1842,7 +1956,56 @@ final class MobileAgentObserver: ObservableObject {
         flushTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self, self.generation == current else { return }
+            self.flushTask = nil
+            if !self.pendingRawSnapshots.isEmpty {
+                self.flushPendingRawSnapshotsThenCommit(syncHistoryOnFirst: false)
+            } else {
+                self.flushPendingSnapshotsNow()
+            }
+        }
+    }
+
+    private func flushPendingRawSnapshotsThenCommit(syncHistoryOnFirst: Bool) {
+        let rawBatch = pendingRawSnapshots
+        pendingRawSnapshots.removeAll(keepingCapacity: true)
+        guard !rawBatch.isEmpty else {
+            if !pendingSnapshots.isEmpty {
+                flushPendingSnapshotsNow()
+            }
+            return
+        }
+        let current = generation
+        let watched = Set(watchedDeviceIDs)
+        rawDecodeTask?.cancel()
+        rawDecodeTask = Task { [weak self] in
+            let decoded: [RemoteAgentDeviceSnapshot] = await Task.detached(priority: .userInitiated) {
+                let decoder = JSONDecoder()
+                var out: [RemoteAgentDeviceSnapshot] = []
+                out.reserveCapacity(rawBatch.count)
+                for (_, entry) in rawBatch {
+                    if let snap = try? decoder.decode(RemoteAgentDeviceSnapshot.self, from: entry.data) {
+                        let resolved = snap.withFallbackDeviceID(entry.fallbackDeviceID)
+                        if watched.contains(resolved.device_id) {
+                            out.append(resolved)
+                        }
+                    }
+                }
+                return out
+            }.value
+            guard !Task.isCancelled, let self, self.generation == current else { return }
+            var firstSyncDevices: [String] = []
+            for snap in decoded {
+                let isFirst = self.snapshots[snap.device_id] == nil
+                    || self.awaitingFreshSnapshotDevices.contains(snap.device_id)
+                self.pendingSnapshots[snap.device_id] = snap
+                if syncHistoryOnFirst || isFirst {
+                    firstSyncDevices.append(snap.device_id)
+                }
+            }
             self.flushPendingSnapshotsNow()
+            for devID in firstSyncDevices {
+                self.syncHistoryIndex(deviceID: devID)
+            }
         }
     }
 
@@ -1859,10 +2022,13 @@ final class MobileAgentObserver: ObservableObject {
         }
         pendingSnapshots = [:]
         if !watchedDeviceIDs.isEmpty {
-            hasReceivedInitialSnapshot = watchedDeviceIDs.allSatisfy { snapshots[$0] != nil }
+            let nextInitial = watchedDeviceIDs.allSatisfy { snapshots[$0] != nil }
+            if hasReceivedInitialSnapshot != nextInitial {
+                hasReceivedInitialSnapshot = nextInitial
+            }
         }
-        isShowingCachedSnapshot = false
-        isSyncingSnapshot = false
+        if isShowingCachedSnapshot { isShowingCachedSnapshot = false }
+        if isSyncingSnapshot { isSyncingSnapshot = false }
         publishSnapshots(isFromCache: false)
         for snap in updatedSnapshots {
             schedulePersistSnapshot(snap)
@@ -1876,17 +2042,35 @@ final class MobileAgentObserver: ObservableObject {
         guard let sessionCache else { return }
         let deviceID = snapshot.device_id
         let deviceName = deviceNameProvider?(deviceID) ?? deviceID
+        let hasActiveStreaming = snapshot.agents.contains { $0.status.isActive }
+        let needsInitialHydration = !hydratedSavedSessionsDevices.contains(deviceID)
+        // Throttle repetitive SQLite snapshot writes during active streaming bursts
+        // while keeping idle/initial persistence prompt so ended sessions archive immediately.
+        let debounce: Duration = (hasActiveStreaming && !needsInitialHydration)
+            ? .milliseconds(2000)
+            : .milliseconds(160)
         snapshotPersistTasks[deviceID]?.cancel()
-        snapshotPersistTasks[deviceID] = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
+        snapshotPersistTasks[deviceID] = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
-            await sessionCache.saveAgentSnapshot(snapshot, deviceName: deviceName)
+            let archiveChanged = await sessionCache.saveAgentSnapshot(snapshot, deviceName: deviceName)
+            let mustReload = archiveChanged || needsInitialHydration
+            guard mustReload else {
+                await MainActor.run { [weak self] in
+                    self?.snapshotPersistTasks.removeValue(forKey: deviceID)
+                }
+                return
+            }
             let updatedSaved = await sessionCache.loadSavedAgentSessions(deviceID: deviceID)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.snapshotPersistTasks.removeValue(forKey: deviceID)
+                self.hydratedSavedSessionsDevices.insert(deviceID)
                 if self.watchedDeviceIDs.contains(deviceID) || self.watchedDeviceIDs.isEmpty {
-                    self.savedSessions = updatedSaved.filter { !$0.agent.isBotExecutionRecord }
+                    let filtered = updatedSaved.filter { !$0.agent.isBotExecutionRecord }
+                    if self.savedSessions != filtered {
+                        self.savedSessions = filtered
+                    }
                 }
             }
         }
@@ -1998,23 +2182,53 @@ final class MobileAgentObserver: ObservableObject {
     }
 
     private func publishSnapshots(isFromCache: Bool = false) {
+        let previousByKey = Dictionary(
+            agents.map { ("\($0.device_id)::\($0.session_id)", $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         let resolvedAgents = snapshots.values
             .flatMap(\.agents)
             .map { resolveStablePromptTimestamp(for: $0) }
-        agents = resolvedAgents.sorted(by: RemoteAgent.compareByStablePromptOrder)
-        prompts = isFromCache ? [] : snapshots.values
+        if !isFromCache {
+            for next in resolvedAgents {
+                let key = "\(next.device_id)::\(next.session_id)"
+                if let previous = previousByKey[key],
+                   AgentThreadTimelineState.didSwitchConversation(from: previous, to: next) {
+                    clearCachedConversationState(deviceID: next.device_id, sessionID: next.session_id)
+                }
+            }
+        }
+        // Precompute sort timestamps once (Schwartzian transform) instead of inside the comparator.
+        let sortedAgents = resolvedAgents
+            .map { (agent: $0, date: $0.promptOrderDate, raw: $0.effectivePromptSubmittedAt) }
+            .sorted { lhs, rhs in
+                if lhs.date != rhs.date { return lhs.date > rhs.date }
+                if lhs.raw != rhs.raw { return lhs.raw > rhs.raw }
+                return lhs.agent.id < rhs.agent.id
+            }
+            .map(\.agent)
+        if agents != sortedAgents {
+            agents = sortedAgents
+        }
+        let nextPrompts: [RemoteAgentPrompt] = isFromCache ? [] : snapshots.values
             .flatMap(\.prompts)
             .sorted { lhs, rhs in
                 if lhs.device_id != rhs.device_id { return lhs.device_id < rhs.device_id }
                 if lhs.session_id != rhs.session_id { return lhs.session_id < rhs.session_id }
                 return lhs.id < rhs.id
             }
-        catalogs = snapshots.reduce(into: [:]) { result, entry in
+        if prompts != nextPrompts {
+            prompts = nextPrompts
+        }
+        let nextCatalogs: [String: RemoteAgentCatalog] = snapshots.reduce(into: [:]) { result, entry in
             let catalog = entry.value.catalog ?? .empty
             result[entry.key] = catalog
             if !catalog.quick_commands.isEmpty {
                 quickCommands?.applyDesktopCommands(catalog.quick_commands, for: entry.key)
             }
+        }
+        if catalogs != nextCatalogs {
+            catalogs = nextCatalogs
         }
         if !isFromCache {
             recordRunPinnedExecutingAgents(agents)

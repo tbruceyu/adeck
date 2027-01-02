@@ -577,7 +577,7 @@ final class RemoteAPI {
             body["known_content_signature"] = knownContentSignature
         }
         if let data = try await deviceRPCRouter?(deviceID, "agents.detail", body) {
-            return try JSONDecoder().decode(RemoteAgentDetailFetchResult.self, from: data)
+            return try await RemoteBackgroundJSONDecoder.decode(RemoteAgentDetailFetchResult.self, from: data)
         }
         return try await request(
             "devices/" + deviceID + "/agent-detail",
@@ -601,7 +601,7 @@ final class RemoteAPI {
         guard let data = try await deviceRPCRouter?(deviceID, "agents.history", body) else {
             return nil
         }
-        return try JSONDecoder().decode(RemoteHistoryIndexResponse.self, from: data)
+        return try await RemoteBackgroundJSONDecoder.decode(RemoteHistoryIndexResponse.self, from: data)
     }
 
     /// Runs unified full-text session search across running Agents, Bots, and
@@ -620,7 +620,7 @@ final class RemoteAPI {
         guard let data = try await deviceRPCRouter?(deviceID, "sessions.search", body) else {
             return nil
         }
-        return try JSONDecoder().decode(RemoteUnifiedSessionSearchResponse.self, from: data)
+        return try await RemoteBackgroundJSONDecoder.decode(RemoteUnifiedSessionSearchResponse.self, from: data)
     }
 }
 

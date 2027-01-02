@@ -1,6 +1,42 @@
 import SwiftUI
 import UIKit
 
+/// Bounded per-entry expansion cache shared across reused transcript cells so
+/// recycling a cell into another entry never bleeds `@State` expansion toggles
+/// while scrolling offscreen and back preserves the user's open cards.
+@MainActor
+final class TranscriptRowExpansionCache {
+    static let shared = TranscriptRowExpansionCache()
+    private static let maxEntries = 256
+
+    private var flags: [String: Bool] = [:]
+    private var insertionOrder: [String] = []
+
+    func isExpanded(for key: String) -> Bool {
+        guard !key.isEmpty else { return false }
+        return flags[key] ?? false
+    }
+
+    func setExpanded(_ expanded: Bool, for key: String) {
+        guard !key.isEmpty else { return }
+        if !expanded {
+            flags.removeValue(forKey: key)
+            return
+        }
+        if flags[key] == nil {
+            insertionOrder.append(key)
+            if insertionOrder.count > Self.maxEntries {
+                let overflow = insertionOrder.count - Self.maxEntries
+                for oldKey in insertionOrder.prefix(overflow) {
+                    flags.removeValue(forKey: oldKey)
+                }
+                insertionOrder.removeFirst(overflow)
+            }
+        }
+        flags[key] = true
+    }
+}
+
 /// Renders a single canonical chronological entry in a Codex-style thread timeline.
 /// Both committed transcript blocks and provisional live hook snapshots flow through
 /// this view so SwiftUI preserves view identity and never swaps prose X for Y.
@@ -8,6 +44,8 @@ struct CodexThreadEntryRow: View, Equatable {
     let entry: RenderedThreadEntry
     var displayMarkdownOverride: String? = nil
     var isRevealing: Bool = false
+    var streamReveal: MobileResponseStreamRevealController? = nil
+    var enableInPlaceMenu: Bool = true
     let workingDirectory: String?
     var diffLookup: RemoteAgentDiffLookup = .empty
     var suppressedFilePaths: Set<String> = []
@@ -24,6 +62,8 @@ struct CodexThreadEntryRow: View, Equatable {
         lhs.entry == rhs.entry
             && lhs.displayMarkdownOverride == rhs.displayMarkdownOverride
             && lhs.isRevealing == rhs.isRevealing
+            && (lhs.streamReveal === rhs.streamReveal)
+            && lhs.enableInPlaceMenu == rhs.enableInPlaceMenu
             && lhs.workingDirectory == rhs.workingDirectory
             && lhs.diffLookup == rhs.diffLookup
             && lhs.suppressedFilePaths == rhs.suppressedFilePaths
@@ -33,7 +73,9 @@ struct CodexThreadEntryRow: View, Equatable {
         switch entry.kind {
         case .userPrompt(let text):
             CodexUserPromptBubble(
+                entryID: entry.id,
                 text: text,
+                enableInPlaceMenu: enableInPlaceMenu,
                 onOpenImagePaths: onOpenImagePaths,
                 onOpenFilePath: onOpenFile
             )
@@ -41,10 +83,12 @@ struct CodexThreadEntryRow: View, Equatable {
         case .optimisticUserPrompt(let id, let text, let attachmentCount, let state, let canSteer):
             VStack(alignment: .trailing, spacing: 5) {
                 CodexUserPromptBubble(
+                    entryID: entry.id,
                     text: text,
                     opacity: state == .sending ? 0.92 : 1.0,
                     isSending: state == .sending,
                     attachmentCount: attachmentCount,
+                    enableInPlaceMenu: enableInPlaceMenu,
                     onOpenImagePaths: onOpenImagePaths,
                     onOpenFilePath: onOpenFile,
                     onTapAttachmentCount: onOpenOptimisticAttachments.map { handler in
@@ -122,9 +166,13 @@ struct CodexThreadEntryRow: View, Equatable {
 
         case .assistantMessage(let text, let isLastInTurn, let duration, _):
             CodexAssistantProseView(
+                entryID: entry.id,
                 markdown: displayMarkdownOverride ?? text,
                 copyMarkdown: text,
+                streamReveal: streamReveal,
+                enableInPlaceMenu: enableInPlaceMenu,
                 workingDirectory: workingDirectory,
+                isLastInTurn: isLastInTurn,
                 showFooterActions: isLastInTurn && !isRevealing,
                 duration: duration,
                 diffLookup: diffLookup,
@@ -135,6 +183,7 @@ struct CodexThreadEntryRow: View, Equatable {
 
         case .toolGroup(let steps, let duration, let isRunning):
             CodexInlineToolGroupView(
+                entryID: entry.id,
                 steps: steps,
                 duration: duration,
                 isRunning: isRunning
@@ -142,6 +191,7 @@ struct CodexThreadEntryRow: View, Equatable {
 
         case .changedFiles(let diffs):
             AgentChangedFilesCard(
+                entryID: entry.id,
                 diffs: diffs,
                 onOpenDiff: onOpenDiff
             )
@@ -211,8 +261,52 @@ enum CodexUserPromptImageExtractor {
         }
     }
 
+    private final class CachedExtraction: @unchecked Sendable {
+        let source: String
+        let result: Result
+        init(source: String, result: Result) {
+            self.source = source
+            self.result = result
+        }
+    }
+
+    private nonisolated(unsafe) static let cache: NSCache<NSString, CachedExtraction> = {
+        let cache = NSCache<NSString, CachedExtraction>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    /// O(N) fast check avoiding line-splitting and `lowercased()` allocations for
+    /// 99% of user prompts that do not contain injected attachment prefixes.
+    private static func mightContainAttachmentLine(_ text: String) -> Bool {
+        // Every prefix contains ':' (0x3A) or '：' (UTF-8 EF BC 9A) AND a slash '/'.
+        var hasColon = false
+        var hasSlash = false
+        for byte in text.utf8 {
+            if byte == 0x3A || byte == 0xEF {
+                hasColon = true
+            } else if byte == 0x2F {
+                hasSlash = true
+            }
+            if hasColon && hasSlash { break }
+        }
+        guard hasColon && hasSlash else { return false }
+        return text.range(of: "attached ", options: .caseInsensitive) != nil
+            || text.contains("附加")
+    }
+
     static func extract(from text: String) -> Result {
         guard !text.isEmpty else { return Result(cleanedText: "", imagePaths: [], attachments: []) }
+        guard mightContainAttachmentLine(text) else {
+            return Result(cleanedText: text, imagePaths: [], attachments: [])
+        }
+        var hasher = Hasher()
+        hasher.combine(text.utf8.count)
+        hasher.combine(text)
+        let cacheKey = "\(text.utf8.count):\(hasher.finalize())" as NSString
+        if let hit = cache.object(forKey: cacheKey), hit.source == text {
+            return hit.result
+        }
         var keptLines: [Substring] = []
         var imagePaths: [String] = []
         var attachments: [ExtractedAttachment] = []
@@ -231,14 +325,18 @@ enum CodexUserPromptImageExtractor {
             keptLines.append(rawLine)
         }
 
-        guard !attachments.isEmpty else {
-            return Result(cleanedText: text, imagePaths: [], attachments: [])
+        let result: Result
+        if attachments.isEmpty {
+            result = Result(cleanedText: text, imagePaths: [], attachments: [])
+        } else {
+            let cleaned = keptLines
+                .map(String.init)
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            result = Result(cleanedText: cleaned, imagePaths: imagePaths, attachments: attachments)
         }
-        let cleaned = keptLines
-            .map(String.init)
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return Result(cleanedText: cleaned, imagePaths: imagePaths, attachments: attachments)
+        cache.setObject(CachedExtraction(source: text, result: result), forKey: cacheKey)
+        return result
     }
 
     private static func parseAttachment(from rawLine: Substring) -> ExtractedAttachment? {
@@ -285,16 +383,22 @@ enum CodexUserPromptImageExtractor {
 
 /// Right-aligned Codex-style neutral user message bubble.
 struct CodexUserPromptBubble: View {
+    var entryID: String = ""
     let text: String
     var opacity: Double = 1.0
     var isSending: Bool = false
     var attachmentCount: Int = 0
+    var enableInPlaceMenu: Bool = true
     var onOpenImagePaths: (([String], Int) -> Void)? = nil
     var onOpenFilePath: ((String) -> Void)? = nil
     var onTapAttachmentCount: (() -> Void)? = nil
 
     @State private var expanded = false
     private static let collapsedLimit = 600
+
+    private var expansionCacheKey: String {
+        entryID.isEmpty ? "" : "prompt::\(entryID)"
+    }
 
     var body: some View {
         let extracted = CodexUserPromptImageExtractor.extract(from: text)
@@ -304,141 +408,160 @@ struct CodexUserPromptBubble: View {
             ? bodyText
             : String(bodyText.prefix(Self.collapsedLimit)) + "…"
 
-        VStack(alignment: .trailing, spacing: 6) {
-            VStack(alignment: .leading, spacing: 6) {
-                if !extracted.attachments.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(extracted.attachments.enumerated()), id: \.offset) { idx, item in
-                                let filename = URL(fileURLWithPath: item.path).lastPathComponent
-                                let fileKind = RemoteFileKind.classify(name: filename, isDir: false, mimeType: nil)
-                                let iconName: String = switch item.kind {
-                                case .image: "photo.fill"
-                                case .video: "film.fill"
-                                case .file: fileKind.symbolName
-                                }
-                                let canOpen = item.kind == .image
-                                    ? (onOpenImagePaths != nil || onOpenFilePath != nil)
-                                    : (onOpenFilePath != nil)
-                                Button {
-                                    if item.kind == .image,
-                                       let onOpenImagePaths,
-                                       let imgIdx = extracted.imagePaths.firstIndex(of: item.path) {
-                                        onOpenImagePaths(extracted.imagePaths, imgIdx)
-                                    } else {
-                                        onOpenFilePath?(item.path)
-                                    }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: iconName)
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(
-                                                item.kind == .file ? fileKind.accentColor : Theme.accentForeground
-                                            )
-                                        Text("#\(idx + 1)")
-                                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                            .foregroundStyle(Theme.accentForeground)
-                                        Text(filename)
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(Theme.textPrimary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                            .frame(maxWidth: 150, alignment: .leading)
-                                    }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 6)
-                                    .background(Theme.surfaceRaised.opacity(0.9), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .stroke(Theme.accent.opacity(0.32), lineWidth: 0.75)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(!canOpen)
+        let bubble = VStack(alignment: .leading, spacing: 6) {
+            if !extracted.attachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(extracted.attachments.enumerated()), id: \.offset) { idx, item in
+                            let filename = URL(fileURLWithPath: item.path).lastPathComponent
+                            let fileKind = RemoteFileKind.classify(name: filename, isDir: false, mimeType: nil)
+                            let iconName: String = switch item.kind {
+                            case .image: "photo.fill"
+                            case .video: "film.fill"
+                            case .file: fileKind.symbolName
                             }
-                        }
-                    }
-                } else if attachmentCount > 0 {
-                    let badge = HStack(spacing: 5) {
-                        Image(systemName: "paperclip")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(onTapAttachmentCount != nil ? Theme.accentForeground : Theme.textSecondary)
-                        Text(attachmentCount == 1
-                             ? String(localized: "1 attachment")
-                             : String(format: String(localized: "%lld attachments"), Int64(attachmentCount)))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(onTapAttachmentCount != nil ? Theme.textPrimary : Theme.textSecondary)
-                    }
-                    if let onTapAttachmentCount {
-                        Button(action: onTapAttachmentCount) {
-                            badge
+                            let canOpen = item.kind == .image
+                                ? (onOpenImagePaths != nil || onOpenFilePath != nil)
+                                : (onOpenFilePath != nil)
+                            Button {
+                                if item.kind == .image,
+                                   let onOpenImagePaths,
+                                   let imgIdx = extracted.imagePaths.firstIndex(of: item.path) {
+                                    onOpenImagePaths(extracted.imagePaths, imgIdx)
+                                } else {
+                                    onOpenFilePath?(item.path)
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: iconName)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(
+                                            item.kind == .file ? fileKind.accentColor : Theme.accentForeground
+                                        )
+                                    Text("#\(idx + 1)")
+                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(Theme.accentForeground)
+                                    Text(filename)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(Theme.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: 150, alignment: .leading)
+                                }
                                 .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
+                                .padding(.vertical, 6)
                                 .background(Theme.surfaceRaised.opacity(0.9), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .stroke(Theme.accent.opacity(0.32), lineWidth: 0.75)
                                 )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canOpen)
                         }
-                        .buttonStyle(.plain)
-                    } else {
-                        badge
                     }
                 }
-
-                if !displayed.isEmpty {
-                    Text(displayed)
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(Theme.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+            } else if attachmentCount > 0 {
+                let badge = HStack(spacing: 5) {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(onTapAttachmentCount != nil ? Theme.accentForeground : Theme.textSecondary)
+                    Text(attachmentCount == 1
+                         ? String(localized: "1 attachment")
+                         : String(format: String(localized: "%lld attachments"), Int64(attachmentCount)))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(onTapAttachmentCount != nil ? Theme.textPrimary : Theme.textSecondary)
                 }
-
-                if needsCollapse {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            expanded.toggle()
-                        }
-                    } label: {
-                        Text(expanded ? "Show Less" : "Show More")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Theme.textSecondary)
+                if let onTapAttachmentCount {
+                    Button(action: onTapAttachmentCount) {
+                        badge
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.surfaceRaised.opacity(0.9), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Theme.accent.opacity(0.32), lineWidth: 0.75)
+                            )
                     }
                     .buttonStyle(.plain)
+                } else {
+                    badge
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Theme.userBubble.opacity(opacity))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Theme.hairline, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(alignment: .leading) {
-                if isSending {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.85)
-                        .tint(Theme.textTertiary)
-                        .offset(x: -24)
-                        .accessibilityLabel(Text("Sending…"))
-                }
+
+            if !displayed.isEmpty {
+                Text(displayed)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(Theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .inPlaceMessageMenu(
-                copyText: text,
-                isMarkdown: false
-            )
+
+            if needsCollapse {
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        expanded.toggle()
+                        TranscriptRowExpansionCache.shared.setExpanded(expanded, for: expansionCacheKey)
+                    }
+                } label: {
+                    Text(expanded ? "Show Less" : "Show More")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Theme.userBubble.opacity(opacity))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(alignment: .leading) {
+            if isSending {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.85)
+                    .tint(Theme.textTertiary)
+                    .offset(x: -24)
+                    .accessibilityLabel(Text("Sending…"))
+            }
+        }
+
+        VStack(alignment: .trailing, spacing: 6) {
+            if enableInPlaceMenu {
+                bubble.inPlaceMessageMenu(
+                    copyText: text,
+                    isMarkdown: false
+                )
+            } else {
+                bubble
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 44)
+        .onAppear {
+            let cached = TranscriptRowExpansionCache.shared.isExpanded(for: expansionCacheKey)
+            if expanded != cached {
+                expanded = cached
+            }
+        }
+        .onChange(of: entryID) { _, _ in
+            expanded = TranscriptRowExpansionCache.shared.isExpanded(for: expansionCacheKey)
+        }
     }
 }
 
 /// Borderless Codex-style assistant prose rendered directly on the canvas background.
 struct CodexAssistantProseView: View {
+    var entryID: String = ""
     let markdown: String
     var copyMarkdown: String? = nil
+    var streamReveal: MobileResponseStreamRevealController? = nil
+    var enableInPlaceMenu: Bool = true
     let workingDirectory: String?
+    var isLastInTurn: Bool = false
     let showFooterActions: Bool
     let duration: Double?
     var diffLookup: RemoteAgentDiffLookup = .empty
@@ -453,27 +576,52 @@ struct CodexAssistantProseView: View {
         copyMarkdown ?? markdown
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            RichMarkdownView(
-                markdown: markdown,
-                workingDirectory: workingDirectory,
-                fontSize: 15,
-                enableInlineTextSelection: false,
-                diffLookup: diffLookup,
-                suppressedFilePaths: suppressedFilePaths,
-                onOpenFile: onOpenFile,
-                onOpenDiff: onOpenDiff
-            )
-            .inPlaceMessageMenu(
-                copyText: effectiveCopyText,
-                isMarkdown: true,
-                onCopied: {
-                    markCopiedFeedback()
-                }
-            )
+    private func resolvedStreamDisplay() -> (markdown: String, isRevealing: Bool) {
+        guard let streamReveal,
+              !entryID.isEmpty,
+              streamReveal.activeBlockID == entryID else {
+            return (markdown, false)
+        }
+        // Only the single active streaming cell observes `activeRevealedChars` at 30 Hz.
+        let revealedChars = streamReveal.activeRevealedChars
+        let fullText = effectiveCopyText
+        guard revealedChars < fullText.count else {
+            return (fullText, false)
+        }
+        let prefix = MobileResponseStreamRevealController.safeMarkdownPrefix(
+            fullText,
+            maxChars: revealedChars
+        )
+        return (prefix, true)
+    }
 
-            if showFooterActions {
+    var body: some View {
+        let stream = resolvedStreamDisplay()
+        let richView = RichMarkdownView(
+            markdown: stream.markdown,
+            workingDirectory: workingDirectory,
+            fontSize: 15,
+            enableInlineTextSelection: false,
+            isStreaming: stream.isRevealing,
+            diffLookup: diffLookup,
+            suppressedFilePaths: suppressedFilePaths,
+            onOpenFile: onOpenFile,
+            onOpenDiff: onOpenDiff
+        )
+        VStack(alignment: .leading, spacing: 8) {
+            if enableInPlaceMenu {
+                richView.inPlaceMessageMenu(
+                    copyText: effectiveCopyText,
+                    isMarkdown: true,
+                    onCopied: {
+                        markCopiedFeedback()
+                    }
+                )
+            } else {
+                richView
+            }
+
+            if showFooterActions && !stream.isRevealing {
                 HStack(spacing: 12) {
                     Button {
                         copyResponse()
@@ -524,11 +672,19 @@ struct CodexAssistantProseView: View {
 
 /// Minimal inline Codex tool-group disclosure row with an expandable vertical rail.
 struct CodexInlineToolGroupView: View {
+    var entryID: String = ""
     let steps: [RemoteAgentToolStep]
     let duration: Double?
     let isRunning: Bool
 
     @State private var isExpanded = false
+    @State private var showAllSteps = false
+
+    private static let initialVisibleSteps = 10
+
+    private var expansionCacheKey: String {
+        entryID.isEmpty ? "" : "tools::\(entryID)"
+    }
 
     private var summaryText: String {
         var counts = (thinking: 0, commands: 0, reads: 0, searches: 0, edits: 0, other: 0)
@@ -602,10 +758,16 @@ struct CodexInlineToolGroupView: View {
     }
 
     var body: some View {
+        let visibleSteps: ArraySlice<RemoteAgentToolStep> = (showAllSteps || steps.count <= Self.initialVisibleSteps)
+            ? steps[...]
+            : steps.prefix(Self.initialVisibleSteps)
+        let hiddenCount = max(0, steps.count - visibleSteps.count)
+
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
                     isExpanded.toggle()
+                    TranscriptRowExpansionCache.shared.setExpanded(isExpanded, for: expansionCacheKey)
                 }
             } label: {
                 HStack(spacing: 7) {
@@ -645,8 +807,32 @@ struct CodexInlineToolGroupView: View {
                         .padding(.vertical, 2)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(steps) { step in
+                        ForEach(visibleSteps) { step in
                             CodexToolStepRow(tool: step)
+                        }
+                        if hiddenCount > 0 || (showAllSteps && steps.count > Self.initialVisibleSteps) {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    showAllSteps.toggle()
+                                }
+                            } label: {
+                                Text(
+                                    showAllSteps
+                                        ? String(localized: "Show Less")
+                                        : String(format: String(localized: "Show %lld more steps"), Int64(hiddenCount))
+                                )
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Theme.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Theme.hairline, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -654,6 +840,16 @@ struct CodexInlineToolGroupView: View {
                 .padding(.top, 2)
                 .transition(.opacity)
             }
+        }
+        .onAppear {
+            let cached = TranscriptRowExpansionCache.shared.isExpanded(for: expansionCacheKey)
+            if isExpanded != cached {
+                isExpanded = cached
+            }
+        }
+        .onChange(of: entryID) { _, _ in
+            isExpanded = TranscriptRowExpansionCache.shared.isExpanded(for: expansionCacheKey)
+            showAllSteps = false
         }
     }
 
@@ -691,8 +887,8 @@ private struct CodexToolStepRow: View {
     }
 
     private var hasDetails: Bool {
-        !tool.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || (tool.output?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        tool.input.hasNonWhitespaceContent
+            || (tool.output?.hasNonWhitespaceContent == true)
     }
 
     var body: some View {
@@ -766,11 +962,11 @@ private struct CodexToolStepRow: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     } else {
-                        if !tool.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            detailBlock(label: String(localized: "Input"), text: tool.input)
+                        if tool.input.hasNonWhitespaceContent {
+                            CodexToolDetailBlock(label: String(localized: "Input"), text: tool.input)
                         }
-                        if let output = tool.output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            detailBlock(label: String(localized: "Output"), text: output)
+                        if let output = tool.output, output.hasNonWhitespaceContent {
+                            CodexToolDetailBlock(label: String(localized: "Output"), text: output)
                         }
                     }
                 }
@@ -785,15 +981,46 @@ private struct CodexToolStepRow: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
+}
 
-    private func detailBlock(label: String, text: String) -> some View {
+private struct CodexToolDetailBlock: View {
+    let label: String
+    let text: String
+
+    @State private var showFull = false
+    private static let previewByteLimit = 8_192
+
+    private var isTruncated: Bool {
+        !showFull && text.utf8.count > Self.previewByteLimit
+    }
+
+    private var displayedText: String {
+        guard isTruncated else { return text }
+        let utf8 = text.utf8
+        let target = utf8.index(utf8.startIndex, offsetBy: Self.previewByteLimit, limitedBy: utf8.endIndex) ?? utf8.endIndex
+        let safeIndex = target.samePosition(in: text) ?? text.index(before: target)
+        return String(text[..<safeIndex]) + "\n…"
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(Theme.textTertiary)
-                .textCase(.uppercase)
-            ScrollView(.horizontal, showsIndicators: true) {
-                Text(text)
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(Theme.textTertiary)
+                    .textCase(.uppercase)
+                Spacer(minLength: 4)
+                if isTruncated {
+                    Button(String(localized: "Show full output")) {
+                        showFull = true
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.accentForeground)
+                    .buttonStyle(.plain)
+                }
+            }
+            ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                Text(displayedText)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(Theme.codeText)
                     .textSelection(.enabled)
@@ -1592,11 +1819,16 @@ struct RemoteFileBadgeView: View {
 }
 
 struct AgentChangedFilesCard: View {
+    var entryID: String = ""
     let diffs: [RemoteAgentCodeDiff]
     let onOpenDiff: (RemoteAgentCodeDiff, [RemoteAgentCodeDiff]) -> Void
 
     @State private var showAll = false
     private static let collapsedLimit = 6
+
+    private var expansionCacheKey: String {
+        entryID.isEmpty ? "" : "diffs::\(entryID)"
+    }
 
     private var visibleDiffs: [RemoteAgentCodeDiff] {
         showAll || diffs.count <= Self.collapsedLimit
@@ -1718,6 +1950,7 @@ struct AgentChangedFilesCard: View {
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) {
                         showAll.toggle()
+                        TranscriptRowExpansionCache.shared.setExpanded(showAll, for: expansionCacheKey)
                     }
                 } label: {
                     Text(showAll
@@ -1738,6 +1971,15 @@ struct AgentChangedFilesCard: View {
                 .stroke(Theme.border, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onAppear {
+            let cached = TranscriptRowExpansionCache.shared.isExpanded(for: expansionCacheKey)
+            if showAll != cached {
+                showAll = cached
+            }
+        }
+        .onChange(of: entryID) { _, _ in
+            showAll = TranscriptRowExpansionCache.shared.isExpanded(for: expansionCacheKey)
+        }
     }
 }
 
@@ -1750,9 +1992,6 @@ struct RemoteCodeDiffSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedDiffID: String
-    @State private var copied = false
-    @State private var showingCommentAlert = false
-    @State private var commentDraft = ""
 
     init(
         diff: RemoteAgentCodeDiff,
@@ -1805,7 +2044,6 @@ struct RemoteCodeDiffSheet: View {
                                     let isSelected = item.id == activeDiff.id
                                     Button {
                                         selectedDiffID = item.id
-                                        copied = false
                                     } label: {
                                         HStack(spacing: 5) {
                                             RemoteFileBadgeView(filename: item.filename)
@@ -1877,10 +2115,8 @@ struct RemoteCodeDiffSheet: View {
 
                     Rectangle().fill(Theme.border).frame(height: 1)
 
-                    ScrollView([.vertical, .horizontal]) {
-                        UnifiedDiffCodeView(patch: activeDiff.patch)
-                            .padding(12)
-                    }
+                    RemoteCodeDiffChunkedCanvas(patch: activeDiff.patch)
+                        .equatable()
                 }
             }
             .navigationTitle(activeDiff.filename)
@@ -1890,53 +2126,137 @@ struct RemoteCodeDiffSheet: View {
                     Button("Done") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        if onSendFeedback != nil {
-                            Button {
-                                commentDraft = ""
-                                showingCommentAlert = true
-                            } label: {
-                                Image(systemName: "text.bubble")
-                            }
-                            .accessibilityLabel(Text("Comment on diff"))
-                        }
-
-                        Button {
-                            UIPasteboard.general.string = activeDiff.patch
-                            copied = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.5))
-                                copied = false
-                            }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        }
-                        .accessibilityLabel(Text("Copy diff"))
-
-                        if let path = resolvedFilePath {
-                            Button {
+                    RemoteCodeDiffToolbarActions(
+                        diffID: activeDiff.id,
+                        filePath: activeDiff.file_path,
+                        patch: activeDiff.patch,
+                        resolvedFilePath: resolvedFilePath,
+                        onOpenFile: { path in
+                            dismiss()
+                            onOpenFile(path)
+                        },
+                        onSendFeedback: onSendFeedback.map { send in
+                            { snippet in
                                 dismiss()
-                                onOpenFile(path)
-                            } label: {
-                                Label("Preview", systemImage: "eye")
+                                send(snippet)
                             }
                         }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Chunked native-TextKit diff canvas for `RemoteCodeDiffSheet` so 1,000+ line
+/// patches render lazily in 80-line native `UITextView` slabs with uniform width.
+private struct RemoteCodeDiffChunkedCanvas: View, Equatable {
+    let patch: String
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.patch == rhs.patch
+    }
+
+    var body: some View {
+        let split = UnifiedDiffAttributedBuilder.chunks(for: patch, linesPerChunk: 80)
+        let sharedMinWidth = ceil(
+            CGFloat(split.maxColumns) * UnifiedDiffAttributedBuilder.estimatedCharAdvance()
+        ) + UnifiedDiffAttributedBuilder.horizontalInset * 2 + 8
+
+        ScrollView([.vertical, .horizontal]) {
+            if split.chunks.count <= 1 {
+                UnifiedDiffCodeView(
+                    patch: patch,
+                    minContentWidth: sharedMinWidth
+                )
+                .equatable()
+                .padding(12)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(split.chunks.enumerated()), id: \.offset) { _, chunk in
+                        UnifiedDiffCodeView(
+                            patch: chunk,
+                            minContentWidth: sharedMinWidth
+                        )
+                        .equatable()
                     }
                 }
+                .padding(12)
             }
-            .alert(String(localized: "Comment on file"), isPresented: $showingCommentAlert) {
-                TextField(String(localized: "Add feedback for the Agent…"), text: $commentDraft)
-                Button(String(localized: "Cancel"), role: .cancel) {}
-                Button(String(localized: "Insert")) {
-                    let trimmed = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, let onSendFeedback else { return }
-                    let snippet = "`\(activeDiff.file_path)`: \(trimmed)"
-                    dismiss()
-                    onSendFeedback(snippet)
+        }
+    }
+}
+
+/// Isolates transient copy checkmark and comment-alert draft state from the
+/// heavy diff canvas so toolbar interactions never re-evaluate the patch view.
+private struct RemoteCodeDiffToolbarActions: View {
+    let diffID: String
+    let filePath: String
+    let patch: String
+    let resolvedFilePath: String?
+    let onOpenFile: (String) -> Void
+    let onSendFeedback: ((String) -> Void)?
+
+    @State private var copied = false
+    @State private var copyResetTask: Task<Void, Never>?
+    @State private var showingCommentAlert = false
+    @State private var commentDraft = ""
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if onSendFeedback != nil {
+                Button {
+                    commentDraft = ""
+                    showingCommentAlert = true
+                } label: {
+                    Image(systemName: "text.bubble")
                 }
-            } message: {
-                Text(activeDiff.file_path)
+                .accessibilityLabel(Text("Comment on diff"))
             }
+
+            Button {
+                UIPasteboard.general.string = patch
+                MobileHaptics.success()
+                copied = true
+                copyResetTask?.cancel()
+                copyResetTask = Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    guard !Task.isCancelled else { return }
+                    copied = false
+                }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            }
+            .accessibilityLabel(Text("Copy diff"))
+
+            if let path = resolvedFilePath {
+                Button {
+                    onOpenFile(path)
+                } label: {
+                    Label("Preview", systemImage: "eye")
+                }
+            }
+        }
+        .onChange(of: diffID) { _, _ in
+            copied = false
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+        .alert(String(localized: "Comment on file"), isPresented: $showingCommentAlert) {
+            TextField(String(localized: "Add feedback for the Agent…"), text: $commentDraft)
+            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(String(localized: "Insert")) {
+                let trimmed = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, let onSendFeedback else { return }
+                let snippet = "`\(filePath)`: \(trimmed)"
+                onSendFeedback(snippet)
+            }
+        } message: {
+            Text(filePath)
         }
     }
 }
@@ -2092,28 +2412,10 @@ struct RemoteAgentChecklistCard: View {
                 .font(.system(size: 9.5, weight: .bold))
                 .foregroundStyle(.green)
         case "in_progress":
-            ZStack {
-                if isChecklistAnimating {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                        let raw = context.date.timeIntervalSinceReferenceDate
-                            .truncatingRemainder(dividingBy: 1.6)
-                        let phase = min(max((raw >= 0 ? raw : raw + 1.6) / 1.6, 0), 1)
-                        let eased = 1.0 - pow(1.0 - phase, 2.2)
-                        let diameter = 6.5 + 6.5 * CGFloat(eased)
-                        let opacity = (1.0 - eased) * (colorScheme == .dark ? 0.55 : 0.45)
-                        Circle()
-                            .fill(Theme.accent.opacity(opacity))
-                            .frame(width: diameter, height: diameter)
-                    }
-                }
-                Circle()
-                    .fill(Theme.accent.opacity(colorScheme == .dark ? 0.16 : 0.12))
-                    .frame(width: 10, height: 10)
-                Circle()
-                    .fill(Theme.accentForeground)
-                    .frame(width: 6.5, height: 6.5)
-            }
-            .frame(width: 13, height: 13)
+            RemoteChecklistPulseDot(
+                isAnimating: isChecklistAnimating,
+                isDark: colorScheme == .dark
+            )
         case "failed":
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 10))
@@ -2139,59 +2441,75 @@ struct RemoteAgentChecklistCard: View {
     }
 }
 
+/// GPU render-server pulse dot replacing per-step 30 Hz SwiftUI `TimelineView`s
+/// with zero main-thread body invalidations per frame.
+private struct RemoteChecklistPulseDot: View {
+    let isAnimating: Bool
+    let isDark: Bool
+
+    @State private var expanded = false
+
+    var body: some View {
+        ZStack {
+            if isAnimating {
+                Circle()
+                    .fill(Theme.accent.opacity(isDark ? 0.48 : 0.38))
+                    .frame(width: 6.5, height: 6.5)
+                    .scaleEffect(expanded ? 2.0 : 1.0)
+                    .opacity(expanded ? 0.0 : 1.0)
+                    .animation(
+                        .easeOut(duration: 1.5).repeatForever(autoreverses: false),
+                        value: expanded
+                    )
+                    .onAppear {
+                        expanded = true
+                    }
+                    .onDisappear {
+                        expanded = false
+                    }
+            }
+            Circle()
+                .fill(Theme.accent.opacity(isDark ? 0.16 : 0.12))
+                .frame(width: 10, height: 10)
+            Circle()
+                .fill(Theme.accentForeground)
+                .frame(width: 6.5, height: 6.5)
+        }
+        .frame(width: 13, height: 13)
+    }
+}
+
+/// Render-server opacity pulse replacing the 60 Hz `GeometryReader` + `TimelineView`
+/// + offscreen `.mask` shimmer (0% SwiftUI CPU work while active).
 private struct RemoteChecklistShimmerText: View {
     let text: String
     let isAnimating: Bool
 
+    @State private var dimPhase = false
+
     var body: some View {
         Text(text)
             .font(.caption)
-            .foregroundStyle(Theme.textSecondary)
+            .foregroundStyle(isAnimating ? Theme.accentForeground : Theme.textSecondary)
+            .opacity(isAnimating ? (dimPhase ? 0.55 : 1.0) : 1.0)
             .lineLimit(1)
             .truncationMode(.tail)
-            .overlay {
+            .animation(
+                isAnimating
+                    ? .easeInOut(duration: 1.05).repeatForever(autoreverses: true)
+                    : .default,
+                value: dimPhase
+            )
+            .onAppear {
                 if isAnimating {
-                    GeometryReader { proxy in
-                        let width = max(proxy.size.width, 1)
-                        let height = max(proxy.size.height, 1)
-                        let bandWidth = min(max(44, width * 0.34), 96)
-                        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-                            let raw = context.date.timeIntervalSinceReferenceDate
-                                .truncatingRemainder(dividingBy: 2.0)
-                            let phase = (raw >= 0 ? raw : raw + 2.0) / 2.0
-                            ZStack(alignment: .leading) {
-                                Color.clear
-                                if phase <= 0.80 {
-                                    let progress = CGFloat(min(max(phase / 0.80, 0), 1))
-                                    let offsetX = -bandWidth + (width + bandWidth) * progress
-                                    LinearGradient(
-                                        stops: [
-                                            .init(color: .clear, location: 0.0),
-                                            .init(color: Theme.accent.opacity(0.68), location: 0.24),
-                                            .init(color: Theme.accentForeground, location: 0.50),
-                                            .init(color: Theme.accent.opacity(0.68), location: 0.76),
-                                            .init(color: .clear, location: 1.0),
-                                        ],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                    .frame(width: bandWidth, height: height)
-                                    .offset(x: offsetX)
-                                }
-                            }
-                            .frame(width: width, height: height, alignment: .leading)
-                        }
-                    }
-                    .clipped()
-                    .mask(alignment: .leading) {
-                        Text(text)
-                            .font(.caption)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    dimPhase = true
                 }
+            }
+            .onChange(of: isAnimating) { _, active in
+                dimPhase = active
+            }
+            .onDisappear {
+                dimPhase = false
             }
     }
 }

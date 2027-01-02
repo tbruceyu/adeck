@@ -1,24 +1,17 @@
-import Combine
 import Foundation
+import Observation
 
 /// Smooth progressive reveal controller ("mock streaming") for newly arrived
 /// assistant and Bot replies on iOS, matching macOS's
 /// `AgentResponseStreamRevealController`.
 ///
-/// Remote CLI Agents and Bots often deliver replies in large completed chunks
-/// rather than per-token SSE deltas. This controller reveals *newly arrived*
-/// live reply text progressively at ~30 Hz using an adaptive catch-up pace
-/// (~0.35–2.2 s) while guaranteeing:
-/// - Initial history loads, disk-cache hydration, pagination prepends, and
-///   session switches render 100% instantly with zero reveal animation;
-/// - Frame 0 of any new reply always reveals at least one visible non-whitespace
-///   character so replacing typing dots (`• • •`) never flashes a blank frame;
-/// - Copy actions remain backed by the complete text (`fullText`);
-/// - Code fences (` ``` `) stay balanced during intermediate frames so
-///   `RichMarkdownView` renders cleanly;
-/// - Zero background CPU or retained timers once reveal settles or view hides.
+/// Uses `@Observable` with split `activeBlockID` (mutated only when a reply
+/// starts or settles) and `activeRevealedChars` (mutated at ~30 Hz) so ONLY the
+/// single streaming tail cell re-evaluates on each tick — zero parent
+/// `CodexThreadDetailView` invalidation and zero `UICollectionView` snapshot diff.
 @MainActor
-final class MobileResponseStreamRevealController: ObservableObject {
+@Observable
+final class MobileResponseStreamRevealController {
     /// Tick cadence (~30 Hz) — smooth on 60/120 Hz displays while keeping cell
     /// reconfiguration light.
     static let tickInterval: Duration = .milliseconds(33)
@@ -47,16 +40,35 @@ final class MobileResponseStreamRevealController: ObservableObject {
         var targetChars: Int
     }
 
-    /// Monotonic revision bumped whenever an active reveal advances or snaps,
-    /// allowing `VirtualizedTranscriptCollectionView` to reconfigure ONLY the
-    /// single streaming tail cell in O(1).
-    @Published private(set) var revealRevision: UInt64 = 0
+    /// Monotonic revision bumped whenever an active reveal advances or snaps.
+    private(set) var revealRevision: UInt64 = 0
 
-    private(set) var knownBlockLengths: [String: Int] = [:]
-    private(set) var activeReveal: ActiveReveal?
-    private var seededSessionIdentity: String?
-    private var hasSeededHistory = false
-    private var tickTask: Task<Void, Never>?
+    /// ID of the single block currently revealing (`nil` when idle). Assistant
+    /// cells observe this property first so non-streaming historical cells only
+    /// check once on reply start/end and NEVER re-evaluate during 30 Hz ticks.
+    private(set) var activeBlockID: String? = nil
+
+    /// Current revealed character budget for `activeBlockID`, observed ONLY by
+    /// the single streaming tail cell.
+    private(set) var activeRevealedChars: Int = 0
+
+    @ObservationIgnored private(set) var knownBlockLengths: [String: Int] = [:]
+    @ObservationIgnored private var knownBlockUTF8Counts: [String: Int] = [:]
+    @ObservationIgnored private(set) var activeReveal: ActiveReveal? {
+        didSet {
+            let nextID = activeReveal?.blockID
+            let nextChars = activeReveal?.revealedChars ?? 0
+            if activeBlockID != nextID {
+                activeBlockID = nextID
+            }
+            if activeRevealedChars != nextChars {
+                activeRevealedChars = nextChars
+            }
+        }
+    }
+    @ObservationIgnored private var seededSessionIdentity: String?
+    @ObservationIgnored private var hasSeededHistory = false
+    @ObservationIgnored private var tickTask: Task<Void, Never>?
 
     deinit {
         tickTask?.cancel()
@@ -78,8 +90,10 @@ final class MobileResponseStreamRevealController: ObservableObject {
         activeReveal = nil
         seededSessionIdentity = sessionIdentity
         knownBlockLengths.removeAll(keepingCapacity: true)
+        knownBlockUTF8Counts.removeAll(keepingCapacity: true)
         for block in blocks {
             knownBlockLengths[block.id] = block.length
+            knownBlockUTF8Counts[block.id] = block.text.utf8.count
         }
         hasSeededHistory = !blocks.isEmpty
         trimKnownIfNeeded()
@@ -169,13 +183,27 @@ final class MobileResponseStreamRevealController: ObservableObject {
 
         // Only animate the newest assistant block in the conversation tail; any
         // earlier blocks that arrived in the same batch snap to complete.
+        // Skip O(L) grapheme `.count` walks on earlier blocks whose UTF-8 byte
+        // count is already unchanged in `knownBlockUTF8Counts`.
         let latest = blocks[blocks.count - 1]
         for entry in blocks.dropLast() {
-            knownBlockLengths[entry.id] = entry.length
+            let utf8Len = entry.text.utf8.count
+            if knownBlockUTF8Counts[entry.id] != utf8Len {
+                knownBlockUTF8Counts[entry.id] = utf8Len
+                knownBlockLengths[entry.id] = entry.length
+            }
         }
 
         let previousKnown = knownBlockLengths[latest.id] ?? 0
-        knownBlockLengths[latest.id] = latest.length
+        let latestUTF8 = latest.text.utf8.count
+        let latestLength: Int
+        if knownBlockUTF8Counts[latest.id] == latestUTF8, let cached = knownBlockLengths[latest.id] {
+            latestLength = cached
+        } else {
+            latestLength = latest.length
+            knownBlockUTF8Counts[latest.id] = latestUTF8
+            knownBlockLengths[latest.id] = latestLength
+        }
         hasSeededHistory = true
         trimKnownIfNeeded()
 
@@ -188,9 +216,9 @@ final class MobileResponseStreamRevealController: ObservableObject {
         // Ignore whitespace-only assistant payloads so typing dots stay visible
         // until real visible text arrives.
         let hasVisibleContent = !latest.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard hasVisibleContent, latest.length > previousKnown, latest.length > 0 else {
+        guard hasVisibleContent, latestLength > previousKnown, latestLength > 0 else {
             if var existing = activeReveal, existing.blockID == latest.id {
-                existing.targetChars = latest.length
+                existing.targetChars = latestLength
                 if existing.revealedChars >= existing.targetChars {
                     activeReveal = nil
                     stopTimer()
@@ -203,18 +231,18 @@ final class MobileResponseStreamRevealController: ObservableObject {
         }
 
         if var existing = activeReveal, existing.blockID == latest.id {
-            existing.targetChars = latest.length
+            existing.targetChars = latestLength
             activeReveal = existing
         } else {
             // Seed with the first small burst immediately so frame 0 already shows
             // visible text instead of flashing empty when replacing `• • •`.
-            let initialBudget = Self.nextStepSize(remaining: latest.length - previousKnown)
+            let initialBudget = Self.nextStepSize(remaining: latestLength - previousKnown)
             let minimumVisible = Self.minimumCharsForFirstVisibleCharacter(in: latest.text)
             let initialRevealed = min(
-                latest.length,
+                latestLength,
                 max(previousKnown + initialBudget, minimumVisible)
             )
-            if initialRevealed >= latest.length {
+            if initialRevealed >= latestLength {
                 activeReveal = nil
                 stopTimer()
                 return
@@ -222,7 +250,7 @@ final class MobileResponseStreamRevealController: ObservableObject {
             activeReveal = ActiveReveal(
                 blockID: latest.id,
                 revealedChars: initialRevealed,
-                targetChars: latest.length
+                targetChars: latestLength
             )
             revealRevision &+= 1
         }
@@ -346,13 +374,41 @@ final class MobileResponseStreamRevealController: ObservableObject {
             || scalar.value == 95                           // _
     }
 
+    /// Allocation-free UTF-8 scan checking whether `markdown` ends inside an
+    /// unclosed triple-backtick code fence.
     private static func hasUnclosedCodeFence(_ markdown: String) -> Bool {
         var inFence = false
-        for rawLine in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmed = rawLine.drop(while: { $0 == " " || $0 == "\t" })
-            if trimmed.hasPrefix("```") {
-                inFence.toggle()
+        var atLineStart = true
+        var backtickRun = 0
+        for byte in markdown.utf8 {
+            if byte == 0x0A { // '\n'
+                if atLineStart && backtickRun >= 3 {
+                    inFence.toggle()
+                }
+                atLineStart = true
+                backtickRun = 0
+            } else if atLineStart {
+                if byte == 0x20 || byte == 0x09 {
+                    if backtickRun > 0 {
+                        if backtickRun >= 3 {
+                            inFence.toggle()
+                        }
+                        atLineStart = false
+                        backtickRun = 0
+                    }
+                } else if byte == 0x60 { // '`'
+                    backtickRun += 1
+                } else {
+                    if backtickRun >= 3 {
+                        inFence.toggle()
+                    }
+                    atLineStart = false
+                    backtickRun = 0
+                }
             }
+        }
+        if atLineStart && backtickRun >= 3 {
+            inFence.toggle()
         }
         return inFence
     }
@@ -388,6 +444,7 @@ final class MobileResponseStreamRevealController: ObservableObject {
         var removed = 0
         for key in knownBlockLengths.keys where key != activeID {
             knownBlockLengths.removeValue(forKey: key)
+            knownBlockUTF8Counts.removeValue(forKey: key)
             removed += 1
             if removed >= excess { break }
         }

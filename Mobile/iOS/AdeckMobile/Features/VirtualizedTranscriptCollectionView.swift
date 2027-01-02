@@ -146,6 +146,16 @@ enum VirtualizedTranscriptDiff {
 ///   item ID so loading earlier history never jumps or flashes.
 /// - **Keyboard-safe bottom pinning**: tracks `bounds.height` transitions inside
 ///   `layoutSubviews` without SwiftUI's iOS 18 `LazyVStack` keyboard blank-out.
+/// Metadata returned by a transcript row when the user long-presses it, enabling
+/// a single collection-level `UILongPressGestureRecognizer` + `UIEditMenuInteraction`
+/// instead of attaching a `UIViewRepresentable` anchor to every message bubble.
+struct TranscriptContextMenuPayload {
+    let copyText: String
+    let isMarkdown: Bool
+    var fontSize: CGFloat = 15
+    var onCopied: (() -> Void)? = nil
+}
+
 struct VirtualizedTranscriptCollectionView<
     Item: Identifiable & Equatable,
     HeaderContent: View,
@@ -171,6 +181,9 @@ struct VirtualizedTranscriptCollectionView<
     var showsFooter: Bool = false
     var footerFingerprint: String = ""
     var isScrollLocked: Bool = false
+    var isActivelyStreaming: Bool = false
+    var reuseClassKey: ((Item) -> Int)? = nil
+    var contextMenuPayload: ((Item) -> TranscriptContextMenuPayload?)? = nil
     var onLoadEarlier: (() -> Void)? = nil
     var onTapBackground: (() -> Void)? = nil
     @ViewBuilder let header: () -> HeaderContent
@@ -215,7 +228,10 @@ struct VirtualizedTranscriptCollectionView<
                     showsFooter: showsFooter,
                     footerFingerprint: footerFingerprint,
                     isScrollLocked: isScrollLocked,
+                    isActivelyStreaming: isActivelyStreaming,
                     showJumpButton: showJumpButton,
+                    reuseClassKey: reuseClassKey,
+                    contextMenuPayload: contextMenuPayload,
                     onLoadEarlier: onLoadEarlier,
                     onTapBackground: onTapBackground,
                     onShowJumpButtonChanged: { visible in
@@ -306,7 +322,10 @@ private struct TranscriptCollectionViewRepresentable<
     let showsFooter: Bool
     let footerFingerprint: String
     let isScrollLocked: Bool
+    let isActivelyStreaming: Bool
     let showJumpButton: Bool
+    let reuseClassKey: ((Item) -> Int)?
+    let contextMenuPayload: ((Item) -> TranscriptContextMenuPayload?)?
     let onLoadEarlier: (() -> Void)?
     let onTapBackground: (() -> Void)?
     let onShowJumpButtonChanged: (Bool) -> Void
@@ -319,7 +338,14 @@ private struct TranscriptCollectionViewRepresentable<
     }
 
     func makeUIView(context: Context) -> TranscriptCollectionView {
-        let layout = Self.makeLayout(contentPadding: contentPadding, itemSpacing: itemSpacing)
+        let coordinator = context.coordinator
+        let layout = Self.makeLayout(
+            contentPadding: contentPadding,
+            itemSpacing: itemSpacing,
+            estimatedRowHeightProvider: { [weak coordinator] in
+                coordinator?.estimatedRowHeight ?? 110
+            }
+        )
         let collectionView = TranscriptCollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
@@ -329,21 +355,37 @@ private struct TranscriptCollectionViewRepresentable<
         collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.selfSizingInvalidation = .enabledIncludingConstraints
         collectionView.isScrollEnabled = !isScrollLocked
-        collectionView.delegate = context.coordinator
+        collectionView.delegate = coordinator
 
         let backgroundTap = UITapGestureRecognizer(
-            target: context.coordinator,
+            target: coordinator,
             action: #selector(Coordinator.handleBackgroundTap(_:))
         )
         backgroundTap.name = "AdeckTranscriptBackgroundTap"
         backgroundTap.cancelsTouchesInView = false
         backgroundTap.delaysTouchesBegan = false
         backgroundTap.delaysTouchesEnded = false
-        backgroundTap.delegate = context.coordinator
+        backgroundTap.delegate = coordinator
         collectionView.addGestureRecognizer(backgroundTap)
 
-        context.coordinator.attach(to: collectionView)
-        context.coordinator.applyUpdate(from: self, isInitial: true)
+        // Single collection-level long-press recognizer + edit menu interaction
+        // replaces per-bubble UIViewRepresentable menu anchors across all cells.
+        let longPress = UILongPressGestureRecognizer(
+            target: coordinator,
+            action: #selector(Coordinator.handleCollectionLongPress(_:))
+        )
+        longPress.name = InPlaceMessageMenuAnchorView.longPressRecognizerName
+        longPress.minimumPressDuration = 0.36
+        longPress.allowableMovement = 12
+        longPress.delaysTouchesBegan = false
+        longPress.delaysTouchesEnded = false
+        longPress.cancelsTouchesInView = true
+        longPress.delegate = coordinator
+        collectionView.addGestureRecognizer(longPress)
+        coordinator.registerGestureRecognizers(backgroundTap: backgroundTap, longPress: longPress)
+
+        coordinator.attach(to: collectionView)
+        coordinator.applyUpdate(from: self, isInitial: true)
         return collectionView
     }
 
@@ -361,12 +403,16 @@ private struct TranscriptCollectionViewRepresentable<
 
     private static func makeLayout(
         contentPadding: EdgeInsets,
-        itemSpacing: CGFloat
+        itemSpacing: CGFloat,
+        estimatedRowHeightProvider: @escaping @MainActor () -> CGFloat
     ) -> UICollectionViewCompositionalLayout {
         UICollectionViewCompositionalLayout { sectionIndex, _ in
+            let estimatedHeight: CGFloat = sectionIndex == 1
+                ? MainActor.assumeIsolated { estimatedRowHeightProvider() }
+                : 44
             let itemSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0),
-                heightDimension: .estimated(sectionIndex == 1 ? 110 : 44)
+                heightDimension: .estimated(estimatedHeight)
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
@@ -402,14 +448,28 @@ private struct TranscriptCollectionViewRepresentable<
     // MARK: - Coordinator
 
     @MainActor
-    final class Coordinator: NSObject, UICollectionViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject,
+        UICollectionViewDelegate,
+        UIGestureRecognizerDelegate,
+        UIEditMenuInteractionDelegate
+    {
         private static var headerItemID: String { "__adeck_transcript_header__" }
         private static var footerItemID: String { "__adeck_transcript_footer__" }
         private static var topSpacerItemID: String { "__adeck_transcript_top_pad__" }
         private static var bottomSpacerItemID: String { "__adeck_transcript_bottom_pad__" }
+        private static var reuseBucketCount: Int { 8 }
+
+        private struct ActiveInlineSelection {
+            let itemID: String
+            let payload: TranscriptContextMenuPayload
+            let trigger: InPlaceSelectionTrigger
+        }
 
         private var parent: TranscriptCollectionViewRepresentable
         private weak var collectionView: TranscriptCollectionView?
+        private weak var backgroundTapRecognizer: UITapGestureRecognizer?
+        private weak var longPressRecognizer: UILongPressGestureRecognizer?
+        private var editMenuInteraction: UIEditMenuInteraction?
         private var dataSource: UICollectionViewDiffableDataSource<Int, String>?
 
         private var lastSessionKey = ""
@@ -426,10 +486,26 @@ private struct TranscriptCollectionViewRepresentable<
         private var itemsByID: [String: Item] = [:]
         private var orderedIDs: [String] = []
 
+        // Measured cell height cache keyed by item ID (invalidated on width bucket change)
+        // so CompositionalLayout uses realistic row estimates during fast scrolls.
+        private var measuredHeightsByID: [String: CGFloat] = [:]
+        private var measuredHeightSum: CGFloat = 0
+        private var measuredWidthBucket: Int = 0
+
+        var estimatedRowHeight: CGFloat {
+            guard !measuredHeightsByID.isEmpty else { return 110 }
+            let average = measuredHeightSum / CGFloat(measuredHeightsByID.count)
+            return min(max(average, 48), 360)
+        }
+
         private var isPinnedToBottom = true
         private var isUserScrolling = false
         private var hasPerformedInitialBottomScroll = false
         private var initialPinDeadline: Date?
+        // Only auto-pin on `onContentSizeChanged` when a programmatic/streaming/layout
+        // change authorized it — preventing scroll-yank when the user taps to expand
+        // a bottom tool group, changed-files card, or long user bubble.
+        private var allowAutoPinUntil: Date = .distantPast
         private var awaitingPrependAnchor = false
         private var activePrependAnchor: (id: String, viewportOffset: CGFloat, deadline: Date)?
         private var suppressAutoLoadUntil: Date = .distantPast
@@ -439,12 +515,27 @@ private struct TranscriptCollectionViewRepresentable<
         private var isAnimatedProgrammaticScroll = false
         private var animatedScrollGeneration: UInt64 = 0
 
+        private var pendingMenuTarget: (itemID: String, payload: TranscriptContextMenuPayload, cellPoint: CGPoint, relativeY: CGFloat)?
+        private var activeInlineSelection: ActiveInlineSelection?
+
         init(parent: TranscriptCollectionViewRepresentable) {
             self.parent = parent
         }
 
+        func registerGestureRecognizers(
+            backgroundTap: UITapGestureRecognizer,
+            longPress: UILongPressGestureRecognizer
+        ) {
+            self.backgroundTapRecognizer = backgroundTap
+            self.longPressRecognizer = longPress
+        }
+
         func attach(to collectionView: TranscriptCollectionView) {
             self.collectionView = collectionView
+
+            let menuInteraction = UIEditMenuInteraction(delegate: self)
+            collectionView.addInteraction(menuInteraction)
+            self.editMenuInteraction = menuInteraction
 
             let headerReg = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, _ in
                 guard let self else { return }
@@ -456,10 +547,30 @@ private struct TranscriptCollectionViewRepresentable<
                 .background(.clear)
             }
 
-            let rowReg = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, itemID in
+            let configureRowCell: UICollectionView.CellRegistration<UICollectionViewCell, String>.Handler = { [weak self] cell, _, itemID in
                 guard let self else { return }
                 cell.backgroundConfiguration = .clear()
-                if let item = self.itemsByID[itemID] {
+                if let selection = self.activeInlineSelection, selection.itemID == itemID {
+                    let colorScheme: ColorScheme = (self.collectionView?.traitCollection.userInterfaceStyle == .dark) ? .dark : .light
+                    cell.contentConfiguration = UIHostingConfiguration {
+                        InPlaceMessageSelectionContainer(
+                            rawText: selection.payload.copyText,
+                            isMarkdown: selection.payload.isMarkdown,
+                            fontSize: selection.payload.fontSize,
+                            trigger: selection.trigger,
+                            colorScheme: colorScheme,
+                            onCopied: { [weak self] in
+                                selection.payload.onCopied?()
+                                self?.endInlineSelection(for: itemID)
+                            },
+                            onEndSelection: { [weak self] in
+                                self?.endInlineSelection(for: itemID)
+                            }
+                        )
+                    }
+                    .margins(.all, 0)
+                    .background(.clear)
+                } else if let item = self.itemsByID[itemID] {
                     cell.contentConfiguration = UIHostingConfiguration {
                         self.parent.rowContent(item)
                     }
@@ -469,6 +580,13 @@ private struct TranscriptCollectionViewRepresentable<
                     cell.contentConfiguration = nil
                 }
                 cell.contentView.invalidateIntrinsicContentSize()
+            }
+
+            // Heterogeneous CellRegistration pool (8 buckets) ensures UIKit recycles
+            // user bubbles into user bubbles, prose into prose, tool cards into tool cards,
+            // avoiding SwiftUI view-graph teardown churn during scrolling.
+            let rowRegs: [UICollectionView.CellRegistration<UICollectionViewCell, String>] = (0..<Self.reuseBucketCount).map { _ in
+                UICollectionView.CellRegistration<UICollectionViewCell, String>(handler: configureRowCell)
             }
 
             let footerReg = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, _ in
@@ -490,7 +608,7 @@ private struct TranscriptCollectionViewRepresentable<
                 .background(.clear)
             }
 
-            dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { cv, indexPath, identifier in
+            dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { [weak self] cv, indexPath, identifier in
                 switch indexPath.section {
                 case 0:
                     if identifier == Self.headerItemID {
@@ -498,7 +616,15 @@ private struct TranscriptCollectionViewRepresentable<
                     }
                     return cv.dequeueConfiguredReusableCell(using: spacerReg, for: indexPath, item: identifier)
                 case 1:
-                    return cv.dequeueConfiguredReusableCell(using: rowReg, for: indexPath, item: identifier)
+                    let bucket: Int
+                    if let self,
+                       let item = self.itemsByID[identifier],
+                       let keyFn = self.parent.reuseClassKey {
+                        bucket = abs(keyFn(item)) % Self.reuseBucketCount
+                    } else {
+                        bucket = 0
+                    }
+                    return cv.dequeueConfiguredReusableCell(using: rowRegs[bucket], for: indexPath, item: identifier)
                 default:
                     if identifier == Self.footerItemID {
                         return cv.dequeueConfiguredReusableCell(using: footerReg, for: indexPath, item: identifier)
@@ -509,7 +635,14 @@ private struct TranscriptCollectionViewRepresentable<
 
             collectionView.onBoundsSizeChanged = { [weak self] oldSize, newSize in
                 guard let self else { return }
+                let widthBucket = Int(newSize.width.rounded())
+                if widthBucket != self.measuredWidthBucket {
+                    self.measuredWidthBucket = widthBucket
+                    self.measuredHeightsByID.removeAll(keepingCapacity: true)
+                    self.measuredHeightSum = 0
+                }
                 guard abs(oldSize.height - newSize.height) > 0.5 else { return }
+                self.allowAutoPinUntil = Date().addingTimeInterval(0.45)
                 if !self.hasPerformedInitialBottomScroll && newSize.height > 1 && !self.orderedIDs.isEmpty {
                     self.hasPerformedInitialBottomScroll = true
                     self.isPinnedToBottom = true
@@ -528,8 +661,14 @@ private struct TranscriptCollectionViewRepresentable<
                     self.publishJumpButtonIfNeeded()
                     return
                 }
-                if self.isPinnedToBottom && !self.isUserScrolling && !self.awaitingPrependAnchor {
+                let now = Date()
+                let canAutoPin = self.parent.isActivelyStreaming
+                    || now <= self.allowAutoPinUntil
+                    || (self.initialPinDeadline.map { now <= $0 } ?? false)
+                if canAutoPin && self.isPinnedToBottom && !self.isUserScrolling && !self.awaitingPrependAnchor {
                     self.pinToBottomOffsetImmediately()
+                } else if let collectionView = self.collectionView, !self.isUserScrolling {
+                    self.isPinnedToBottom = self.isNearBottom(collectionView)
                 }
                 self.publishJumpButtonIfNeeded()
             }
@@ -552,11 +691,17 @@ private struct TranscriptCollectionViewRepresentable<
                 awaitingPrependAnchor = false
                 activePrependAnchor = nil
                 initialPinDeadline = Date().addingTimeInterval(0.35)
+                allowAutoPinUntil = Date().addingTimeInterval(0.45)
                 suppressAutoLoadUntil = Date().addingTimeInterval(0.25)
                 lastItemsRevision = 0
                 lastContentFingerprint = ""
                 itemsByID.removeAll(keepingCapacity: true)
                 orderedIDs.removeAll(keepingCapacity: true)
+                measuredHeightsByID.removeAll(keepingCapacity: true)
+                measuredHeightSum = 0
+                activeInlineSelection = nil
+                pendingMenuTarget = nil
+                editMenuInteraction?.dismissMenu()
                 publishJumpButtonIfNeeded(deferred: true)
             }
 
@@ -576,6 +721,7 @@ private struct TranscriptCollectionViewRepresentable<
                 isUserScrolling = false
                 awaitingPrependAnchor = false
                 activePrependAnchor = nil
+                allowAutoPinUntil = Date().addingTimeInterval(0.55)
             }
 
             let explicitItemScrollRequested = next.scrollToItemTrigger != lastScrollToItemTrigger
@@ -648,6 +794,12 @@ private struct TranscriptCollectionViewRepresentable<
 
             itemsByID = newItemsByID
             orderedIDs = newOrderedIDs
+            if let selection = activeInlineSelection, newItemsByID[selection.itemID] == nil {
+                activeInlineSelection = nil
+            }
+            if itemsChanged || footerChanged {
+                allowAutoPinUntil = Date().addingTimeInterval(0.45)
+            }
             lastItemsRevision = next.itemsRevision
             lastContentFingerprint = next.contentFingerprint
             let prevShowsHeader = lastShowsHeader
@@ -759,6 +911,176 @@ private struct TranscriptCollectionViewRepresentable<
             parent.onTapBackground?()
         }
 
+        @objc func handleCollectionLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began,
+                  let collectionView,
+                  collectionView.window != nil,
+                  !collectionView.isDragging,
+                  !collectionView.isDecelerating,
+                  activeInlineSelection == nil,
+                  let payloadProvider = parent.contextMenuPayload else { return }
+
+            let pointInCV = recognizer.location(in: collectionView)
+            guard let indexPath = collectionView.indexPathForItem(at: pointInCV),
+                  indexPath.section == 1,
+                  let itemID = dataSource?.itemIdentifier(for: indexPath),
+                  let item = itemsByID[itemID],
+                  let payload = payloadProvider(item),
+                  payload.copyText.hasNonWhitespaceContent else {
+                return
+            }
+
+            let cellPoint: CGPoint
+            let relativeY: CGFloat
+            if let cell = collectionView.cellForItem(at: indexPath), cell.bounds.height > 0 {
+                cellPoint = recognizer.location(in: cell)
+                relativeY = min(max(cellPoint.y / cell.bounds.height, 0), 1)
+            } else {
+                cellPoint = .zero
+                relativeY = 0
+            }
+
+            pendingMenuTarget = (
+                itemID: itemID,
+                payload: payload,
+                cellPoint: cellPoint,
+                relativeY: relativeY
+            )
+            MobileHaptics.medium()
+            editMenuInteraction?.dismissMenu()
+            let config = UIEditMenuConfiguration(identifier: nil, sourcePoint: pointInCV)
+            editMenuInteraction?.presentEditMenu(with: config)
+        }
+
+        private func beginInlineSelection(
+            itemID: String,
+            payload: TranscriptContextMenuPayload,
+            trigger: InPlaceSelectionTrigger
+        ) {
+            let previousID = activeInlineSelection?.itemID
+            activeInlineSelection = ActiveInlineSelection(
+                itemID: itemID,
+                payload: payload,
+                trigger: trigger
+            )
+            var idsToReconfigure = [itemID]
+            if let previousID, previousID != itemID {
+                idsToReconfigure.append(previousID)
+            }
+            reconfigureItemsByID(idsToReconfigure)
+        }
+
+        private func endInlineSelection(for itemID: String) {
+            guard activeInlineSelection?.itemID == itemID else { return }
+            activeInlineSelection = nil
+            reconfigureItemsByID([itemID])
+        }
+
+        private func reconfigureItemsByID(_ ids: [String]) {
+            guard let collectionView, let dataSource else { return }
+            var snapshot = dataSource.snapshot()
+            let valid = ids.filter { snapshot.indexOfItem($0) != nil }
+            guard !valid.isEmpty else { return }
+            snapshot.reconfigureItems(valid)
+            UIView.performWithoutAnimation {
+                dataSource.apply(snapshot, animatingDifferences: false)
+                let paths = valid.compactMap { dataSource.indexPath(for: $0) }
+                if !paths.isEmpty {
+                    for ip in paths {
+                        collectionView.cellForItem(at: ip)?.contentView.invalidateIntrinsicContentSize()
+                    }
+                    let invalidation = UICollectionViewLayoutInvalidationContext()
+                    invalidation.invalidateItems(at: paths)
+                    collectionView.collectionViewLayout.invalidateLayout(with: invalidation)
+                    collectionView.layoutIfNeeded()
+                }
+            }
+        }
+
+        // MARK: - UIEditMenuInteractionDelegate
+
+        nonisolated func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction,
+            targetRectFor configuration: UIEditMenuConfiguration
+        ) -> CGRect {
+            MainActor.assumeIsolated {
+                CGRect(
+                    x: configuration.sourcePoint.x - 1,
+                    y: configuration.sourcePoint.y - 12,
+                    width: 2,
+                    height: 24
+                )
+            }
+        }
+
+        nonisolated func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction,
+            menuFor configuration: UIEditMenuConfiguration,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            MainActor.assumeIsolated {
+                guard let target = self.pendingMenuTarget else { return nil }
+                let selectText = UIAction(
+                    title: String(localized: "Select Text"),
+                    image: UIImage(systemName: "selection.pin.in.out")
+                ) { [weak self] _ in
+                    guard let self else { return }
+                    MobileHaptics.selection()
+                    self.beginInlineSelection(
+                        itemID: target.itemID,
+                        payload: target.payload,
+                        trigger: InPlaceSelectionTrigger(
+                            point: target.cellPoint,
+                            relativeY: target.relativeY
+                        )
+                    )
+                }
+                let copyAll = UIAction(
+                    title: String(localized: "Copy All"),
+                    image: UIImage(systemName: "doc.on.doc")
+                ) { _ in
+                    UIPasteboard.general.string = target.payload.copyText
+                    MobileHaptics.success()
+                    target.payload.onCopied?()
+                }
+                return UIMenu(children: [selectText, copyAll])
+            }
+        }
+
+        // MARK: - Measured Height Cache Tracking
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            willDisplay cell: UICollectionViewCell,
+            forItemAt indexPath: IndexPath
+        ) {
+            recordMeasuredHeight(cell.bounds.height, for: indexPath)
+        }
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            didEndDisplaying cell: UICollectionViewCell,
+            forItemAt indexPath: IndexPath
+        ) {
+            recordMeasuredHeight(cell.bounds.height, for: indexPath)
+        }
+
+        private func recordMeasuredHeight(_ height: CGFloat, for indexPath: IndexPath) {
+            guard indexPath.section == 1,
+                  height > 1,
+                  let itemID = dataSource?.itemIdentifier(for: indexPath) else {
+                return
+            }
+            if let old = measuredHeightsByID[itemID] {
+                guard abs(old - height) > 0.5 else { return }
+                measuredHeightSum += (height - old)
+                measuredHeightsByID[itemID] = height
+            } else {
+                measuredHeightsByID[itemID] = height
+                measuredHeightSum += height
+            }
+        }
+
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
@@ -766,7 +1088,10 @@ private struct TranscriptCollectionViewRepresentable<
             // Do not fire tap-to-dismiss-keyboard simultaneously with a long-press
             // menu gesture (whose finger-up would otherwise trigger a tap and dismiss
             // the freshly presented edit menu).
-            if otherGestureRecognizer is UILongPressGestureRecognizer {
+            if gestureRecognizer === backgroundTapRecognizer && otherGestureRecognizer is UILongPressGestureRecognizer {
+                return false
+            }
+            if gestureRecognizer === longPressRecognizer && otherGestureRecognizer is UITapGestureRecognizer {
                 return false
             }
             return true
@@ -776,6 +1101,25 @@ private struct TranscriptCollectionViewRepresentable<
             _ gestureRecognizer: UIGestureRecognizer,
             shouldReceive touch: UITouch
         ) -> Bool {
+            if gestureRecognizer === longPressRecognizer {
+                guard let collectionView,
+                      activeInlineSelection == nil,
+                      !collectionView.isDragging,
+                      !collectionView.isDecelerating,
+                      let payloadProvider = parent.contextMenuPayload else {
+                    return false
+                }
+                let point = touch.location(in: collectionView)
+                guard let indexPath = collectionView.indexPathForItem(at: point),
+                      indexPath.section == 1,
+                      let itemID = dataSource?.itemIdentifier(for: indexPath),
+                      let item = itemsByID[itemID],
+                      let payload = payloadProvider(item),
+                      payload.copyText.hasNonWhitespaceContent else {
+                    return false
+                }
+                return true
+            }
             var current = touch.view
             while let view = current, view !== collectionView {
                 if view is UIControl || view is UITextView {
@@ -834,6 +1178,9 @@ private struct TranscriptCollectionViewRepresentable<
             isAnimatedProgrammaticScroll = false
             animatedScrollGeneration &+= 1
             if isPinnedToBottom && !isUserScrolling {
+                // Keep auto-pinning armed briefly while newly revealed bottom cells
+                // finish self-sizing after an explicit jump-to-bottom animation.
+                allowAutoPinUntil = Date().addingTimeInterval(0.45)
                 pinToBottomOffsetImmediately()
             }
             publishJumpButtonIfNeeded()
@@ -1000,14 +1347,20 @@ private struct TranscriptCollectionViewRepresentable<
 
         private func pinToBottomOffsetImmediately() {
             guard let collectionView else { return }
-            let maxY = maxBottomOffsetY(collectionView)
-            guard maxY > 0, abs(collectionView.contentOffset.y - maxY) > 1.0 else { return }
             isProgrammaticScroll = true
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            collectionView.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
-            CATransaction.commit()
-            isProgrammaticScroll = false
+            defer {
+                CATransaction.commit()
+                isProgrammaticScroll = false
+            }
+            collectionView.layoutIfNeeded()
+            for _ in 0..<2 {
+                let maxY = maxBottomOffsetY(collectionView)
+                guard maxY > 0, abs(collectionView.contentOffset.y - maxY) > 1.0 else { break }
+                collectionView.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+                collectionView.layoutIfNeeded()
+            }
         }
 
         private func maxBottomOffsetY(_ scrollView: UIScrollView) -> CGFloat {

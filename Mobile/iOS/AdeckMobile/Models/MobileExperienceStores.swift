@@ -1,19 +1,57 @@
 import Foundation
+import UIKit
 
 // MARK: - Persistent Draft Store
 
 /// Persists unsent drafts across app restarts, strictly partitioned per account.
+///
+/// Updates the in-memory dictionary synchronously in O(1) while coalescing
+/// `UserDefaults` plist writes behind a 500 ms debounce (flushing immediately
+/// on clear/remove or app resignation) so typing never blocks the main thread
+/// on synchronous `cfprefsd` XPC IPC.
 @MainActor
 final class MobileDraftStore {
-    private let defaults: UserDefaults
+    private nonisolated(unsafe) let defaults: UserDefaults
     private let storageKey: String
-    private var values: [String: String] = [:]
+    private nonisolated(unsafe) var values: [String: String] = [:]
+    private var persistTask: Task<Void, Never>?
+    private nonisolated(unsafe) var isDirty = false
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+    private let persistDebounce: Duration
 
-    init(accountID: String, defaults: UserDefaults = .standard) {
+    init(
+        accountID: String,
+        defaults: UserDefaults = .standard,
+        persistDebounce: Duration = .milliseconds(500)
+    ) {
         self.defaults = defaults
         self.storageKey = "mobile.drafts.v1.\(accountID)"
+        self.persistDebounce = persistDebounce
         if let stored = defaults.dictionary(forKey: storageKey) as? [String: String] {
             values = stored
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.flushPendingPersistence()
+            }
+        }
+    }
+
+    deinit {
+        persistTask?.cancel()
+        if isDirty {
+            if values.isEmpty {
+                defaults.removeObject(forKey: storageKey)
+            } else {
+                defaults.set(values, forKey: storageKey)
+            }
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
         }
     }
 
@@ -21,6 +59,8 @@ final class MobileDraftStore {
         values[key] ?? ""
     }
 
+    /// Synchronously updates and persists a draft (preserving immediate
+    /// cross-instance visibility for explicit callers and unit tests).
     func set(_ text: String, for key: String) {
         if text.isEmpty {
             guard values.removeValue(forKey: key) != nil else { return }
@@ -28,26 +68,66 @@ final class MobileDraftStore {
             guard values[key] != text else { return }
             values[key] = text
         }
-        persist()
+        persistNow()
+    }
+
+    /// Updates the in-memory draft synchronously in O(1) while coalescing
+    /// `UserDefaults` plist writes behind `persistDebounce` (flushing immediately
+    /// on clear/remove, app resignation, or teardown) so live composer typing
+    /// never blocks `@MainActor` on synchronous `cfprefsd` XPC IPC.
+    func setDebounced(_ text: String, for key: String) {
+        if text.isEmpty {
+            guard values.removeValue(forKey: key) != nil else { return }
+        } else {
+            guard values[key] != text else { return }
+            values[key] = text
+        }
+        schedulePersist()
     }
 
     func clearIfMatching(_ expected: String, for key: String) {
         guard values[key] == expected else { return }
         values.removeValue(forKey: key)
-        persist()
+        persistNow()
     }
 
     func remove(for key: String) {
         guard values.removeValue(forKey: key) != nil else { return }
-        persist()
+        persistNow()
     }
 
     func clearAll() {
+        persistTask?.cancel()
+        persistTask = nil
+        isDirty = false
         values.removeAll()
         defaults.removeObject(forKey: storageKey)
     }
 
-    private func persist() {
+    func flushPendingPersistence() {
+        guard isDirty else { return }
+        persistNow()
+    }
+
+    private func schedulePersist() {
+        isDirty = true
+        persistTask?.cancel()
+        let delay = persistDebounce
+        if delay == .zero {
+            persistNow()
+            return
+        }
+        persistTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.persistNow()
+        }
+    }
+
+    private func persistNow() {
+        persistTask?.cancel()
+        persistTask = nil
+        isDirty = false
         if values.isEmpty {
             defaults.removeObject(forKey: storageKey)
         } else {
@@ -105,7 +185,7 @@ final class MobileOfflineMessageQueue: ObservableObject {
 
     private var activeFlushScopes: Set<String> = []
     private var pendingReflushScopes: Set<String> = []
-    private let defaults: UserDefaults
+    private nonisolated(unsafe) let defaults: UserDefaults
     private let storageKey: String
 
     init(accountID: String, defaults: UserDefaults = .standard) {
@@ -258,7 +338,7 @@ final class MobileAttentionInboxStore: ObservableObject {
 
     private var clearedIDOrder: [String] = []
     private var lastObservedStatusByKey: [String: RemoteAgentStatus] = [:]
-    private let defaults: UserDefaults
+    private nonisolated(unsafe) let defaults: UserDefaults
     private let storageKey: String
 
     private struct PersistedState: Codable {
@@ -445,7 +525,7 @@ final class MobileAttentionInboxStore: ObservableObject {
 final class MobileQuickCommandsStore: ObservableObject {
     @Published private(set) var commandsByDevice: [String: [RemoteQuickCommand]] = [:]
 
-    private let defaults: UserDefaults
+    private nonisolated(unsafe) let defaults: UserDefaults
     private let storageKey: String
 
     init(accountID: String, defaults: UserDefaults = .standard) {

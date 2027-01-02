@@ -30,7 +30,7 @@ enum MessageSelectableTextBuilder {
             )
         }
 
-        let blocks = MarkdownDocumentParser.parse(rawText)
+        let blocks = MarkdownRenderCache.shared.blocks(for: rawText)
         guard !blocks.isEmpty else {
             return buildAttributedText(rawText: rawText, isMarkdown: false, baseFontSize: baseFontSize)
         }
@@ -263,7 +263,8 @@ enum MessageSelectableTextBuilder {
             .foregroundColor: color,
             .paragraphStyle: paragraphStyle,
         ]
-        guard let parsed = try? AttributedString(
+        guard MarkdownRenderCache.mayContainInlineMarkdown(raw),
+              let parsed = try? AttributedString(
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace,
@@ -310,7 +311,8 @@ enum MessageSelectableTextBuilder {
     }
 
     private static func stripInlineMarkdownSyntax(_ raw: String) -> String {
-        guard let parsed = try? AttributedString(
+        guard MarkdownRenderCache.mayContainInlineMarkdown(raw),
+              let parsed = try? AttributedString(
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace,
@@ -390,7 +392,7 @@ enum MessageSelectableTextBuilder {
 
 // MARK: - In-Place Long-Press Menu (`UIEditMenuInteraction`) & In-Place Text Selection
 
-private struct InPlaceSelectionTrigger: Equatable {
+struct InPlaceSelectionTrigger: Equatable {
     let point: CGPoint
     let relativeY: CGFloat
 }
@@ -430,7 +432,7 @@ struct InPlaceMessageMenuModifier: ViewModifier {
                 content
                     .overlay {
                         InPlaceMessageMenuBridge(
-                            isEnabled: !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                            isEnabled: copyText.hasNonWhitespaceContent,
                             onSelectText: { point, relativeY in
                                 activeSelection = InPlaceSelectionTrigger(
                                     point: point,
@@ -447,7 +449,7 @@ struct InPlaceMessageMenuModifier: ViewModifier {
             }
         }
         .onChange(of: copyText) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !newValue.hasNonWhitespaceContent {
                 activeSelection = nil
             }
         }
@@ -566,6 +568,11 @@ final class InPlaceMessageMenuAnchorView: UIView,
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Fast-path: avoid repeating superview reflection (`String(describing: type(of:))`)
+        // on every layout pass once the long-press recognizer is already attached.
+        if observedHostView != nil, longPressRecognizer != nil {
+            return
+        }
         attachLongPressIfNeeded()
     }
 
@@ -737,7 +744,7 @@ final class InPlaceMessageMenuAnchorView: UIView,
 
 // MARK: - In-Place Native `UITextView` Selection (Zero Modal Sheet)
 
-private struct InPlaceMessageSelectionContainer: View {
+struct InPlaceMessageSelectionContainer: View {
     let rawText: String
     let isMarkdown: Bool
     let fontSize: CGFloat

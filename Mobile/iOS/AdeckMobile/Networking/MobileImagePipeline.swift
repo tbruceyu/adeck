@@ -185,11 +185,18 @@ final class RemoteImageVersionIndex {
     private let maxEntries: Int
     private var entries: [String: RemoteImageVersionEntry] = [:]
     private var persistTask: Task<Void, Never>?
+    private var hydrateTask: Task<Void, Never>?
 
     init(storageURL: URL?, maxEntries: Int = defaultMaxEntries) {
         self.storageURL = storageURL
         self.maxEntries = max(1, maxEntries)
-        loadFromDisk()
+        startAsyncHydration()
+    }
+
+    /// Awaits initial off-main-thread disk hydration before cache-first remote
+    /// image lookups so cold launches never block `@MainActor` on JSON decoding.
+    func ensureHydrated() async {
+        await hydrateTask?.value
     }
 
     var count: Int { entries.count }
@@ -312,11 +319,15 @@ final class RemoteImageVersionIndex {
     }
 
     func removeAll() {
+        hydrateTask?.cancel()
+        hydrateTask = nil
         entries.removeAll()
         persistTask?.cancel()
         persistTask = nil
         if let storageURL {
-            try? FileManager.default.removeItem(at: storageURL)
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: storageURL)
+            }
         }
     }
 
@@ -336,16 +347,19 @@ final class RemoteImageVersionIndex {
         }
     }
 
-    private func loadFromDisk() {
-        guard let storageURL,
-              let data = try? Data(contentsOf: storageURL),
-              let decoded = try? JSONDecoder().decode([RemoteImageVersionEntry].self, from: data) else {
-            return
+    private func startAsyncHydration() {
+        guard let storageURL else { return }
+        hydrateTask = Task { @MainActor [weak self] in
+            let decoded: [RemoteImageVersionEntry]? = await Task.detached(priority: .utility) {
+                guard let data = try? Data(contentsOf: storageURL) else { return nil }
+                return try? JSONDecoder().decode([RemoteImageVersionEntry].self, from: data)
+            }.value
+            guard !Task.isCancelled, let self, let decoded else { return }
+            for item in decoded where self.entries[item.lookupKey] == nil {
+                self.entries[item.lookupKey] = item
+            }
+            self.trimIfNeeded()
         }
-        for item in decoded {
-            entries[item.lookupKey] = item
-        }
-        trimIfNeeded()
     }
 
     private func schedulePersist() {
@@ -662,7 +676,7 @@ final class MobileImagePipeline {
     static let memoryCountLimit = 80
     static let diskSizeLimitBytes = 180 * 1024 * 1024
     static let diskCacheDirectoryName = "dev.adeck.ios.ImageCache"
-    static let fullDisplayMaxPixelSize = 4_096
+    static let fullDisplayMaxPixelSize = 2_560
     static let filmstripThumbnailMaxPixelSize = 180
 
     static let shared = MobileImagePipeline()
@@ -793,6 +807,30 @@ final class MobileImagePipeline {
         return request
     }
 
+    /// Canonical `ImageRequest` without `thumbnail` options matching Nuke's
+    /// `.storeOriginalData` disk `DataCache` key. In Nuke 13, passing a request
+    /// with `thumbnail != nil` to `containsData`/`cachedData` appends the
+    /// thumbnail identifier and misses the original disk entry.
+    nonisolated static func originalDataRequest(for url: URL) -> ImageRequest {
+        ImageRequest(url: url)
+    }
+
+    private func cachedDiskDataAsync(for url: URL) async -> Data? {
+        let cache = pipeline.cache
+        let dataRequest = Self.originalDataRequest(for: url)
+        return await Task.detached(priority: .userInitiated) {
+            cache.cachedData(for: dataRequest)
+        }.value
+    }
+
+    private func containsDiskDataAsync(for url: URL) async -> Bool {
+        let cache = pipeline.cache
+        let dataRequest = Self.originalDataRequest(for: url)
+        return await Task.detached(priority: .userInitiated) {
+            cache.containsData(for: dataRequest)
+        }.value
+    }
+
     // MARK: - Standard HTTP/HTTPS Network Images
 
     func loadNetworkImage(
@@ -803,8 +841,14 @@ final class MobileImagePipeline {
     ) async throws -> LoadedRemoteImage {
         let request = Self.makeRequest(url: url, maxPixelSize: maxPixelSize, priority: priority)
         if let memoryCached = pipeline.cache.cachedImage(for: request, caches: [.memory]) {
-            let dims = Self.pixelDimensions(for: memoryCached.image, cachedData: pipeline.cache.cachedData(for: request))
-            let byteSize = UInt64(pipeline.cache.cachedData(for: request)?.count ?? 0)
+            let cachedData: Data?
+            if let inlineData = memoryCached.data {
+                cachedData = inlineData
+            } else {
+                cachedData = await cachedDiskDataAsync(for: url)
+            }
+            let dims = await Self.readPixelDimensions(for: memoryCached.image, cachedData: cachedData)
+            let byteSize = UInt64(cachedData?.count ?? 0)
             return LoadedRemoteImage(
                 image: memoryCached.image,
                 pixelDimensions: dims,
@@ -825,8 +869,8 @@ final class MobileImagePipeline {
         defer { progressTask?.cancel() }
 
         let response = try await task.response
-        let cachedData = pipeline.cache.cachedData(for: request)
-        let dims = Self.pixelDimensions(for: response.image, cachedData: cachedData)
+        let cachedData = await cachedDiskDataAsync(for: url)
+        let dims = await Self.readPixelDimensions(for: response.image, cachedData: cachedData)
         let byteSize = UInt64(cachedData?.count ?? response.urlResponse?.expectedContentLength.nonNegativeInt ?? 0)
         return LoadedRemoteImage(
             image: response.image,
@@ -867,19 +911,46 @@ final class MobileImagePipeline {
         }
         guard let versionedURL = entry.versionedURL else { return }
 
-        let baseRequest = ImageRequest(url: versionedURL)
+        let baseRequest = Self.originalDataRequest(for: versionedURL)
         pipeline.cache.storeCachedData(data, for: baseRequest)
-        let container = ImageContainer(image: image, data: data)
+        let fullContainer = ImageContainer(image: image, data: data)
         pipeline.cache.storeCachedImage(
-            container,
+            fullContainer,
             for: Self.makeRequest(url: versionedURL, maxPixelSize: Self.fullDisplayMaxPixelSize),
             caches: [.memory]
         )
-        pipeline.cache.storeCachedImage(
-            container,
-            for: Self.makeRequest(url: versionedURL, maxPixelSize: Self.filmstripThumbnailMaxPixelSize),
-            caches: [.memory]
-        )
+
+        // Downsample and pre-decode a real 180px filmstrip thumbnail off the main
+        // thread instead of duplicating the full-res bitmap into the thumbnail slot.
+        let thumbRequest = Self.makeRequest(url: versionedURL, maxPixelSize: Self.filmstripThumbnailMaxPixelSize)
+        let thumbMaxPx = Self.filmstripThumbnailMaxPixelSize
+        Task.detached(priority: .utility) { [weak self] in
+            guard let thumbImage = Self.downsampleThumbnail(from: data, maxPixelSize: thumbMaxPx) else {
+                return
+            }
+            let prepared = thumbImage.preparingForDisplay() ?? thumbImage
+            let thumbContainer = ImageContainer(image: prepared, data: nil)
+            await MainActor.run {
+                self?.pipeline.cache.storeCachedImage(thumbContainer, for: thumbRequest, caches: [.memory])
+            }
+        }
+    }
+
+    nonisolated private static func downsampleThumbnail(from data: Data, maxPixelSize: Int) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(
+            data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary
+        ) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(32, maxPixelSize),
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
     }
 
     /// Returns `true` when `(accountID, deviceID, path)` is an immutable cached
@@ -895,8 +966,11 @@ final class MobileImagePipeline {
               let url = entry.versionedURL else {
             return false
         }
-        let request = Self.makeRequest(url: url, maxPixelSize: maxPixelSize)
-        return pipeline.cache.containsCachedImage(for: request, caches: [.all])
+        let memoryRequest = Self.makeRequest(url: url, maxPixelSize: maxPixelSize)
+        if pipeline.cache.cachedImage(for: memoryRequest, caches: [.memory]) != nil {
+            return true
+        }
+        return pipeline.cache.containsData(for: Self.originalDataRequest(for: url))
     }
 
     /// Records uploaded images for older Mac hosts that do not yet return
@@ -1015,6 +1089,7 @@ final class MobileImagePipeline {
         onImmediateCacheHit: (@MainActor (LoadedRemoteImage) -> Void)? = nil,
         onProgress: (@MainActor (RemoteFileTransferProgress) -> Void)? = nil
     ) async throws -> LoadedRemoteImage {
+        await versionIndex.ensureHydrated()
         let accountID = store.activeAccountID ?? "default"
 
         // Fast path when caller already fetched `RemoteFileStat` (e.g., RemoteFileViewerView).
@@ -1035,11 +1110,14 @@ final class MobileImagePipeline {
         if let existing = versionIndex.entry(accountID: accountID, deviceID: deviceID, path: path),
            let cachedURL = existing.versionedURL {
             let cachedRequest = Self.makeRequest(url: cachedURL, maxPixelSize: maxPixelSize, priority: priority)
-            if pipeline.cache.containsCachedImage(for: cachedRequest, caches: [.all]) {
+            let hasMemory = pipeline.cache.cachedImage(for: cachedRequest, caches: [.memory]) != nil
+            let hasCache = hasMemory ? true : await containsDiskDataAsync(for: cachedURL)
+            if hasCache {
                 if let decoded = try? await loadCachedOnly(
                     request: cachedRequest,
                     url: cachedURL,
-                    fileByteSize: existing.size
+                    fileByteSize: existing.size,
+                    maxPixelSize: maxPixelSize
                 ) {
                     cachedResult = decoded
                     onImmediateCacheHit?(decoded)
@@ -1176,8 +1254,17 @@ final class MobileImagePipeline {
               let url = entry.versionedURL else {
             return nil
         }
-        let request = ImageRequest(url: url)
-        return pipeline.cache.cachedData(for: request)
+        return pipeline.cache.cachedData(for: Self.originalDataRequest(for: url))
+    }
+
+    /// Off-main-thread variant of `cachedOriginalData` for Share / Export sheets.
+    func cachedOriginalDataAsync(accountID: String, deviceID: String, path: String) async -> Data? {
+        await versionIndex.ensureHydrated()
+        guard let entry = versionIndex.entry(accountID: accountID, deviceID: deviceID, path: path, touch: false),
+              let url = entry.versionedURL else {
+            return nil
+        }
+        return await cachedDiskDataAsync(for: url)
     }
 
     // MARK: - Cache Maintenance & Account Isolation
@@ -1272,9 +1359,13 @@ final class MobileImagePipeline {
 
         let request = Self.makeRequest(url: versionedURL, maxPixelSize: maxPixelSize, priority: priority)
 
-        // Memory cache hit: zero async overhead.
+        // Memory cache hit: zero synchronous disk I/O on @MainActor.
         if let memoryHit = pipeline.cache.cachedImage(for: request, caches: [.memory]) {
-            let cachedData = pipeline.cache.cachedData(for: request)
+            let cachedData: Data? = if let inlineData = memoryHit.data {
+                inlineData
+            } else {
+                await cachedDiskDataAsync(for: versionedURL)
+            }
             let dims = await Self.readPixelDimensions(for: memoryHit.image, cachedData: cachedData)
             return LoadedRemoteImage(
                 image: memoryHit.image,
@@ -1286,8 +1377,13 @@ final class MobileImagePipeline {
         }
 
         // Disk cache hit: decode off-main-thread via Nuke without opening a transfer channel.
-        if pipeline.cache.containsData(for: request) {
-            return try await loadCachedOnly(request: request, url: versionedURL, fileByteSize: stat.size)
+        if await containsDiskDataAsync(for: versionedURL) {
+            return try await loadCachedOnly(
+                request: request,
+                url: versionedURL,
+                fileByteSize: stat.size,
+                maxPixelSize: maxPixelSize
+            )
         }
 
         guard let api = store.api else {
@@ -1328,7 +1424,7 @@ final class MobileImagePipeline {
 
         do {
             let response = try await task.response
-            let cachedData = pipeline.cache.cachedData(for: request)
+            let cachedData = await cachedDiskDataAsync(for: versionedURL)
             let dims = await Self.readPixelDimensions(for: response.image, cachedData: cachedData)
             return LoadedRemoteImage(
                 image: response.image,
@@ -1345,12 +1441,55 @@ final class MobileImagePipeline {
     private func loadCachedOnly(
         request: ImageRequest,
         url: URL,
-        fileByteSize: UInt64
+        fileByteSize: UInt64,
+        maxPixelSize: Int
     ) async throws -> LoadedRemoteImage {
+        if let memoryHit = pipeline.cache.cachedImage(for: request, caches: [.memory]) {
+            let cachedData: Data? = if let inlineData = memoryHit.data {
+                inlineData
+            } else {
+                await cachedDiskDataAsync(for: url)
+            }
+            let dims = await Self.readPixelDimensions(for: memoryHit.image, cachedData: cachedData)
+            return LoadedRemoteImage(
+                image: memoryHit.image,
+                pixelDimensions: dims,
+                fileByteSize: fileByteSize,
+                versionedURL: url,
+                fromCache: true
+            )
+        }
+        // Decode directly from the original-URL DataCache entry off the main thread
+        // (avoiding Nuke's thumbnail-suffixed DataCache key miss on `.returnCacheDataDontLoad`).
+        if let diskData = await cachedDiskDataAsync(for: url) {
+            let targetMaxPx = max(64, maxPixelSize)
+            let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                guard let image = Self.downsampleThumbnail(from: diskData, maxPixelSize: targetMaxPx)
+                    ?? UIImage(data: diskData) else {
+                    return nil
+                }
+                return image.preparingForDisplay() ?? image
+            }.value
+            if let decoded {
+                pipeline.cache.storeCachedImage(
+                    ImageContainer(image: decoded, data: nil),
+                    for: request,
+                    caches: [.memory]
+                )
+                let dims = await Self.readPixelDimensions(for: decoded, cachedData: diskData)
+                return LoadedRemoteImage(
+                    image: decoded,
+                    pixelDimensions: dims,
+                    fileByteSize: fileByteSize,
+                    versionedURL: url,
+                    fromCache: true
+                )
+            }
+        }
         var cacheOnlyRequest = request
         cacheOnlyRequest.options.insert(.returnCacheDataDontLoad)
         let response = try await pipeline.imageTask(with: cacheOnlyRequest).response
-        let cachedData = pipeline.cache.cachedData(for: request)
+        let cachedData = await cachedDiskDataAsync(for: url)
         let dims = await Self.readPixelDimensions(for: response.image, cachedData: cachedData)
         return LoadedRemoteImage(
             image: response.image,

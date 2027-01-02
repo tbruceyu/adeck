@@ -173,7 +173,7 @@ struct AgentSessionOverflowSheet: View {
                         contextRingGlyph
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Context Window")
+                            Text(contextCardTitle)
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Theme.textPrimary)
                             Text(contextHeadlineText)
@@ -289,6 +289,13 @@ struct AgentSessionOverflowSheet: View {
         .frame(width: 28, height: 28)
     }
 
+    private var contextCardTitle: String {
+        if let usage, usage.hasData, !usage.hasContextOccupancy {
+            return String(localized: "Token Usage")
+        }
+        return String(localized: "Context Window")
+    }
+
     private var contextHeadlineText: String {
         guard let usage, usage.hasData else {
             return String(localized: "No usage data yet")
@@ -348,10 +355,13 @@ struct AgentSessionOverflowSheet: View {
                     return used
                 }()
                 detailRow(
-                    label: usage.isLiveSingleTurnContext
-                        ? String(localized: "Current Context")
-                        : String(localized: "Estimated Context"),
+                    label: String(localized: "Current Context"),
                     value: contextDetail
+                )
+            } else if let limit = contextWindowLimit {
+                detailRow(
+                    label: String(localized: "Context Limit"),
+                    value: TokenCountFormatter.exact(limit)
                 )
             }
             if let usage, usage.hasData {

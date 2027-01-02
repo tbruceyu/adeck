@@ -268,17 +268,13 @@ final class MobileComposerAttachmentCoordinator: ObservableObject {
                     guard let data = try await item.loadTransferable(type: Data.self) else {
                         throw AgentImageAttachmentProcessor.ProcessingError.invalidImage
                     }
-                    let processed = try await Task.detached(priority: .userInitiated) {
-                        try AgentImageAttachmentProcessor.process(data)
-                    }.value
-                    if let preview = UIImage(data: processed.data) {
-                        attachments.append(CodexMobileComposerAttachment(
-                            attachment: processed,
-                            previewImage: preview,
-                            transferState: .ready
-                        ))
-                        addedAny = true
-                    }
+                    let result = try await AgentImageAttachmentProcessor.processDataWithPreview(data)
+                    attachments.append(CodexMobileComposerAttachment(
+                        attachment: result.attachment,
+                        previewImage: result.preview,
+                        transferState: .ready
+                    ))
+                    addedAny = true
                 } catch {
                     failedCount += 1
                 }
@@ -391,18 +387,11 @@ final class MobileComposerAttachmentCoordinator: ObservableObject {
         preparingCount += 1
         defer { preparingCount = max(0, preparingCount - 1) }
 
-        guard let rawData = image.jpegData(compressionQuality: 0.9) ?? image.pngData() else {
-            MobileHaptics.error()
-            return String(localized: "The image could not be attached.")
-        }
         do {
-            let processed = try await Task.detached(priority: .userInitiated) {
-                try AgentImageAttachmentProcessor.process(rawData)
-            }.value
-            let preview = UIImage(data: processed.data) ?? image
+            let result = try await AgentImageAttachmentProcessor.processUIImage(image)
             attachments.append(CodexMobileComposerAttachment(
-                attachment: processed,
-                previewImage: preview,
+                attachment: result.attachment,
+                previewImage: result.preview,
                 transferState: .ready
             ))
             MobileHaptics.light()

@@ -29,13 +29,12 @@ struct BotChatSheet: View {
     @StateObject private var attachmentCoordinator = MobileComposerAttachmentCoordinator()
     @State private var annotatingAttachment: CodexMobileComposerAttachment?
     @State private var selectedSkill: RemoteAgentSkill?
-    @State private var activeTrigger: CodexMobileTrigger?
-    @State private var caretUTF16: Int = 0
-    @State private var requestedCaretUTF16: Int?
+    @State private var draftController: CodexComposerDraftController
     @State private var workspaceFiles: [String] = []
     @State private var workspaceFilesLoadedKey: String?
     @State private var workspaceFilesTask: Task<Void, Never>?
     @State private var botProfilesRefreshTask: Task<Void, Never>?
+    @State private var lastBotProfilesLoadedAt: Date?
     @State private var historyNavigator = CodexMobileHistoryNavigator()
     @State private var renamingSession: BotConversationSummary?
     @State private var renameDraft = ""
@@ -47,8 +46,25 @@ struct BotChatSheet: View {
     @State private var localError: String?
     @State private var noticeTask: Task<Void, Never>?
     @State private var dictationToken: UUID?
-    @StateObject private var botStreamReveal = MobileResponseStreamRevealController()
-    @State private var composerFocused = false
+    @State private var botStreamReveal = MobileResponseStreamRevealController()
+
+    private var draftText: String { draftController.text }
+    private var composerFocused: Bool {
+        get { draftController.isFocused }
+        nonmutating set { draftController.isFocused = newValue }
+    }
+    private var activeTrigger: CodexMobileTrigger? {
+        get { draftController.activeTrigger }
+        nonmutating set { draftController.activeTrigger = newValue }
+    }
+    private var caretUTF16: Int {
+        get { draftController.caretUTF16 }
+        nonmutating set { draftController.caretUTF16 = newValue }
+    }
+    private var requestedCaretUTF16: Int? {
+        get { draftController.requestedCaretUTF16 }
+        nonmutating set { draftController.requestedCaretUTF16 = newValue }
+    }
 
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -74,6 +90,7 @@ struct BotChatSheet: View {
         self.inboxBadgeCount = inboxBadgeCount
         self.onOpenDrawer = onOpenDrawer
         self.onOpenHistory = onOpenHistory
+        _draftController = State(initialValue: CodexComposerDraftController(initialText: store.bots.draft))
     }
 
     var body: some View {
@@ -221,14 +238,13 @@ struct BotChatSheet: View {
             }
             .onChange(of: bots.selectedConversationID) { _, _ in
                 syncBotStreamReveal(seedOnly: true)
-                activeTrigger = nil
+                draftController.resetDraft(bots.draft)
                 historyNavigator.reset()
             }
             .onChange(of: bots.draft) { _, nextDraft in
-                updateInlineTrigger(text: nextDraft, caret: caretUTF16)
-            }
-            .onChange(of: caretUTF16) { _, nextCaret in
-                updateInlineTrigger(text: bots.draft, caret: nextCaret)
+                if draftController.text != nextDraft {
+                    draftController.resetDraft(nextDraft)
+                }
             }
             .onChange(of: selectedPhotos) { _, items in
                 guard !items.isEmpty else { return }
@@ -289,8 +305,9 @@ struct BotChatSheet: View {
             }
             .sheet(isPresented: $showingCommands) {
                 SlashCommandPickerSheet(commands: slashCommands) { command in
-                    bots.setDraft(
-                        AgentSlashCommandPrompt.inserting(commandName: command.name, into: bots.draft)
+                    applyBotDraft(
+                        AgentSlashCommandPrompt.inserting(commandName: command.name, into: draftText),
+                        moveCaretToEnd: true
                     )
                     selectedSkill = nil
                     showingCommands = false
@@ -304,11 +321,11 @@ struct BotChatSheet: View {
                     preferredKind: .prompt,
                     cwd: effectiveExecution.workspacePath
                 ) { command in
-                    let current = bots.draft
+                    let current = draftText
                     let next = current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? command.body
                         : "\(current)\n\(command.body)"
-                    bots.setDraft(next)
+                    applyBotDraft(next, moveCaretToEnd: true)
                 }
             }
             .sheet(item: $annotatingAttachment) { target in
@@ -368,27 +385,22 @@ struct BotChatSheet: View {
         let source = target.previewImage ?? UIImage()
         return ImagePinAnnotatorView(sourceImage: source) { annotatedImage, items in
             Task {
-                if let jpegData = annotatedImage.jpegData(compressionQuality: 0.9) {
-                    do {
-                        let processed = try await Task.detached(priority: .userInitiated) {
-                            try AgentImageAttachmentProcessor.process(jpegData)
-                        }.value
-                        let preview = UIImage(data: processed.data) ?? annotatedImage
-                        attachmentCoordinator.updateAnnotation(
-                            id: target.id,
-                            attachment: processed,
-                            previewImage: preview,
-                            prompt: "annotated"
-                        )
-                    } catch {
-                        self.localError = String(localized: "The annotated image could not be compressed.")
-                    }
+                do {
+                    let result = try await AgentImageAttachmentProcessor.processUIImage(annotatedImage)
+                    attachmentCoordinator.updateAnnotation(
+                        id: target.id,
+                        attachment: result.attachment,
+                        previewImage: result.preview,
+                        prompt: "annotated"
+                    )
+                } catch {
+                    self.localError = String(localized: "The annotated image could not be compressed.")
                 }
                 let updated = MobileImageAnnotationPromptFormatter.appendingNotes(
                     items,
-                    to: bots.draft
+                    to: draftText
                 )
-                bots.setDraft(updated)
+                applyBotDraft(updated, moveCaretToEnd: true)
             }
         }
     }
@@ -947,7 +959,6 @@ struct BotChatSheet: View {
         let isLoadingSession = (bots.loading && bots.snapshot == nil) || (bots.loading && isSwitchingSession)
         let messages = bots.snapshot?.messages ?? []
         let actions = bots.snapshot?.actions ?? []
-        let activeRevealID = botStreamReveal.activeReveal?.blockID
         let lastMessage = messages.last
         let needsPendingReplyPlaceholder: Bool = {
             guard !isLoadingSession, let lastMessage, lastMessage.role == .user else { return false }
@@ -958,17 +969,12 @@ struct BotChatSheet: View {
         let messageRows: [BotTranscriptRowItem] = isLoadingSession || messages.isEmpty
             ? []
             : messages.map { message in
-                let key = stableMessageKey(message)
-                if message.role == .assistant, key == activeRevealID {
-                    let slice = botStreamReveal.displayMarkdown(for: key, fullText: message.content)
-                    return .message(
-                        key: key,
-                        message,
-                        displayedContent: slice.isRevealing ? slice.markdown : nil,
-                        isRevealing: slice.isRevealing
-                    )
-                }
-                return .message(key: key, message, displayedContent: nil, isRevealing: false)
+                .message(
+                    key: stableMessageKey(message),
+                    message,
+                    displayedContent: nil,
+                    isRevealing: false
+                )
             }
         let rowItems: [BotTranscriptRowItem] = isLoadingSession || messages.isEmpty
             ? []
@@ -977,11 +983,7 @@ struct BotChatSheet: View {
                 + actions.map { .action($0) }
         let trailingAssistantWaitingForVisibleText: Bool = {
             guard let lastMessage, lastMessage.role == .assistant else { return false }
-            let key = stableMessageKey(lastMessage)
-            let displayed = (key == activeRevealID)
-                ? botStreamReveal.displayMarkdown(for: key, fullText: lastMessage.content).markdown
-                : lastMessage.content
-            let hasVisibleText = !displayed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasVisibleText = !lastMessage.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             return !hasVisibleText
                 && (lastMessage.status == .pending
                     || lastMessage.status == .streaming
@@ -995,7 +997,6 @@ struct BotChatSheet: View {
         let headerTitle = bots.snapshot?.conversation.title ?? ""
         let headerExplicit = bots.snapshot?.conversation.hasExplicitTitle ?? false
         let combinedRevision = Self.fnv1a64(scrollKey)
-            ^ (botStreamReveal.revealRevision &* 0x9e37_79b9_7f4a_7c15)
             ^ (needsPendingReplyPlaceholder ? 0x517c_c1b7_2722_0a95 : 0)
 
         return Group {
@@ -1032,6 +1033,24 @@ struct BotChatSheet: View {
                     headerFingerprint: "\(device.name):\(headerExplicit):\(headerTitle)",
                     showsFooter: showsRunningFooter,
                     footerFingerprint: "\(showsRunningFooter):\(runStatusText):\(bots.snapshot?.activeRun?.state.requiresConfiguration == true)",
+                    isActivelyStreaming: botStreamReveal.activeBlockID != nil || bots.snapshot?.isRunning == true,
+                    reuseClassKey: { item in
+                        switch item {
+                        case .message(_, let message, _, _):
+                            return message.role == .user ? 0 : 1
+                        case .action:
+                            return 2
+                        case .pendingReplyPlaceholder:
+                            return 3
+                        }
+                    },
+                    contextMenuPayload: { item in
+                        guard case .message(_, let message, _, _) = item else { return nil }
+                        return TranscriptContextMenuPayload(
+                            copyText: message.content,
+                            isMarkdown: message.role != .user
+                        )
+                    },
                     onTapBackground: {
                         dismissComposerKeyboard()
                     },
@@ -1041,19 +1060,7 @@ struct BotChatSheet: View {
                     },
                     footer: {
                         HStack(spacing: 9) {
-                            if let attentions = bots.snapshot?.openAttentions, !attentions.isEmpty {
-                ForEach(attentions.prefix(3)) { attention in
-                    BotInlineAttentionCard(
-                        attention: attention,
-                        busy: false
-                    ) { allow, answer in
-                        Task {
-                            await bots.resolveAttention(attention, allow: allow, answer: answer)
-                        }
-                    }
-                }
-            }
-            if bots.snapshot?.activeRun?.state.requiresConfiguration == true {
+                            if bots.snapshot?.activeRun?.state.requiresConfiguration == true {
                                 Image(systemName: "lock.fill")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(Theme.warning)
@@ -1072,11 +1079,10 @@ struct BotChatSheet: View {
                     },
                     rowContent: { item in
                         switch item {
-                        case .message(_, let message, let displayedContent, let isRevealing):
+                        case .message(let key, let message, _, _):
                             messageBubble(
                                 message,
-                                displayedContent: displayedContent,
-                                isRevealing: isRevealing
+                                messageKey: key
                             )
                         case .pendingReplyPlaceholder:
                             pendingBotReplyRow
@@ -1163,7 +1169,7 @@ struct BotChatSheet: View {
 
     private func exampleButton(_ text: String) -> some View {
         Button {
-            bots.setDraft(String(localized: String.LocalizationValue(text)))
+            applyBotDraft(String(localized: String.LocalizationValue(text)), moveCaretToEnd: true)
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "arrow.up.left")
@@ -1212,18 +1218,19 @@ struct BotChatSheet: View {
     @ViewBuilder
     private func messageBubble(
         _ message: BotMessage,
-        displayedContent: String? = nil,
-        isRevealing: Bool = false
+        messageKey: String
     ) -> some View {
         if message.role == .user {
             let pendingLocal = message.id.hasPrefix("optimistic-")
                 ? bots.pendingAttachments(forOptimisticMessageID: message.id)
                 : []
             CodexUserPromptBubble(
+                entryID: messageKey,
                 text: message.content,
                 opacity: message.status == .pending ? 0.92 : 1.0,
                 isSending: message.status == .pending,
                 attachmentCount: message.localAttachmentCount,
+                enableInPlaceMenu: false,
                 onOpenImagePaths: { paths, index in
                     presentRemoteImageLightbox(paths: paths, selectedIndex: index)
                 },
@@ -1235,57 +1242,22 @@ struct BotChatSheet: View {
                 }
             )
         } else {
-            let renderedText = displayedContent ?? message.content
-            let hasVisibleText = !renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    if message.role == .assistant {
-                        BotIcon(size: 14, style: .branded)
+            BotAssistantBubbleView(
+                messageKey: messageKey,
+                message: message,
+                streamReveal: message.role == .assistant ? botStreamReveal : nil,
+                enableInPlaceMenu: false,
+                isConversationRunning: bots.snapshot?.isRunning == true,
+                workingDirectory: effectiveExecution.workspacePath,
+                onOpenFile: { path in
+                    if MobileImageLightboxState.isSupportedRasterImagePath(path) {
+                        presentRemoteImageLightbox(paths: [path], selectedIndex: 0)
                     } else {
-                        Image(systemName: "info.circle")
-                    }
-                    Text(message.role == .assistant ? "Bot" : "System")
-                    if (message.status == .streaming || isRevealing) && hasVisibleText {
-                        ProgressView().controlSize(.mini).tint(Theme.textSecondary)
+                        previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: device.id, filePath: path)
                     }
                 }
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Theme.textTertiary)
-                if !hasVisibleText {
-                    if message.status == .pending
-                        || message.status == .streaming
-                        || (message.role == .assistant && bots.snapshot?.isRunning == true) {
-                        HStack(spacing: 8) {
-                            CodexTypingDotsView()
-                        }
-                        .frame(minHeight: 24, alignment: .leading)
-                    }
-                } else {
-                    RichMarkdownView(
-                        markdown: renderedText,
-                        workingDirectory: effectiveExecution.workspacePath,
-                        fontSize: 15,
-                        enableInlineTextSelection: false,
-                        onOpenFile: { path in
-                            if MobileImageLightboxState.isSupportedRasterImagePath(path) {
-                                presentRemoteImageLightbox(paths: [path], selectedIndex: 0)
-                            } else {
-                                previewFileTarget = RemoteFilePreviewSheetTarget(deviceID: device.id, filePath: path)
-                            }
-                        }
-                    )
-                    .inPlaceMessageMenu(
-                        copyText: message.content,
-                        isMarkdown: true
-                    )
-                }
-                if message.status == .canceled || message.status == .failed {
-                    Text(message.status == .canceled ? "Stopped" : "Failed")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(message.status == .failed ? Theme.danger : Theme.textTertiary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            )
+            .equatable()
         }
     }
 
@@ -1431,7 +1403,6 @@ struct BotChatSheet: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             let composerLocked = bots.availability != .offline && bots.inputDisabled
-            let completion = inlineCompletions
             let promptHistory = followUpStore.history(
                 deviceID: device.id,
                 sessionID: botHistorySessionKey
@@ -1440,37 +1411,61 @@ struct BotChatSheet: View {
             let placeholderText = isBotRunning
                 ? String(localized: "Queue a follow-up…")
                 : String(localized: "Ask \(activeBot.displayName) to coordinate work…")
+            let hasBlockingUploads = attachmentCoordinator.hasInFlightUploads
+                || attachmentCoordinator.hasFailedUploads
+            let hasAttachments = !attachmentCoordinator.attachments.isEmpty
+            let isOffline = bots.availability == .offline
+            let inputDisabled = bots.inputDisabled
+            let currentEngineID = effectiveExecution.coordinatorCLI
+            let currentBots = mentionableBots
+            let currentFiles = workspaceFiles
+            let currentSlash = slashCommands
+            let currentSkills = availableSkills
+            let completionSig = "\(currentEngineID)|\(currentBots.count)|\(currentFiles.count)|\(currentSlash.count)|\(currentSkills.count)"
 
-            CodexComposerView(
-                text: Binding(
-                    get: { bots.draft },
-                    set: { bots.setDraft($0) }
-                ),
+            CodexThreadComposerHost(
+                draftController: draftController,
+                savedSessionMode: .live,
+                isSocketOffline: isOffline,
+                hasBlockingUploads: hasBlockingUploads,
+                hasAttachments: hasAttachments,
                 placeholder: placeholderText,
-                isFocused: $composerFocused,
-                isEffectivelyOffline: bots.availability == .offline,
-                // Bot follow-ups are queued locally while a run is active; keep the
-                // composer and send action enabled rather than showing a blocking spinner.
-                isSending: false,
+                isEffectivelyOffline: isOffline,
                 isAgentRunning: isBotRunning,
                 isStopping: bots.stopping,
-                canSend: canSend,
-                supportsAttachments: true,
                 isLoadingAttachment: attachmentCoordinator.isPreparing,
                 isEditable: !composerLocked,
+                canSendOverride: { hasText in
+                    guard hasText || hasAttachments else { return false }
+                    if isOffline { return true }
+                    return !inputDisabled
+                },
                 selectedSkill: selectedSkill,
                 attachments: attachmentCoordinator.attachments,
                 transferSummary: attachmentCoordinator.transferSummary,
-                completionHeader: completion.header,
-                completionItems: completion.items,
-                supportsBotMentions: !mentionableBots.isEmpty,
+                completionSourceSignature: completionSig,
+                resolveCompletions: { trigger in
+                    BotComposerSupport.inlineCompletions(
+                        trigger: trigger,
+                        engineID: currentEngineID,
+                        availableBots: currentBots,
+                        workspaceFiles: currentFiles,
+                        slashCommands: currentSlash,
+                        skills: currentSkills
+                    )
+                },
+                supportsBotMentions: !currentBots.isEmpty,
                 recentPrompts: promptHistory,
                 isDictationListening: dictation.isListening,
-                sendAccessibilityLabel: bots.availability == .offline
+                sendAccessibilityLabel: isOffline
                     ? "Queue message for Bot"
                     : "Send to Bot",
-                caretUTF16: $caretUTF16,
-                requestedCaretUTF16: $requestedCaretUTF16,
+                onDraftChanged: { newValue in
+                    bots.setDraftSilently(newValue)
+                },
+                onTextOrCaretChanged: { nextText, nextCaret in
+                    updateInlineTrigger(text: nextText, caret: nextCaret)
+                },
                 onRemoveSkill: { selectedSkill = nil },
                 onOpenSkills: { showingSkills = true },
                 onOpenSlashCommands: { showingCommands = true },
@@ -1485,17 +1480,14 @@ struct BotChatSheet: View {
                     insertInlineTrigger(token)
                 },
                 onSelectRecentPrompt: { prompt in
-                    bots.setDraft(prompt)
-                    let end = (prompt as NSString).length
-                    caretUTF16 = end
-                    requestedCaretUTF16 = end
+                    applyBotDraft(prompt, moveCaretToEnd: true)
                     composerFocused = true
                 },
                 onSelectCompletion: { item in
                     acceptInlineCompletion(item)
                 },
                 onDismissCompletion: {
-                    activeTrigger = nil
+                    draftController.clearTrigger()
                 },
                 onPreviewAttachment: { target in
                     if target.isImage && target.previewImage != nil {
@@ -1542,6 +1534,7 @@ struct BotChatSheet: View {
                     dictation.toggle()
                 },
                 onSend: submitComposer,
+                onSteerNow: nil,
                 onStop: {
                     confirmStop = true
                 }
@@ -1611,25 +1604,23 @@ struct BotChatSheet: View {
         return CodexMobileBotMention.fromProfiles(bots.botProfiles)
     }
 
-    private var inlineCompletions: (header: String, items: [CodexMobileCompletionItem]) {
-        BotComposerSupport.inlineCompletions(
-            trigger: activeTrigger,
-            engineID: effectiveExecution.coordinatorCLI,
-            availableBots: mentionableBots,
-            workspaceFiles: workspaceFiles,
-            slashCommands: slashCommands,
-            skills: availableSkills
-        )
+    private func applyBotDraft(_ next: String, moveCaretToEnd: Bool = false) {
+        draftController.text = next
+        bots.setDraftSilently(next)
+        if moveCaretToEnd {
+            let end = (next as NSString).length
+            draftController.caretUTF16 = end
+            draftController.requestedCaretUTF16 = end
+        }
     }
 
     private func updateInlineTrigger(text: String, caret: Int) {
         let caps = CodexMobileAgentCapabilities.forAgent(effectiveExecution.coordinatorCLI)
-        let detected = CodexMobileTriggerParser.detect(
-            in: text,
-            caretUTF16: caret,
+        let (_, detected) = draftController.syncTriggerIfNeeded(
+            text: text,
+            caret: caret,
             skillPrefix: caps.skillPrefix
         )
-        activeTrigger = detected
         if case .fileMention = detected {
             ensureBotProfilesLoaded()
             ensureWorkspaceFilesLoaded()
@@ -1638,8 +1629,13 @@ struct BotChatSheet: View {
 
     private func ensureBotProfilesLoaded() {
         guard bots.availability == .available else { return }
-        botProfilesRefreshTask?.cancel()
+        if let last = lastBotProfilesLoadedAt, Date().timeIntervalSince(last) < 30 {
+            return
+        }
+        guard botProfilesRefreshTask == nil else { return }
+        lastBotProfilesLoadedAt = Date()
         botProfilesRefreshTask = Task {
+            defer { botProfilesRefreshTask = nil }
             await bots.refreshBotProfiles()
         }
     }
@@ -1665,7 +1661,7 @@ struct BotChatSheet: View {
     }
 
     private func insertInlineTrigger(_ token: String) {
-        let current = bots.draft
+        let current = draftText
         let next: String
         if current.isEmpty {
             next = token
@@ -1674,40 +1670,35 @@ struct BotChatSheet: View {
         } else {
             next = current + " " + token
         }
-        bots.setDraft(next)
-        let end = (next as NSString).length
-        caretUTF16 = end
-        requestedCaretUTF16 = end
+        applyBotDraft(next, moveCaretToEnd: true)
         composerFocused = true
-        updateInlineTrigger(text: next, caret: end)
+        updateInlineTrigger(text: next, caret: caretUTF16)
     }
 
     private func acceptInlineCompletion(_ item: CodexMobileCompletionItem) {
         guard let trigger = activeTrigger else { return }
         let replaced = CodexMobileTriggerParser.replacing(
             trigger: trigger,
-            in: bots.draft,
+            in: draftText,
             with: item.insertionText
         )
-        activeTrigger = nil
-        bots.setDraft(replaced.text)
+        draftController.clearTrigger()
+        draftController.text = replaced.text
+        bots.setDraftSilently(replaced.text)
         caretUTF16 = replaced.caretUTF16
         requestedCaretUTF16 = replaced.caretUTF16
         MobileHaptics.light()
     }
 
     private func handleBotHistoryUp() -> Bool {
-        let current = bots.draft
+        let current = draftText
         let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.isEmpty || historyNavigator.isBrowsing else { return false }
         let history = followUpStore.history(deviceID: device.id, sessionID: botHistorySessionKey)
         guard let recalled = historyNavigator.stepBackward(currentDraft: current, history: history) else {
             return false
         }
-        bots.setDraft(recalled)
-        let end = (recalled as NSString).length
-        caretUTF16 = end
-        requestedCaretUTF16 = end
+        applyBotDraft(recalled, moveCaretToEnd: true)
         return true
     }
 
@@ -1715,10 +1706,7 @@ struct BotChatSheet: View {
         guard historyNavigator.isBrowsing else { return false }
         let history = followUpStore.history(deviceID: device.id, sessionID: botHistorySessionKey)
         guard let next = historyNavigator.stepForward(history: history) else { return false }
-        bots.setDraft(next)
-        let end = (next as NSString).length
-        caretUTF16 = end
-        requestedCaretUTF16 = end
+        applyBotDraft(next, moveCaretToEnd: true)
         return true
     }
 
@@ -1819,7 +1807,7 @@ struct BotChatSheet: View {
     private var canSend: Bool {
         guard !attachmentCoordinator.hasInFlightUploads,
               !attachmentCoordinator.hasFailedUploads else { return false }
-        let hasText = !bots.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = draftText.hasNonWhitespaceContent
         guard hasText || !attachmentCoordinator.attachments.isEmpty else { return false }
         if bots.availability == .offline { return true }
         return !bots.inputDisabled
@@ -1827,12 +1815,9 @@ struct BotChatSheet: View {
 
     private func registerBotDictationHandler() {
         dictationToken = dictation.registerLiveFieldHandler(
-            read: { bots.draft },
+            read: { draftText },
             write: { next in
-                bots.setDraft(next)
-                let end = (next as NSString).length
-                caretUTF16 = end
-                requestedCaretUTF16 = end
+                applyBotDraft(next, moveCaretToEnd: true)
             }
         )
     }
@@ -1842,10 +1827,10 @@ struct BotChatSheet: View {
             dictation.stop(commit: false, clearOutput: true)
         }
         guard canSend else { return }
-        activeTrigger = nil
+        draftController.clearTrigger()
         historyNavigator.reset()
 
-        let rawDraft = bots.draft
+        let rawDraft = draftText
         let attachmentsSnapshot = attachmentCoordinator.attachments
         let skillToSend = selectedSkill
         let finalText = AgentSkillPrompt.build(
@@ -1861,10 +1846,9 @@ struct BotChatSheet: View {
                 MobileHaptics.warning()
                 return
             }
-            if skillToSend != nil {
-                bots.setDraft(finalText)
-            }
+            bots.setDraft(skillToSend != nil ? finalText : rawDraft)
             if bots.enqueueOfflineMessage() != nil {
+                draftController.resetDraft("")
                 selectedSkill = nil
                 composerFocused = false
                 scrollToBottomTrigger &+= 1
@@ -1877,13 +1861,15 @@ struct BotChatSheet: View {
             return
         }
 
-        // Frame-0 commit: clear local attachments/skill synchronously before async handoff.
+        // Frame-0 commit: clear input, local attachments, and skill synchronously
+        // before async handoff so typing latency stays at 0 ms.
+        draftController.resetDraft("")
         composerFocused = false
         let attachmentsToSend = attachmentCoordinator.consumeReadyAttachmentsForSubmit()
         selectedPhotos = []
         selectedSkill = nil
         localError = nil
-        if !rawDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if rawDraft.hasNonWhitespaceContent {
             followUpStore.recordHistory(rawDraft, deviceID: device.id, sessionID: botHistorySessionKey)
         }
         scrollToBottomTrigger &+= 1
@@ -2057,5 +2043,101 @@ struct BotChatSheet: View {
         case .unknown: Theme.warning
         default: Theme.accent
         }
+    }
+}
+
+/// Tail-isolated Bot assistant/system bubble so 30 Hz reveal ticks only
+/// re-render the single actively streaming cell instead of the whole sheet.
+private struct BotAssistantBubbleView: View, Equatable {
+    let messageKey: String
+    let message: BotMessage
+    let streamReveal: MobileResponseStreamRevealController?
+    var enableInPlaceMenu: Bool = true
+    let isConversationRunning: Bool
+    let workingDirectory: String?
+    let onOpenFile: (String) -> Void
+
+    nonisolated static func == (lhs: BotAssistantBubbleView, rhs: BotAssistantBubbleView) -> Bool {
+        lhs.messageKey == rhs.messageKey
+            && lhs.message == rhs.message
+            && lhs.streamReveal === rhs.streamReveal
+            && lhs.enableInPlaceMenu == rhs.enableInPlaceMenu
+            && lhs.isConversationRunning == rhs.isConversationRunning
+            && lhs.workingDirectory == rhs.workingDirectory
+    }
+
+    private func resolvedStreamDisplay() -> (markdown: String, isRevealing: Bool) {
+        guard let streamReveal,
+              !messageKey.isEmpty,
+              streamReveal.activeBlockID == messageKey else {
+            return (message.content, false)
+        }
+        // Only the active streaming Bot bubble observes `activeRevealedChars`.
+        let revealedChars = streamReveal.activeRevealedChars
+        let fullText = message.content
+        guard revealedChars < fullText.count else {
+            return (fullText, false)
+        }
+        let prefix = MobileResponseStreamRevealController.safeMarkdownPrefix(
+            fullText,
+            maxChars: revealedChars
+        )
+        return (prefix, true)
+    }
+
+    var body: some View {
+        let stream = resolvedStreamDisplay()
+        let renderedText = stream.markdown
+        let hasVisibleText = !renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                if message.role == .assistant {
+                    BotIcon(size: 14, style: .branded)
+                } else {
+                    Image(systemName: "info.circle")
+                }
+                Text(message.role == .assistant ? "Bot" : "System")
+                if (message.status == .streaming || stream.isRevealing) && hasVisibleText {
+                    ProgressView().controlSize(.mini).tint(Theme.textSecondary)
+                }
+            }
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(Theme.textTertiary)
+
+            if !hasVisibleText {
+                if message.status == .pending
+                    || message.status == .streaming
+                    || (message.role == .assistant && isConversationRunning) {
+                    HStack(spacing: 8) {
+                        CodexTypingDotsView()
+                    }
+                    .frame(minHeight: 24, alignment: .leading)
+                }
+            } else {
+                let richView = RichMarkdownView(
+                    markdown: renderedText,
+                    workingDirectory: workingDirectory,
+                    fontSize: 15,
+                    enableInlineTextSelection: false,
+                    isStreaming: stream.isRevealing || message.status == .streaming,
+                    onOpenFile: onOpenFile
+                )
+                if enableInPlaceMenu {
+                    richView.inPlaceMessageMenu(
+                        copyText: message.content,
+                        isMarkdown: true
+                    )
+                } else {
+                    richView
+                }
+            }
+
+            if message.status == .canceled || message.status == .failed {
+                Text(message.status == .canceled ? "Stopped" : "Failed")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(message.status == .failed ? Theme.danger : Theme.textTertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

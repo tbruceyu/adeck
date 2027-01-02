@@ -13,6 +13,7 @@ struct CodexSidebarDrawerView: View {
     @ObservedObject private var bots: MobileBotObserver
     @ObservedObject private var attentionInbox: MobileAttentionInboxStore
 
+    let drawerVisibility: CodexDrawerVisibility
     let selectedAgentID: String?
     let isBotCanvasActive: Bool
     let preferredLaunchCwd: String?
@@ -52,6 +53,7 @@ struct CodexSidebarDrawerView: View {
 
     init(
         store: MobileStore,
+        drawerVisibility: CodexDrawerVisibility,
         selectedAgentID: String?,
         isBotCanvasActive: Bool,
         preferredLaunchCwd: String?,
@@ -82,6 +84,7 @@ struct CodexSidebarDrawerView: View {
         self.observer = store.agents
         self.bots = store.bots
         self.attentionInbox = store.attentionInbox
+        self.drawerVisibility = drawerVisibility
         self.selectedAgentID = selectedAgentID
         self.isBotCanvasActive = isBotCanvasActive
         self.preferredLaunchCwd = preferredLaunchCwd
@@ -127,6 +130,16 @@ struct CodexSidebarDrawerView: View {
     }
 
     var body: some View {
+        if !drawerVisibility.isVisible {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            drawerContent
+        }
+    }
+
+    @ViewBuilder
+    private var drawerContent: some View {
         let device = selectedDevice
         let isSearching = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let showsBotsSection = device != nil && bots.availability != .unsupported

@@ -32,6 +32,14 @@ struct AgentDetailPresentationState: Equatable {
             isDisconnected = true
         }
     }
+
+    /// Immediately clears displayed conversation fields after a local `/clear`,
+    /// `/new`, or `/reset` delivery so provisional live-tail messages do not
+    /// linger while awaiting the host's refreshed snapshot.
+    mutating func clearDisplayedConversationFields() {
+        guard let current = displayedAgent else { return }
+        displayedAgent = current.clearedForConversationReset()
+    }
 }
 
 struct RemoteHostQueuedItem: Codable, Identifiable, Sendable, Equatable {
@@ -72,6 +80,8 @@ struct RemoteAgent: Codable, Identifiable, Sendable, Equatable {
     let hook_session_id: String?
     let provider_session_id: String?
     let transcript_path: String?
+    let conversation_generation: Int?
+    let conversation_cleared: Bool?
     let pending_launch: Bool?
     let supports_native_steer: Bool?
     let supports_terminal_queue: Bool?
@@ -114,6 +124,8 @@ struct RemoteAgent: Codable, Identifiable, Sendable, Equatable {
         hook_session_id: String? = nil,
         provider_session_id: String? = nil,
         transcript_path: String? = nil,
+        conversation_generation: Int? = nil,
+        conversation_cleared: Bool? = nil,
         pending_launch: Bool? = nil,
         supports_native_steer: Bool? = nil,
         supports_terminal_queue: Bool? = nil,
@@ -155,6 +167,8 @@ struct RemoteAgent: Codable, Identifiable, Sendable, Equatable {
         self.hook_session_id = hook_session_id
         self.provider_session_id = provider_session_id
         self.transcript_path = transcript_path
+        self.conversation_generation = conversation_generation
+        self.conversation_cleared = conversation_cleared
         self.pending_launch = pending_launch
         self.supports_native_steer = supports_native_steer
         self.supports_terminal_queue = supports_terminal_queue
@@ -367,6 +381,58 @@ struct RemoteAgent: Codable, Identifiable, Sendable, Equatable {
         return era * 146_097 + doe - 719_468
     }
 
+    /// Zero-intermediate-allocation pure-integer UTC ISO-8601 formatter
+    /// (`YYYY-MM-DDTHH:MM:SSZ`) using Hinnant's `civilFromDays` inverse,
+    /// avoiding `Date.ISO8601Format()` overhead when materializing up to 1,500
+    /// archived history records.
+    static func fastISO8601String(unixSeconds: Int64) -> String {
+        guard unixSeconds >= 0 else { return "" }
+        let days = unixSeconds / 86_400
+        let secOfDay = Int(unixSeconds - days * 86_400)
+        let hour = secOfDay / 3_600
+        let rem = secOfDay - hour * 3_600
+        let minute = rem / 60
+        let second = rem - minute * 60
+
+        let z = days + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
+        var y = Int(yoe + era * 400)
+        let doy = Int(doe - (365 * yoe + yoe / 4 - yoe / 100))
+        let mp = (5 * doy + 2) / 153
+        let day = doy - (153 * mp + 2) / 5 + 1
+        let month = mp + (mp < 10 ? 3 : -9)
+        if month <= 2 { y += 1 }
+
+        return String(unsafeUninitializedCapacity: 20) { buf in
+            let p = buf.baseAddress!
+            let yHigh = y / 100
+            let yLow = y - yHigh * 100
+            p[0] = UInt8(0x30 &+ (yHigh / 10))
+            p[1] = UInt8(0x30 &+ (yHigh % 10))
+            p[2] = UInt8(0x30 &+ (yLow / 10))
+            p[3] = UInt8(0x30 &+ (yLow % 10))
+            p[4] = 0x2D // '-'
+            p[5] = UInt8(0x30 &+ (month / 10))
+            p[6] = UInt8(0x30 &+ (month % 10))
+            p[7] = 0x2D // '-'
+            p[8] = UInt8(0x30 &+ (day / 10))
+            p[9] = UInt8(0x30 &+ (day % 10))
+            p[10] = 0x54 // 'T'
+            p[11] = UInt8(0x30 &+ (hour / 10))
+            p[12] = UInt8(0x30 &+ (hour % 10))
+            p[13] = 0x3A // ':'
+            p[14] = UInt8(0x30 &+ (minute / 10))
+            p[15] = UInt8(0x30 &+ (minute % 10))
+            p[16] = 0x3A // ':'
+            p[17] = UInt8(0x30 &+ (second / 10))
+            p[18] = UInt8(0x30 &+ (second % 10))
+            p[19] = 0x5A // 'Z'
+            return 20
+        }
+    }
+
     /// Stable descending prompt-time ordering: newer user prompts appear first and
     /// earlier user prompts appear later, never jumping on status flips or live output.
     static func compareByStablePromptOrder(_ lhs: RemoteAgent, _ rhs: RemoteAgent) -> Bool {
@@ -415,6 +481,8 @@ struct RemoteAgent: Codable, Identifiable, Sendable, Equatable {
             hook_session_id: hook_session_id,
             provider_session_id: provider_session_id,
             transcript_path: transcript_path,
+            conversation_generation: conversation_generation,
+            conversation_cleared: conversation_cleared,
             pending_launch: pending_launch,
             supports_native_steer: supports_native_steer,
             supports_terminal_queue: supports_terminal_queue,
@@ -476,6 +544,57 @@ struct RemoteAgent: Codable, Identifiable, Sendable, Equatable {
     }
 
     var hasPendingLaunch: Bool { pending_launch == true }
+    var isConversationCleared: Bool { conversation_cleared == true }
+    var effectiveConversationGeneration: Int { conversation_generation ?? 0 }
+
+    /// Returns a copy with all conversation-scoped transcript/preview bindings
+    /// cleared and its conversation generation bumped for frame-0 `/clear` UI.
+    func clearedForConversationReset() -> RemoteAgent {
+        RemoteAgent(
+            id: id,
+            session_id: session_id,
+            device_id: device_id,
+            source: source,
+            display_name: display_name,
+            title: display_name,
+            cwd: cwd,
+            status: .idle,
+            terminal_id: terminal_id,
+            foreground_pid: foreground_pid,
+            agent_pid: agent_pid,
+            current_tool: nil,
+            tool_description: nil,
+            last_user_prompt: nil,
+            last_assistant_message: nil,
+            messages: [],
+            last_activity: last_activity,
+            prompt_submitted_at: prompt_submitted_at,
+            interrupted: false,
+            is_remote: is_remote,
+            remote_host_id: remote_host_id,
+            remote_host_name: remote_host_name,
+            model: model,
+            reasoning_effort: reasoning_effort,
+            permission_mode: permission_mode,
+            provider_id: provider_id,
+            provider_name: provider_name,
+            origin: origin,
+            hook_session_id: nil,
+            provider_session_id: nil,
+            transcript_path: nil,
+            conversation_generation: effectiveConversationGeneration + 1,
+            conversation_cleared: true,
+            pending_launch: pending_launch,
+            supports_native_steer: supports_native_steer,
+            supports_terminal_queue: supports_terminal_queue,
+            supports_terminal_queue_promote: supports_terminal_queue_promote,
+            host_queued_count: host_queued_count,
+            host_queued_items: host_queued_items,
+            host_queue_block_reason: host_queue_block_reason,
+            host_queue_block_detail: host_queue_block_detail,
+            host_queue_can_dismiss_overlay: host_queue_can_dismiss_overlay
+        )
+    }
     var hostQueuedItems: [RemoteHostQueuedItem] { host_queued_items ?? [] }
     var canDismissHostOverlay: Bool {
         host_queue_can_dismiss_overlay == true && !hostQueuedItems.isEmpty
@@ -1110,6 +1229,44 @@ struct RemoteAgentDeviceSnapshot: Codable, Sendable {
     let agents: [RemoteAgent]
     let prompts: [RemoteAgentPrompt]
     let catalog: RemoteAgentCatalog?
+
+    init(
+        device_id: String,
+        revision: Int,
+        agents: [RemoteAgent],
+        prompts: [RemoteAgentPrompt],
+        catalog: RemoteAgentCatalog?
+    ) {
+        self.device_id = device_id
+        self.revision = revision
+        self.agents = agents
+        self.prompts = prompts
+        self.catalog = catalog
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case device_id, revision, agents, prompts, catalog
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        device_id = try c.decodeIfPresent(String.self, forKey: .device_id) ?? ""
+        revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 0
+        agents = try c.decodeIfPresent([RemoteAgent].self, forKey: .agents) ?? []
+        prompts = try c.decodeIfPresent([RemoteAgentPrompt].self, forKey: .prompts) ?? []
+        catalog = try c.decodeIfPresent(RemoteAgentCatalog.self, forKey: .catalog)
+    }
+
+    func withFallbackDeviceID(_ fallbackDeviceID: String) -> RemoteAgentDeviceSnapshot {
+        guard device_id.isEmpty, !fallbackDeviceID.isEmpty else { return self }
+        return RemoteAgentDeviceSnapshot(
+            device_id: fallbackDeviceID,
+            revision: revision,
+            agents: agents,
+            prompts: prompts,
+            catalog: catalog
+        )
+    }
 }
 
 struct RemoteAgentActionResult: Codable, Sendable, Equatable {
@@ -1262,6 +1419,13 @@ struct RemoteAgentDiffLookup: Equatable, Sendable {
     let byUniqueFilename: [String: RemoteAgentCodeDiff]
     let fingerprint: String
 
+    /// O(1) equality check via collision-resistant content fingerprint so SwiftUI
+    /// row diffs never compare 4 copies of full merged unified-diff patches.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.fingerprint == rhs.fingerprint
+            && lhs.mergedDiffs.count == rhs.mergedDiffs.count
+    }
+
     var isEmpty: Bool { mergedDiffs.isEmpty }
 
     static func build(
@@ -1315,7 +1479,7 @@ struct RemoteAgentDiffLookup: Equatable, Sendable {
             }
         }
 
-        let fp = merged.map { "\($0.id):\($0.additions):\($0.deletions)" }.joined(separator: "|")
+        let fp = Self.computeFingerprint(merged: merged, normalizedWD: normalizedWD)
         return RemoteAgentDiffLookup(
             mergedDiffs: merged,
             byStandardizedPath: byFull,
@@ -1323,6 +1487,33 @@ struct RemoteAgentDiffLookup: Equatable, Sendable {
             byUniqueFilename: byUniqueName,
             fingerprint: fp
         )
+    }
+
+    private static func computeFingerprint(
+        merged: [RemoteAgentCodeDiff],
+        normalizedWD: String?
+    ) -> String {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        let prime: UInt64 = 0x0000_0100_0000_01b3
+        @inline(__always)
+        func mix(_ str: String) {
+            for byte in str.utf8 {
+                h ^= UInt64(byte)
+                h &*= prime
+            }
+            h ^= 0xFF
+            h &*= prime
+        }
+        if let normalizedWD { mix(normalizedWD) }
+        for diff in merged {
+            mix(diff.id)
+            mix(diff.file_path)
+            h ^= UInt64(bitPattern: Int64(diff.additions)); h &*= prime
+            h ^= UInt64(bitPattern: Int64(diff.deletions)); h &*= prime
+            h ^= UInt64(diff.patch.utf8.count); h &*= prime
+            mix(diff.patch)
+        }
+        return "\(merged.count):\(String(h, radix: 16))"
     }
 
     func match(path: String, workingDirectory: String?) -> RemoteAgentCodeDiff? {
@@ -1594,15 +1785,15 @@ struct RemoteAgentTokenUsage: Codable, Equatable, Sendable {
         total_tokens > 0 || input_tokens > 0 || output_tokens > 0 || last_turn_input_tokens > 0
     }
 
-    /// Prefers the latest single-step prompt size when available, representing
-    /// live context-window occupancy rather than cumulative multi-turn input.
+    /// Latest single-step prompt size representing live context-window occupancy.
+    /// Never falls back to cumulative multi-turn `input_tokens`, which grows across
+    /// tool-calling steps and can exceed the model's context window by orders of magnitude.
     var effectiveContextTokens: UInt64 {
-        if last_turn_input_tokens > 0 { return last_turn_input_tokens }
-        return input_tokens
+        last_turn_input_tokens
     }
 
     var hasContextOccupancy: Bool {
-        effectiveContextTokens > 0
+        last_turn_input_tokens > 0
     }
 
     var isLiveSingleTurnContext: Bool {
@@ -1875,7 +2066,7 @@ struct RemoteHistorySessionSummary: Codable, Identifiable, Equatable, Sendable {
 
     func toRemoteAgent(deviceID: String) -> RemoteAgent {
         let iso = last_modified_secs > 0
-            ? lastModifiedDate.ISO8601Format()
+            ? RemoteAgent.fastISO8601String(unixSeconds: last_modified_secs)
             : ""
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTitle = trimmedTitle.isEmpty ? session_id : trimmedTitle

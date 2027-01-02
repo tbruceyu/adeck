@@ -3676,7 +3676,6 @@ struct AdeckMobileTests {
         #expect(filesOnly.items.map(\.id) == ["file::README.md"])
     }
 
-
     @Test func networkPermissionResolutionHandlesRestrictedAndWLANOnlyStates() {
         // Reachable probe always reports available (including WLAN-only permission on Wi-Fi).
         #expect(
@@ -8401,6 +8400,146 @@ struct AdeckMobileTests {
             supports_resume: true
         )
         #expect(normalSummary.isBotExecutionRecord == false)
+    }
+
+    @Test func conversationClearAndInPlaceSwitchResetMonotonicTimeline() throws {
+        #expect(AgentThreadTimelineState.isConversationResetCommand("/clear") == true)
+        #expect(AgentThreadTimelineState.isConversationResetCommand("  /NEW ") == true)
+        #expect(AgentThreadTimelineState.isConversationResetCommand("/reset") == true)
+        #expect(AgentThreadTimelineState.isConversationResetCommand("/clear cache") == false)
+        #expect(AgentThreadTimelineState.shouldCreateOptimisticMessage(text: "/clear", attachmentCount: 0) == false)
+        #expect(AgentThreadTimelineState.shouldCreateOptimisticMessage(text: "/new", attachmentCount: 0) == false)
+        #expect(AgentThreadTimelineState.shouldCreateOptimisticMessage(text: "/reset", attachmentCount: 0) == false)
+
+        func makeLiveAgent(
+            hookID: String?,
+            transcriptPath: String?,
+            generation: Int? = nil,
+            cleared: Bool? = nil,
+            lastPrompt: String? = nil,
+            lastReply: String? = nil
+        ) -> RemoteAgent {
+            RemoteAgent(
+                id: "dev::surf-1",
+                session_id: "surf-1",
+                device_id: "dev",
+                source: "google-antigravity",
+                display_name: "Antigravity",
+                title: "Session",
+                cwd: "/Users/dev/Projects/app",
+                status: .idle,
+                terminal_id: "term-1",
+                foreground_pid: 100,
+                agent_pid: 101,
+                current_tool: nil,
+                tool_description: nil,
+                last_user_prompt: lastPrompt,
+                last_assistant_message: lastReply,
+                messages: lastPrompt.map { [RemoteAgentMessage(is_user: true, text: $0)] },
+                last_activity: "2027-01-01T14:00:00Z",
+                interrupted: false,
+                hook_session_id: hookID,
+                provider_session_id: hookID,
+                transcript_path: transcriptPath,
+                conversation_generation: generation,
+                conversation_cleared: cleared
+            )
+        }
+
+        // Initial nil -> real conversation binding must NOT trigger a false switch.
+        let freshPending = makeLiveAgent(hookID: nil, transcriptPath: nil, generation: 0, cleared: nil)
+        let firstBound = makeLiveAgent(
+            hookID: "conv-old",
+            transcriptPath: "/Users/dev/.gemini/antigravity-cli/brain/conv-old/.system_generated/logs/transcript.jsonl",
+            generation: 0,
+            lastPrompt: "Old prompt",
+            lastReply: "Old reply"
+        )
+        #expect(AgentThreadTimelineState.didSwitchConversation(from: freshPending, to: firstBound) == false)
+
+        // Antigravity sibling upgrade transcript.jsonl -> transcript_full.jsonl is NOT a switch.
+        let fullSibling = makeLiveAgent(
+            hookID: "conv-old",
+            transcriptPath: "/Users/dev/.gemini/antigravity-cli/brain/conv-old/.system_generated/logs/transcript_full.jsonl",
+            generation: 0,
+            lastPrompt: "Old prompt",
+            lastReply: "Old reply"
+        )
+        #expect(AgentThreadTimelineState.didSwitchConversation(from: firstBound, to: fullSibling) == false)
+
+        // Explicit /clear bumps generation and sets conversation_cleared=true -> MUST switch.
+        let clearedAgent = makeLiveAgent(hookID: nil, transcriptPath: nil, generation: 1, cleared: true)
+        #expect(AgentThreadTimelineState.didSwitchConversation(from: fullSibling, to: clearedAgent) == true)
+
+        // Legacy host switching provider session ID without conversation_generation -> MUST switch.
+        let switchedLegacy = makeLiveAgent(
+            hookID: "conv-new",
+            transcriptPath: "/Users/dev/.gemini/antigravity-cli/brain/conv-new/.system_generated/logs/transcript_full.jsonl",
+            generation: nil,
+            cleared: nil
+        )
+        #expect(AgentThreadTimelineState.didSwitchConversation(from: fullSibling, to: switchedLegacy) == true)
+
+        // Populate a 2-turn monotonic timeline, reset it for /clear, and verify a 1-turn new session is accepted.
+        let oldDetail = RemoteAgentExecutionDetail(
+            session_id: "surf-1",
+            working_directory: "/Users/dev/Projects/app",
+            total_turns: 2,
+            turns: [
+                RemoteAgentTurn(id: "t1", prompt: "First", responses: ["R1"], tools: [], diffs: [], duration: nil),
+                RemoteAgentTurn(id: "t2", prompt: "Second", responses: ["R2"], tools: [], diffs: [], duration: nil),
+            ],
+            token_usage: nil,
+            checklist: nil,
+            snapshot_revision: 10,
+            content_signature: 123,
+            start_turn_index: 0,
+            has_more: false
+        )
+        var timeline = AgentThreadTimelineState(
+            initialDetail: oldDetail,
+            liveAgent: fullSibling,
+            isDisconnected: false
+        )
+        #expect(!timeline.entries.isEmpty)
+
+        var presentation = AgentDetailPresentationState(liveAgent: fullSibling)
+        presentation.clearDisplayedConversationFields()
+        #expect(presentation.displayedAgent?.isConversationCleared == true)
+        #expect(presentation.displayedAgent?.last_user_prompt == nil)
+        #expect(presentation.displayedAgent?.messages?.isEmpty == true)
+
+        timeline.resetForConversationClear(
+            liveAgent: presentation.displayedAgent,
+            isDisconnected: false
+        )
+        #expect(timeline.committedDetail == nil)
+        #expect(timeline.entries.isEmpty)
+
+        // After reset, a brand-new 1-turn session on the same surface `session_id` MUST be accepted.
+        let newDetail = RemoteAgentExecutionDetail(
+            session_id: "surf-1",
+            working_directory: "/Users/dev/Projects/app",
+            total_turns: 1,
+            turns: [
+                RemoteAgentTurn(id: "new-t1", prompt: "Fresh start", responses: ["Ready!"], tools: [], diffs: [], duration: nil),
+            ],
+            token_usage: nil,
+            checklist: nil,
+            snapshot_revision: 11,
+            content_signature: 456,
+            start_turn_index: 0,
+            has_more: false
+        )
+        let accepted = timeline.reconcile(
+            liveAgent: switchedLegacy,
+            incomingDetail: newDetail,
+            requestSeq: 1,
+            isDisconnected: false
+        )
+        #expect(accepted == true)
+        #expect(timeline.committedDetail?.total_turns == 1)
+        #expect(timeline.committedDetail?.turns.first?.prompt == "Fresh start")
     }
 
     // MARK: - Unified Sidebar Directory Grouper & Run-Lifetime Retention

@@ -92,6 +92,7 @@ final class MobileBotObserver: ObservableObject {
     private var hydrateTask: Task<Void, Never>?
     private var persistSnapshotTask: Task<Void, Never>?
     private var persistSessionsTask: Task<Void, Never>?
+    private var lastPrewarmedBotKey: String = ""
 
     func configureDeviceChannel(_ manager: MobileDeviceChannelManager) {
         self.deviceChannel = manager
@@ -788,10 +789,20 @@ final class MobileBotObserver: ObservableObject {
 
     func setDraft(_ value: String) {
         guard let selectedDeviceID else {
-            draft = value
+            if draft != value {
+                draft = value
+            }
             return
         }
-        setDraft(value, deviceID: selectedDeviceID)
+        setDraft(value, deviceID: selectedDeviceID, publish: true)
+    }
+
+    /// Updates the in-memory and debounced persistent draft WITHOUT triggering
+    /// `@Published var draft` objectWillChange so typing inside `BotChatSheet`'s
+    /// isolated composer host never invalidates the entire transcript view.
+    func setDraftSilently(_ value: String) {
+        guard let selectedDeviceID else { return }
+        setDraft(value, deviceID: selectedDeviceID, publish: false)
     }
 
     private static func isTransientDeliveryError(_ error: Error) -> Bool {
@@ -1249,13 +1260,20 @@ final class MobileBotObserver: ObservableObject {
         return ""
     }
 
-    private func setDraft(_ value: String, deviceID: String, conversationID: String? = nil) {
+    private func setDraft(
+        _ value: String,
+        deviceID: String,
+        conversationID: String? = nil,
+        publish: Bool = true
+    ) {
         let convID = conversationID ?? activeConversationID(for: deviceID)
         var state = states[deviceID] ?? DeviceState()
         state.draftsByConversation[convID] = value
         states[deviceID] = state
-        draftStore?.set(value, for: Self.draftKey(deviceID: deviceID, conversationID: convID))
-        if selectedDeviceID == deviceID && activeConversationID(for: deviceID) == convID {
+        draftStore?.setDebounced(value, for: Self.draftKey(deviceID: deviceID, conversationID: convID))
+        if publish,
+           selectedDeviceID == deviceID && activeConversationID(for: deviceID) == convID,
+           draft != value {
             draft = value
         }
     }
@@ -1350,16 +1368,19 @@ final class MobileBotObserver: ObservableObject {
         }
         states[deviceID] = state
         if selectedDeviceID == deviceID {
-            snapshot = reconciled
-            selectedConversationID = convID
-            selectedBotID = state.selectedBotID
-            draft = currentDraft(deviceID: deviceID, conversationID: convID)
-            isShowingCachedSnapshot = false
+            if snapshot != reconciled { snapshot = reconciled }
+            if selectedConversationID != convID { selectedConversationID = convID }
+            if selectedBotID != state.selectedBotID { selectedBotID = state.selectedBotID }
+            let nextDraft = currentDraft(deviceID: deviceID, conversationID: convID)
+            if draft != nextDraft { draft = nextDraft }
+            if isShowingCachedSnapshot { isShowingCachedSnapshot = false }
         }
+        prewarmBotMarkdownIfNeeded(reconciled)
         if let sessionCache {
+            let persistDelay: Duration = reconciled.isRunning ? .seconds(2) : .milliseconds(400)
             persistSnapshotTask?.cancel()
-            persistSnapshotTask = Task {
-                try? await Task.sleep(for: .milliseconds(300))
+            persistSnapshotTask = Task(priority: .utility) {
+                try? await Task.sleep(for: persistDelay)
                 guard !Task.isCancelled else { return }
                 await sessionCache.saveBotSnapshot(reconciled, deviceID: deviceID)
             }
@@ -1370,6 +1391,27 @@ final class MobileBotObserver: ObservableObject {
                $0.lastError == nil && ($0.sessionID == convID || $0.sessionID == "default")
            }) {
             scheduleOfflineFlush(deviceID: deviceID, includeFailed: false)
+        }
+    }
+
+    private func prewarmBotMarkdownIfNeeded(_ snapshot: BotConversationSnapshot) {
+        let settledMessages = snapshot.messages.filter {
+            $0.role != .user && $0.status != .streaming && !$0.content.isEmpty
+        }
+        guard !settledMessages.isEmpty else { return }
+        let tail = settledMessages.suffix(12)
+        let last = tail.last
+        let prewarmKey = "\(snapshot.conversation.id)|\(settledMessages.count)|\(last?.id ?? ""):\(last?.revision ?? 0)"
+        guard prewarmKey != lastPrewarmedBotKey else { return }
+        lastPrewarmedBotKey = prewarmKey
+        let texts = tail.map(\.content)
+        let workingDir = snapshot.conversation.defaultWorkspace
+        Task.detached(priority: .utility) {
+            MarkdownRenderCache.shared.prewarm(
+                markdownTexts: texts,
+                workingDirectory: workingDir,
+                fontSize: 15
+            )
         }
     }
 
@@ -1386,7 +1428,7 @@ final class MobileBotObserver: ObservableObject {
         var state = states[deviceID] ?? DeviceState()
         state.sessions = items
         states[deviceID] = state
-        if selectedDeviceID == deviceID {
+        if selectedDeviceID == deviceID, sessions != items {
             sessions = items
         }
         if let sessionCache {
@@ -1512,7 +1554,9 @@ final class MobileBotObserver: ObservableObject {
             guard let self, let channel, self.generation == expectedGen, self.selectedDeviceID == deviceID else { return }
             let wasConnected = self.connected
             let nowConnected = channel.isEncrypted(for: deviceID)
-            self.connected = nowConnected
+            if self.connected != nowConnected {
+                self.connected = nowConnected
+            }
             if nowConnected && !wasConnected {
                 // Clear stale transient network/timeout errors as soon as the encrypted channel
                 // recovers and automatically re-sync so the UI never displays a green "Connected"

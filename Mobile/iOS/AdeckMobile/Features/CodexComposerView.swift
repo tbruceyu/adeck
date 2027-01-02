@@ -1,6 +1,302 @@
+import Observation
 import PhotosUI
 import SwiftUI
 import UIKit
+
+/// Event-driven cache for device hardware and pasteboard capabilities used by
+/// `CodexComposerView`'s `+` menu. Eliminates synchronous `UIPasteboard.general.hasImages`
+/// XPC IPC (1–15 ms) and AVFoundation camera probes from SwiftUI `body` evaluation
+/// on every keystroke and streaming frame.
+@MainActor
+@Observable
+final class CodexComposerEnvironmentState {
+    static let shared = CodexComposerEnvironmentState()
+
+    let isCameraAvailable: Bool
+    private(set) var hasPasteboardImage: Bool = false
+
+    @ObservationIgnored nonisolated(unsafe) private var pasteboardObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var activeObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var probeTask: Task<Void, Never>?
+
+    private init() {
+        self.isCameraAvailable = UIImagePickerController.isSourceTypeAvailable(.camera)
+        pasteboardObserver = NotificationCenter.default.addObserver(
+            forName: UIPasteboard.changedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshPasteboardStatusAsync()
+            }
+        }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshPasteboardStatusAsync()
+            }
+        }
+        refreshPasteboardStatusAsync()
+    }
+
+    deinit {
+        probeTask?.cancel()
+        if let pasteboardObserver {
+            NotificationCenter.default.removeObserver(pasteboardObserver)
+        }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
+    }
+
+    func refreshPasteboardStatusAsync() {
+        probeTask?.cancel()
+        probeTask = Task { [weak self] in
+            let hasImages = await Task.detached(priority: .utility) {
+                UIPasteboard.general.hasImages
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            if self.hasPasteboardImage != hasImages {
+                self.hasPasteboardImage = hasImages
+            }
+        }
+    }
+}
+
+/// Isolated `@Observable` draft and inline-trigger state for a single composer
+/// host so typing, caret movement, and autocomplete updates invalidate ONLY the
+/// compact composer dock instead of the entire 3,500-line thread detail view.
+@MainActor
+@Observable
+final class CodexComposerDraftController {
+    var text: String = ""
+    var caretUTF16: Int = 0
+    var requestedCaretUTF16: Int? = nil
+    var activeTrigger: CodexMobileTrigger? = nil
+    var isFocused: Bool = false
+
+    @ObservationIgnored private var lastTriggerText: String = ""
+    @ObservationIgnored private var lastTriggerCaret: Int = -1
+    @ObservationIgnored private var lastTriggerPrefix: String? = nil
+    @ObservationIgnored private var cachedCompletionSignature: String = ""
+    @ObservationIgnored private var cachedCompletionResult: (header: String, items: [CodexMobileCompletionItem]) = ("", [])
+
+    init(initialText: String = "") {
+        self.text = initialText
+    }
+
+    /// Coalesced trigger detection: skips redundant parsing when text, caret,
+    /// and skill prefix have not changed (preventing dual-fire per keystroke).
+    @discardableResult
+    func syncTriggerIfNeeded(
+        text nextText: String,
+        caret nextCaret: Int,
+        skillPrefix: String?
+    ) -> (changed: Bool, trigger: CodexMobileTrigger?) {
+        if nextText == lastTriggerText && nextCaret == lastTriggerCaret && skillPrefix == lastTriggerPrefix {
+            return (false, activeTrigger)
+        }
+        lastTriggerText = nextText
+        lastTriggerCaret = nextCaret
+        lastTriggerPrefix = skillPrefix
+        let detected = CodexMobileTriggerParser.detect(
+            in: nextText,
+            caretUTF16: nextCaret,
+            skillPrefix: skillPrefix
+        )
+        let changed = detected != activeTrigger
+        if changed {
+            activeTrigger = detected
+            cachedCompletionSignature = ""
+        }
+        return (changed, detected)
+    }
+
+    func cachedCompletions(
+        sourceSignature: String,
+        compute: (CodexMobileTrigger) -> (header: String, items: [CodexMobileCompletionItem])
+    ) -> (header: String, items: [CodexMobileCompletionItem]) {
+        guard let trigger = activeTrigger else { return ("", []) }
+        let kindTag: String = switch trigger {
+        case .fileMention: "f"
+        case .slashCommand: "c"
+        case .skillMention: "s"
+        }
+        let key = "\(sourceSignature)|\(kindTag)|\(trigger.range.location):\(trigger.range.length)|\(trigger.query)"
+        if key == cachedCompletionSignature {
+            return cachedCompletionResult
+        }
+        let next = compute(trigger)
+        cachedCompletionSignature = key
+        cachedCompletionResult = next
+        return next
+    }
+
+    func clearTrigger() {
+        if activeTrigger != nil {
+            activeTrigger = nil
+        }
+        cachedCompletionSignature = ""
+        cachedCompletionResult = ("", [])
+        lastTriggerCaret = -1
+    }
+
+    func resetDraft(_ nextText: String, moveCaretToEnd: Bool = false) {
+        text = nextText
+        if moveCaretToEnd {
+            let end = (nextText as NSString).length
+            caretUTF16 = end
+            requestedCaretUTF16 = end
+        }
+        clearTrigger()
+    }
+}
+
+/// Thin observation boundary hosting `CodexComposerView` against an `@Observable`
+/// `CodexComposerDraftController` so typing, cursor movement, and autocomplete
+/// updates re-evaluate ONLY this dock instead of the owning thread detail view.
+struct CodexThreadComposerHost<LeadingChips: View>: View {
+    let draftController: CodexComposerDraftController
+    let savedSessionMode: SavedSessionComposerMode
+    let isSocketOffline: Bool
+    let hasBlockingUploads: Bool
+    let hasAttachments: Bool
+    let placeholder: String
+    let isEffectivelyOffline: Bool
+    let isAgentRunning: Bool
+    let isStopping: Bool
+    let isLoadingAttachment: Bool
+    var isEditable: Bool = true
+    var canSendOverride: ((Bool) -> Bool)? = nil
+    let selectedSkill: RemoteAgentSkill?
+    let attachments: [CodexMobileComposerAttachment]
+    let transferSummary: CodexComposerTransferSummary?
+    let completionSourceSignature: String
+    let resolveCompletions: (CodexMobileTrigger) -> (header: String, items: [CodexMobileCompletionItem])
+    let supportsBotMentions: Bool
+    let recentPrompts: [String]
+    let isDictationListening: Bool
+    let sendAccessibilityLabel: LocalizedStringKey?
+    let onDraftChanged: (String) -> Void
+    let onTextOrCaretChanged: (String, Int) -> Void
+    let onRemoveSkill: () -> Void
+    let onOpenSkills: () -> Void
+    let onOpenSlashCommands: () -> Void
+    let onOpenQuickCommands: () -> Void
+    let onOpenPhotoPicker: () -> Void
+    let onOpenFilePicker: () -> Void
+    let onOpenCamera: () -> Void
+    let onPasteImage: (UIImage) -> Void
+    let onInsertTrigger: (String) -> Void
+    let onSelectRecentPrompt: (String) -> Void
+    let onSelectCompletion: (CodexMobileCompletionItem) -> Void
+    let onDismissCompletion: () -> Void
+    let onPreviewAttachment: (CodexMobileComposerAttachment) -> Void
+    let onAnnotateAttachment: (CodexMobileComposerAttachment) -> Void
+    let onRetryAttachment: (UUID) -> Void
+    let onRetryFailedAttachments: () -> Void
+    let onCancelUploads: () -> Void
+    let onRemoveAttachment: (UUID) -> Void
+    let onHistoryUp: () -> Bool
+    let onHistoryDown: () -> Bool
+    let onToggleDictation: () -> Void
+    let onSend: () -> Void
+    let onSteerNow: (() -> Void)?
+    let onStop: (() -> Void)?
+    @ViewBuilder var leadingChips: () -> LeadingChips
+
+    var body: some View {
+        let textBinding = Binding<String>(
+            get: { draftController.text },
+            set: { newValue in
+                draftController.text = newValue
+                onDraftChanged(newValue)
+                onTextOrCaretChanged(newValue, draftController.caretUTF16)
+            }
+        )
+        let caretBinding = Binding<Int>(
+            get: { draftController.caretUTF16 },
+            set: { newCaret in
+                draftController.caretUTF16 = newCaret
+                onTextOrCaretChanged(draftController.text, newCaret)
+            }
+        )
+        let requestedCaretBinding = Binding<Int?>(
+            get: { draftController.requestedCaretUTF16 },
+            set: { draftController.requestedCaretUTF16 = $0 }
+        )
+        let focusBinding = Binding<Bool>(
+            get: { draftController.isFocused },
+            set: { draftController.isFocused = $0 }
+        )
+        let hasText = draftController.text.hasNonWhitespaceContent
+        let canSendNow = !hasBlockingUploads && (
+            canSendOverride?(hasText)
+                ?? savedSessionMode.canSend(
+                    hasText: hasText,
+                    hasAttachments: hasAttachments,
+                    isSocketOffline: isSocketOffline
+                )
+        )
+        let completion = draftController.cachedCompletions(
+            sourceSignature: completionSourceSignature,
+            compute: resolveCompletions
+        )
+
+        CodexComposerView(
+            text: textBinding,
+            placeholder: placeholder,
+            isFocused: focusBinding,
+            isEffectivelyOffline: isEffectivelyOffline,
+            isSending: false,
+            isAgentRunning: isAgentRunning,
+            isStopping: isStopping,
+            canSend: canSendNow,
+            supportsAttachments: true,
+            isLoadingAttachment: isLoadingAttachment,
+            isEditable: isEditable,
+            selectedSkill: selectedSkill,
+            attachments: attachments,
+            transferSummary: transferSummary,
+            completionHeader: completion.header,
+            completionItems: completion.items,
+            supportsBotMentions: supportsBotMentions,
+            recentPrompts: recentPrompts,
+            isDictationListening: isDictationListening,
+            sendAccessibilityLabel: sendAccessibilityLabel,
+            caretUTF16: caretBinding,
+            requestedCaretUTF16: requestedCaretBinding,
+            onRemoveSkill: onRemoveSkill,
+            onOpenSkills: onOpenSkills,
+            onOpenSlashCommands: onOpenSlashCommands,
+            onOpenQuickCommands: onOpenQuickCommands,
+            onOpenPhotoPicker: onOpenPhotoPicker,
+            onOpenFilePicker: onOpenFilePicker,
+            onOpenCamera: onOpenCamera,
+            onPasteImage: onPasteImage,
+            onInsertTrigger: onInsertTrigger,
+            onSelectRecentPrompt: onSelectRecentPrompt,
+            onSelectCompletion: onSelectCompletion,
+            onDismissCompletion: onDismissCompletion,
+            onPreviewAttachment: onPreviewAttachment,
+            onAnnotateAttachment: onAnnotateAttachment,
+            onRetryAttachment: onRetryAttachment,
+            onRetryFailedAttachments: onRetryFailedAttachments,
+            onCancelUploads: onCancelUploads,
+            onRemoveAttachment: onRemoveAttachment,
+            onHistoryUp: onHistoryUp,
+            onHistoryDown: onHistoryDown,
+            onToggleDictation: onToggleDictation,
+            onSend: onSend,
+            onSteerNow: onSteerNow,
+            onStop: onStop,
+            leadingChips: leadingChips
+        )
+    }
+}
 
 /// Floating Codex-style 24pt rounded composer pill supporting both active thread
 /// follow-ups (multi-image attachments, camera capture, clipboard paste, inline
@@ -59,6 +355,7 @@ struct CodexComposerView<LeadingChips: View>: View {
     @State private var inputHeight: CGFloat = 34
     @State private var localCaret: Int = 0
     @State private var localRequestedCaret: Int?
+    private let composerEnv = CodexComposerEnvironmentState.shared
 
     private var effectiveCaret: Binding<Int> {
         caretUTF16 ?? $localCaret
@@ -178,20 +475,18 @@ struct CodexComposerView<LeadingChips: View>: View {
                         HStack(spacing: 6) {
                             leadingChips()
                         }
-                        .padding(.trailing, 12)
+                        .padding(.trailing, 14)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .mask(
-                        HStack(spacing: 0) {
-                            Rectangle()
-                            LinearGradient(
-                                colors: [.black, .clear],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                            .frame(width: 14)
-                        }
-                    )
+                    .overlay(alignment: .trailing) {
+                        LinearGradient(
+                            colors: [Theme.composerSurface.opacity(0), Theme.composerSurface],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 16)
+                        .allowsHitTesting(false)
+                    }
 
                     if let onToggleDictation {
                         Button(action: onToggleDictation) {
@@ -211,7 +506,11 @@ struct CodexComposerView<LeadingChips: View>: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
             .padding(.bottom, 9)
-            .background(Theme.composerSurface)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.composerRadius, style: .continuous)
+                    .fill(Theme.composerSurface)
+                    .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.composerRadius, style: .continuous)
                     .stroke(
@@ -219,8 +518,6 @@ struct CodexComposerView<LeadingChips: View>: View {
                         lineWidth: 1
                     )
             )
-            .clipShape(RoundedRectangle(cornerRadius: Theme.composerRadius, style: .continuous))
-            .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
         }
     }
 
@@ -229,10 +526,19 @@ struct CodexComposerView<LeadingChips: View>: View {
     private func inlineCompletionTray(
         onSelect: @escaping (CodexMobileCompletionItem) -> Void
     ) -> some View {
-        let hasBots = completionItems.contains(where: \.isBot)
-        let hasFiles = completionItems.contains(where: \.isFile)
-        let showGroupLabels = hasBots && hasFiles
-        let firstFileIndex = completionItems.firstIndex(where: \.isFile)
+        var hasBots = false
+        var firstFileIndex: Int?
+        for (idx, item) in completionItems.enumerated() {
+            if item.isBot {
+                hasBots = true
+            } else if item.isFile && firstFileIndex == nil {
+                firstFileIndex = idx
+            }
+            if hasBots && firstFileIndex != nil {
+                break
+            }
+        }
+        let showGroupLabels = hasBots && firstFileIndex != nil
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -256,7 +562,7 @@ struct CodexComposerView<LeadingChips: View>: View {
             .padding(.bottom, 4)
 
             ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(completionItems.enumerated()), id: \.element.id) { idx, item in
                         if showGroupLabels && idx == 0 && item.isBot {
                             Text(String(localized: "Bots"))
@@ -811,7 +1117,7 @@ struct CodexComposerView<LeadingChips: View>: View {
                 .disabled(!canAddMoreAttachments)
             }
             if supportsAttachments,
-               UIImagePickerController.isSourceTypeAvailable(.camera),
+               composerEnv.isCameraAvailable,
                let onOpenCamera {
                 Button(action: onOpenCamera) {
                     Label("Take Photo", systemImage: "camera")
@@ -819,7 +1125,7 @@ struct CodexComposerView<LeadingChips: View>: View {
                 .disabled(!canAddMoreAttachments)
             }
             if supportsAttachments,
-               UIPasteboard.general.hasImages,
+               composerEnv.hasPasteboardImage,
                let onPasteImage {
                 Button {
                     if let img = UIPasteboard.general.image {

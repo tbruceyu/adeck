@@ -1551,6 +1551,9 @@ struct CodexGrowingTextView: UIViewRepresentable {
         tv.placeholderLabel.text = placeholder
         tv.placeholderLabel.isHidden = !text.isEmpty
         context.coordinator.textView = tv
+        context.coordinator.lastSyncedText = text
+        context.coordinator.lastSyncedPlaceholder = placeholder
+        context.coordinator.lastSyncedIsEditable = isEditable
         context.coordinator.recalculateHeight()
         return tv
     }
@@ -1562,19 +1565,31 @@ struct CodexGrowingTextView: UIViewRepresentable {
 
         coordinator.parent = self
         tv.coordinator = coordinator
-        tv.isEditable = isEditable
-        tv.textColor = UIColor(Theme.textPrimary)
-        tv.placeholderLabel.text = placeholder
-
-        if tv.text != text && tv.markedTextRange == nil {
-            tv.text = text
-            coordinator.recalculateHeight()
+        if coordinator.lastSyncedIsEditable != isEditable {
+            coordinator.lastSyncedIsEditable = isEditable
+            tv.isEditable = isEditable
         }
-        tv.placeholderLabel.isHidden = !(tv.text ?? "").isEmpty
+        if coordinator.lastSyncedPlaceholder != placeholder {
+            coordinator.lastSyncedPlaceholder = placeholder
+            tv.placeholderLabel.text = placeholder
+        }
+
+        if coordinator.lastSyncedText != text && tv.markedTextRange == nil {
+            coordinator.lastSyncedText = text
+            if tv.text != text {
+                tv.text = text
+                coordinator.recalculateHeight()
+            }
+        }
+        let shouldHidePlaceholder = !(tv.text ?? "").isEmpty
+        if tv.placeholderLabel.isHidden != shouldHidePlaceholder {
+            tv.placeholderLabel.isHidden = shouldHidePlaceholder
+        }
 
         if let requested = requestedCaretUTF16 {
             let clamped = min(max(0, requested), (tv.text as NSString).length)
             tv.selectedRange = NSRange(location: clamped, length: 0)
+            coordinator.lastReportedCaret = clamped
             DispatchQueue.main.async {
                 self.requestedCaretUTF16 = nil
             }
@@ -1711,6 +1726,11 @@ struct CodexGrowingTextView: UIViewRepresentable {
         weak var textView: ComposerUITextView?
         var focusSync = CodexComposerFocusSynchronizer()
         var isUpdatingUIView = false
+        var lastSyncedText = ""
+        var lastSyncedPlaceholder = ""
+        var lastSyncedIsEditable = true
+        var lastReportedCaret = -1
+        var lastMeasuredWidth: CGFloat = 0
 
         init(_ parent: CodexGrowingTextView) {
             self.parent = parent
@@ -1786,21 +1806,37 @@ struct CodexGrowingTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             let updated = textView.text ?? ""
+            lastSyncedText = updated
             if parent.text != updated {
                 parent.text = updated
             }
             if let tv = textView as? ComposerUITextView {
-                tv.placeholderLabel.isHidden = !updated.isEmpty
+                let hide = !updated.isEmpty
+                if tv.placeholderLabel.isHidden != hide {
+                    tv.placeholderLabel.isHidden = hide
+                }
             }
             let caret = textView.selectedRange.location
+            lastReportedCaret = caret
             if parent.caretUTF16 != caret {
                 parent.caretUTF16 = caret
+            }
+            // Fast path: short single-line input already at minHeight skips full
+            // TextKit `sizeThatFits` measurement on every keystroke.
+            if updated.utf8.count < 28,
+               !updated.contains("\n"),
+               !textView.isScrollEnabled,
+               abs(parent.measuredHeight - CodexGrowingTextView.minHeight) < 0.5,
+               textView.bounds.width > 120 {
+                return
             }
             recalculateHeight()
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             let caret = textView.selectedRange.location
+            guard caret != lastReportedCaret else { return }
+            lastReportedCaret = caret
             if parent.caretUTF16 != caret {
                 DispatchQueue.main.async {
                     self.parent.caretUTF16 = caret
@@ -1810,7 +1846,9 @@ struct CodexGrowingTextView: UIViewRepresentable {
 
         func recalculateHeight() {
             guard let tv = textView else { return }
-            let targetWidth = max(tv.bounds.width, UIScreen.main.bounds.width - 64)
+            let fallbackWidth = (tv.window?.windowScene?.screen.bounds.width ?? 390) - 64
+            let targetWidth = max(tv.bounds.width > 1 ? tv.bounds.width : fallbackWidth, 120)
+            lastMeasuredWidth = targetWidth
             let fitting = tv.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
             let clamped = min(max(ceil(fitting.height), CodexGrowingTextView.minHeight), CodexGrowingTextView.maxHeight)
             let shouldScroll = fitting.height > CodexGrowingTextView.maxHeight + 1
