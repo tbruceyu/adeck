@@ -77,6 +77,16 @@ final class TerminalSplitTreeNSView: NSView {
     /// Active split divider count (exposed for unit tests).
     var visibleDividerCount: Int { activeDividerViews.count }
 
+    /// Surface IDs whose leaf host is currently rendering a per-pane Visual Agent view (exposed for unit tests).
+    var renderedVisualSessionSurfaceIDs: Set<UUID> {
+        Set(leafHostsByID.compactMap { $0.value.state.visualAgentSession != nil ? $0.key : nil })
+    }
+
+    /// Surface ID currently propagated as focused to leaf hosts (exposed for unit tests).
+    var renderedLastFocusedSurfaceID: UUID? {
+        lastFocusedSurface?.value?.id
+    }
+
     func update(
         tree: SplitTree<Ghostty.SurfaceView>,
         lastFocusedSurface: Weak<Ghostty.SurfaceView>?,

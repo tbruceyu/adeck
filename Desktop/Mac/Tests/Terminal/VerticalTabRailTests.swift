@@ -34,11 +34,176 @@ struct VerticalTabRailTests {
     }
 
     @MainActor
-    private func makeTab(path: String) -> WindowTabsModel.Tab {
+    @Test
+    func collapsedGroupsAreSkippedInVisualOrderAndShortcutIndices() {
+        let tabA = makeTab(path: "/agentic-tty")
+        let tabB1 = makeTab(path: "/adeck1")
+        let tabB2 = makeTab(path: "/adeck1")
+        let tabB3 = makeTab(path: "/adeck1")
+        let tabC1 = makeTab(path: "/picture_books")
+        let tabC2 = makeTab(path: "/picture_books")
+        let remote1 = makeTab(path: "", title: "dev@example.test:/srv/app")
+        let remote2 = makeTab(path: "", title: "dev@example.test:/srv/api")
+        let tabs = [tabA, tabB1, tabB2, tabB3, tabC1, tabC2, remote1, remote2]
+
+        let collapsedLocal = VerticalTabRail.groupID(host: nil, path: "/adeck1")
+        let collapsedRemote = VerticalTabRail.groupID(host: "example.test", path: "/srv/app")
+        let sections = VerticalTabRail.buildHostSections(from: tabs)
+        let builtGroupIDs = Set(sections.flatMap(\.groups).map(\.id))
+        #expect(builtGroupIDs.contains(collapsedLocal))
+        #expect(builtGroupIDs.contains(collapsedRemote))
+        let collapsed: Set<String> = [collapsedLocal, collapsedRemote]
+
+        let visible = WindowTabsModel.visualOrder(
+            for: tabs,
+            autoGroup: true,
+            excludingCollapsedGroupIDs: collapsed
+        )
+        #expect(visible.map(\.id) == [tabA.id, tabC1.id, tabC2.id, remote2.id])
+        #expect(WindowTabsModel.shortcutIndex(for: tabA, in: tabs, autoGroup: true, excludingCollapsedGroupIDs: collapsed) == 1)
+        #expect(WindowTabsModel.shortcutIndex(for: tabB1, in: tabs, autoGroup: true, excludingCollapsedGroupIDs: collapsed) == nil)
+        #expect(WindowTabsModel.shortcutIndex(for: tabB2, in: tabs, autoGroup: true, excludingCollapsedGroupIDs: collapsed) == nil)
+        #expect(WindowTabsModel.shortcutIndex(for: tabC1, in: tabs, autoGroup: true, excludingCollapsedGroupIDs: collapsed) == 2)
+        #expect(WindowTabsModel.shortcutIndex(for: tabC2, in: tabs, autoGroup: true, excludingCollapsedGroupIDs: collapsed) == 3)
+        #expect(WindowTabsModel.shortcutIndex(for: remote1, in: tabs, autoGroup: true, excludingCollapsedGroupIDs: collapsed) == nil)
+        #expect(WindowTabsModel.shortcutIndex(for: remote2, in: tabs, autoGroup: true, excludingCollapsedGroupIDs: collapsed) == 4)
+
+        // When auto-grouping is disabled, collapsed group IDs do not hide flat rows.
+        let ungrouped = WindowTabsModel.visualOrder(
+            for: tabs,
+            autoGroup: false,
+            excludingCollapsedGroupIDs: collapsed
+        )
+        #expect(ungrouped.map(\.id) == tabs.map(\.id))
+    }
+
+    @Test
+    func tabNavigationSkipsCollapsedTabsAndResolvesFromCollapsedSelection() {
+        let visual = ["A1", "B1", "B2", "B3", "C1", "C2"]
+        let navigable = ["A1", "C1", "C2"]
+
+        // Previous/Next skip the collapsed middle group B1..B3.
+        #expect(TerminalTabNavigation.destination(
+            requested: GHOSTTY_GOTO_TAB_NEXT.rawValue,
+            selected: "A1",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "C1")
+        #expect(TerminalTabNavigation.destination(
+            requested: GHOSTTY_GOTO_TAB_PREVIOUS.rawValue,
+            selected: "C1",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "A1")
+        #expect(TerminalTabNavigation.destination(
+            requested: GHOSTTY_GOTO_TAB_PREVIOUS.rawValue,
+            selected: "A1",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "C2")
+
+        // Numeric shortcuts and last_tab ignore collapsed tabs.
+        #expect(TerminalTabNavigation.destination(
+            requested: 1,
+            selected: "C1",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "A1")
+        #expect(TerminalTabNavigation.destination(
+            requested: 2,
+            selected: "A1",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "C1")
+        #expect(TerminalTabNavigation.destination(
+            requested: 3,
+            selected: "A1",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "C2")
+        #expect(TerminalTabNavigation.destination(
+            requested: 8,
+            selected: "A1",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "C2")
+        #expect(TerminalTabNavigation.destination(
+            requested: GHOSTTY_GOTO_TAB_LAST.rawValue,
+            selected: "A1",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "C2")
+
+        // When the currently selected tab itself is inside the collapsed group,
+        // Prev/Next step outward to the nearest visible tab in each direction.
+        #expect(TerminalTabNavigation.destination(
+            requested: GHOSTTY_GOTO_TAB_PREVIOUS.rawValue,
+            selected: "B2",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "A1")
+        #expect(TerminalTabNavigation.destination(
+            requested: GHOSTTY_GOTO_TAB_NEXT.rawValue,
+            selected: "B2",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "C1")
+        #expect(TerminalTabNavigation.destination(
+            requested: 2,
+            selected: "B2",
+            visualOrder: visual,
+            navigableOrder: navigable,
+            isSame: ==
+        ) == "C1")
+
+        // When only one tab is visible, cycling from it is a no-op, whereas
+        // cycling from a collapsed tab still jumps out to the lone visible tab.
+        #expect(!TerminalTabNavigation.canCycleTabs(selected: "A1", navigableOrder: ["A1"], isSame: ==))
+        #expect(TerminalTabNavigation.canCycleTabs(selected: "B1", navigableOrder: ["A1"], isSame: ==))
+        #expect(TerminalTabNavigation.destination(
+            requested: GHOSTTY_GOTO_TAB_NEXT.rawValue,
+            selected: "A1",
+            visualOrder: visual,
+            navigableOrder: ["A1"],
+            isSame: ==
+        ) == nil)
+        #expect(TerminalTabNavigation.destination(
+            requested: GHOSTTY_GOTO_TAB_NEXT.rawValue,
+            selected: "B1",
+            visualOrder: visual,
+            navigableOrder: ["A1"],
+            isSame: ==
+        ) == "A1")
+
+        // When all groups are collapsed, every navigation request returns nil.
+        #expect(!TerminalTabNavigation.canCycleTabs(selected: "A1", navigableOrder: [], isSame: ==))
+        for request in [GHOSTTY_GOTO_TAB_PREVIOUS.rawValue, GHOSTTY_GOTO_TAB_NEXT.rawValue, GHOSTTY_GOTO_TAB_LAST.rawValue, 1, 2] {
+            #expect(TerminalTabNavigation.destination(
+                requested: request,
+                selected: "A1",
+                visualOrder: visual,
+                navigableOrder: [],
+                isSame: ==
+            ) == nil)
+        }
+    }
+
+    @MainActor
+    private func makeTab(path: String, title: String = "Terminal") -> WindowTabsModel.Tab {
         let window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         return WindowTabsModel.Tab(
-            id: ObjectIdentifier(window), title: "Terminal", surfaceTitles: [], isSelected: false,
+            id: ObjectIdentifier(window), title: title, surfaceTitles: [], isSelected: false,
             hasBell: false, hasAgentAttention: false, tabColor: .none, window: window, pwd: path)
     }
 

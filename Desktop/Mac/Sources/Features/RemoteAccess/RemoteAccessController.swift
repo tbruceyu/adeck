@@ -2698,6 +2698,10 @@ final class RemoteAccessController: ObservableObject {
             sendAgentSessionsResult(commandID: commandID, error: "invalid_directory_path")
             return
         }
+        if AgentBotExecutionFilter.isBotManagedPath(cwd) {
+            sendAgentSessionsResult(commandID: commandID, sessions: [])
+            return
+        }
         guard let launchAgent = ALAgentCatalog.agent(id: agentID),
               ALAgentCatalog.resolveBinary(launchAgent) != nil,
               launchAgent.supportsResume,
@@ -2717,7 +2721,7 @@ final class RemoteAccessController: ObservableObject {
             self.updateMobileProcessingState()
             guard !Task.isCancelled else { return }
             let sessions = AgentSessionRunning.applyingLiveFlags(records)
-                .filter { !$0.isRunning }
+                .filter { !$0.isRunning && !$0.isBotExecutionRecord(inDirectory: cwd) }
             self.sendAgentSessionsResult(commandID: commandID, sessions: sessions)
         }
     }

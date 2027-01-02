@@ -17,6 +17,7 @@ enum AgentSessionHistoryFilter {
     ) -> [AgentSessionHistoryRecord] {
         let filtered = records.filter { item in
             !item.record.isRunning
+                && !item.isBotExecutionRecord
                 && !excludingIDs.contains(item.record.id)
                 && (agentID == nil || item.record.source.id == agentID)
                 && (directoryPath == nil || CwdMatch.matches(recorded: item.directoryPath, target: directoryPath!))
@@ -379,10 +380,11 @@ final class AgentSessionHistoryModel: ObservableObject {
                     cached.map(\.record)
                 ).enumerated().compactMap { index, record in
                     guard !record.isRunning, !activeIDs.contains(record.id) else { return nil }
-                    return AgentSessionHistoryRecord(
+                    let item = AgentSessionHistoryRecord(
                         record: record,
                         directoryPath: cached[index].directoryPath
                     )
+                    return item.isBotExecutionRecord ? nil : item
                 }
                 self.didLoad = true
             }
@@ -406,10 +408,11 @@ final class AgentSessionHistoryModel: ObservableObject {
                 scanned.map(\.record)
             ).enumerated().compactMap { index, record in
                 guard !record.isRunning, !refreshedActiveIDs.contains(record.id) else { return nil }
-                return AgentSessionHistoryRecord(
+                let item = AgentSessionHistoryRecord(
                     record: record,
                     directoryPath: scanned[index].directoryPath
                 )
+                return item.isBotExecutionRecord ? nil : item
             }
             if self.records != resolved || self.allUnifiedItems.isEmpty {
                 self.records = resolved

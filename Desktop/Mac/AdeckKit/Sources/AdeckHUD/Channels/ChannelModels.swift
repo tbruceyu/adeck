@@ -242,6 +242,10 @@ public final class ChannelIntegration {
     /// `AskUserQuestion`) by driving the bound PTY cleanly.
     public var answerTerminalQuestion: ((String, Int, Int, String, String, [ChannelTerminalQuestionAnswer]) -> Bool)?
     public var closeAgent: ((String, Int, Int) -> Bool)?
+    /// Notifies the desktop host that a terminal surface's live conversation was
+    /// explicitly reset (e.g. via `/clear`, `/new`, or `/reset`) so it can clear
+    /// stale resumed-session metadata on the backing `SurfaceView`.
+    public var onConversationReset: ((String) -> Void)?
     public var launchAgent: ((ChannelAgentLaunchRequest) -> String?)?
     public var launchAgentDetailed: ((ChannelAgentLaunchRequest) -> Result<String, ChannelAgentLaunchError>)?
     public var onRemoteLaunchEvent: ((ChannelRemoteLaunchEvent) -> Void)?

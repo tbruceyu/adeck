@@ -3213,6 +3213,7 @@ struct AgentDrawerComposerView: View {
     var onOptimisticMessageDismissed: ((String?) -> Void)? = nil
     var onOptimisticMessageFailed: ((String?, String) -> Void)? = nil
     var onPromoteTerminalQueued: (() -> Void)? = nil
+    var onConversationReset: (() -> Void)? = nil
     let onMessageSent: () -> Void
     let onSessionEnded: () -> Void
 
@@ -5224,6 +5225,9 @@ struct AgentDrawerComposerView: View {
                 if !trimmed.isEmpty {
                     sessionStore.recordSentPrompt(trimmed, agentID: currentAgentID, sessionID: currentSessionID)
                 }
+                if AgentConversationResetCommand.isConversationResetCommand(trimmed) {
+                    onConversationReset?()
+                }
                 if delivery == "steered" {
                     showFeedback(String(localized: "Steered live session"))
                 } else if delivery == "terminal_queued" {
@@ -5292,6 +5296,12 @@ struct AgentDrawerComposerView: View {
             if delivered {
                 if !trimmed.isEmpty {
                     sessionStore.recordSentPrompt(trimmed, agentID: currentAgentID, sessionID: currentSessionID)
+                }
+                if AgentConversationResetCommand.isConversationResetCommand(trimmed) {
+                    if let boundSurfaceID {
+                        AdeckHUDManager.shared.resetConversationOnSurface(boundSurfaceID)
+                    }
+                    onConversationReset?()
                 }
                 if mode == .steer && isBusy {
                     showFeedback(String(localized: "Steered live session"))
@@ -5506,6 +5516,12 @@ struct AgentDrawerComposerView: View {
             if delivered {
                 if !item.text.isEmpty {
                     sessionStore.recordSentPrompt(item.text, agentID: currentAgentID, sessionID: currentSessionID)
+                }
+                if AgentConversationResetCommand.isConversationResetCommand(item.text) {
+                    if let boundSurfaceID = record.boundLiveSurfaceID {
+                        AdeckHUDManager.shared.resetConversationOnSurface(boundSurfaceID)
+                    }
+                    onConversationReset?()
                 }
                 showFeedback(
                     steered

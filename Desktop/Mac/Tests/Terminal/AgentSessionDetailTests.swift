@@ -348,6 +348,158 @@ struct AgentSessionDetailTests {
     }
 
     @Test
+    func historyListsAndIndexCacheExcludeBotExecutionsWhileKeepingNormalRepos() throws {
+        let agy = AgentSource(id: "agy", displayName: "Antigravity", colorHex: nil)
+        let claude = AgentSource(id: "claude", displayName: "Claude", colorHex: nil)
+        let opencode = AgentSource(id: "opencode", displayName: "OpenCode", colorHex: nil)
+        let userRepo = "/Users/dev/Projects/my-bot-app"
+
+        let normalRecord = AgentSessionRecord(
+            id: "normal-1",
+            source: agy,
+            title: "Show keyboard shortcuts",
+            transcriptPath: "/Users/dev/.gemini/antigravity-cli/brain/normal-1/.system_generated/logs/transcript.jsonl",
+            lastModified: Date(timeIntervalSince1970: 500),
+            isRunning: false
+        )
+        let botCoordinatorTitle = AgentSessionRecord(
+            id: "bot-coord-title",
+            source: agy,
+            title: "You are AdeckDaemon Coordinator for isolated session s1 (key: mac:123)",
+            transcriptPath: "/Users/dev/.gemini/antigravity-cli/brain/bot-coord-title/.system_generated/logs/transcript.jsonl",
+            lastModified: Date(timeIntervalSince1970: 600),
+            isRunning: false
+        )
+        let botRenamedCoordinator = AgentSessionRecord(
+            id: "bot-coord-renamed",
+            source: claude,
+            title: "Custom Alias",
+            transcriptPath: "/Users/dev/.claude/projects/repo/bot-coord-renamed.jsonl",
+            lastModified: Date(timeIntervalSince1970: 590),
+            isRunning: false,
+            defaultTitle: "You are AdeckDaemon Coordinator for isolated session s2"
+        )
+        let botRuntimeTranscript = AgentSessionRecord(
+            id: "bot-runtime-home",
+            source: claude,
+            title: "Background check",
+            transcriptPath: "/Users/dev/.adeck/daemon/runtime-homes/abc/coord-claude/state/projects/sess.jsonl",
+            lastModified: Date(timeIntervalSince1970: 580),
+            isRunning: false
+        )
+        let botOpenCodeTranscript = AgentSessionRecord(
+            id: "bot-opencode",
+            source: opencode,
+            title: "Automated check",
+            transcriptPath: "/Users/dev/.adeck/daemon-debug/runtime-homes/abc/opencode.db#bot-opencode",
+            lastModified: Date(timeIntervalSince1970: 570),
+            isRunning: false
+        )
+
+        // 1. Right sidebar "History Session" excludes Bot records inside a user repo named "my-bot-app".
+        let sidebarFiltered = AgentHistorySidebarModel.excludingRunningSessions(
+            [normalRecord, botCoordinatorTitle, botRenamedCoordinator, botRuntimeTranscript, botOpenCodeTranscript],
+            liveSessionIDs: [],
+            currentAgentID: nil,
+            directoryPath: userRepo
+        )
+        #expect(sidebarFiltered.map(\.id) == ["normal-1"])
+
+        // Managed Bot workspace itself yields zero sidebar history sessions.
+        let botWorkspaceSidebar = AgentHistorySidebarModel.excludingRunningSessions(
+            [normalRecord],
+            liveSessionIDs: [],
+            currentAgentID: nil,
+            directoryPath: "/Users/dev/.adeck/daemon/bot/Assistant/Session1-270102-10_00_00"
+        )
+        #expect(botWorkspaceSidebar.isEmpty)
+
+        // 2. Standalone History window excludes Bot records across directories while keeping "my-bot-app".
+        let historyItems = [
+            AgentSessionHistoryRecord(record: normalRecord, directoryPath: userRepo),
+            AgentSessionHistoryRecord(record: botCoordinatorTitle, directoryPath: userRepo),
+            AgentSessionHistoryRecord(record: botRuntimeTranscript, directoryPath: userRepo),
+            AgentSessionHistoryRecord(
+                record: AgentSessionRecord(
+                    id: "bot-ws-dir",
+                    source: claude,
+                    title: "Daily summary",
+                    transcriptPath: "/Users/dev/.claude/projects/bot/bot-ws-dir.jsonl",
+                    lastModified: Date(timeIntervalSince1970: 560),
+                    isRunning: false
+                ),
+                directoryPath: "/Users/dev/.adeck/daemon/bot/Assistant/Session1-270102-10_00_00"
+            ),
+            AgentSessionHistoryRecord(
+                record: AgentSessionRecord(
+                    id: "bot-worktree-dir",
+                    source: claude,
+                    title: "Worktree run",
+                    transcriptPath: "/Users/dev/.claude/projects/wt/bot-worktree-dir.jsonl",
+                    lastModified: Date(timeIntervalSince1970: 550),
+                    isRunning: false
+                ),
+                directoryPath: "/Users/dev/.adeck/daemon/worktrees/wt-1"
+            ),
+        ]
+        let windowFiltered = AgentSessionHistoryFilter.records(
+            from: historyItems,
+            agentID: nil,
+            directoryPath: nil,
+            matchingIDs: nil,
+            limit: 30
+        )
+        #expect(windowFiltered.map(\.record.id) == ["normal-1"])
+
+        // 3. Stale Bot rows already cached in index.sqlite are filtered on read immediately.
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let db = AdeckIndexDatabase(url: tempDir.appendingPathComponent("index.sqlite"))
+        let normalizedRepo = CwdMatch.normalize(userRepo)
+        db.reconcileCatalogSessions(
+            normalizedCwd: normalizedRepo,
+            sourceID: "agy",
+            rows: [
+                AdeckIndexDatabase.SessionCatalogRow(
+                    sourceID: "agy",
+                    sessionID: normalRecord.id,
+                    directoryPath: userRepo,
+                    normalizedCwd: normalizedRepo,
+                    title: normalRecord.title,
+                    titleIsSummary: false,
+                    transcriptPath: normalRecord.transcriptPath,
+                    lastModified: normalRecord.lastModified.timeIntervalSince1970,
+                    subagentCount: nil,
+                    hasConversation: true,
+                    previewUser: nil,
+                    previewAssistant: nil
+                ),
+                AdeckIndexDatabase.SessionCatalogRow(
+                    sourceID: "agy",
+                    sessionID: botCoordinatorTitle.id,
+                    directoryPath: userRepo,
+                    normalizedCwd: normalizedRepo,
+                    title: botCoordinatorTitle.title,
+                    titleIsSummary: false,
+                    transcriptPath: botCoordinatorTitle.transcriptPath,
+                    lastModified: botCoordinatorTitle.lastModified.timeIntervalSince1970,
+                    subagentCount: nil,
+                    hasConversation: true,
+                    previewUser: nil,
+                    previewAssistant: nil
+                ),
+            ],
+            pruneMissing: true
+        )
+        let cachedForDir = AgentSessionScanner.cachedSessions(cwd: userRepo, indexDatabase: db)
+        #expect(cachedForDir.map(\.id) == ["normal-1"])
+        let cachedGlobal = AgentSessionScanner.cachedSessionHistory(indexDatabase: db)
+        #expect(cachedGlobal.map(\.record.id) == ["normal-1"])
+    }
+
+    @Test
     func sessionHistoryUsesThirtyRowMinimumAndFiftyRowPages() {
         let source = AgentSource(id: "traecli", displayName: "TraeCli", colorHex: nil)
         let records = (0..<100).map { index in

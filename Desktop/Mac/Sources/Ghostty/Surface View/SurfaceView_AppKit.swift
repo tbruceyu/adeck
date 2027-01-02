@@ -809,6 +809,14 @@ extension Ghostty {
             disarmRestoredResumeQuickRecall()
         }
 
+        /// Clears stale resumed-session metadata once the live Agent conversation on
+        /// this surface is reset (e.g. `/clear`, `/new`, or `/reset`).
+        func clearResumedAgentSession() {
+            restoredAgentSession = nil
+            restoredAgentSessionTitle = nil
+            disarmRestoredResumeQuickRecall()
+        }
+
         /// Scrollback + restore-notice ingredients captured during decode, held
         /// until the surface knows its real terminal width. Restore runs before
         /// the view is laid out, when the surface is still at its default grid,

@@ -415,3 +415,22 @@ public enum InternalSessionRouting {
         return toRemove.sorted()
     }
 }
+
+/// Canonical recognition of bare interactive CLI slash commands that clear or
+/// reset the active conversation in place (e.g. `/clear`, `/new`, `/reset`).
+public enum AgentConversationResetCommand {
+    private static let commands: Set<String> = [
+        "/clear", "/new", "/reset",
+    ]
+
+    /// Returns `true` when `rawText` is a bare single-token conversation reset
+    /// slash command with no extra arguments.
+    public static func isConversationResetCommand(_ rawText: String) -> Bool {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"),
+              !trimmed.contains(where: \.isWhitespace) else {
+            return false
+        }
+        return commands.contains(trimmed.lowercased())
+    }
+}

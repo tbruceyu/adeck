@@ -696,6 +696,13 @@ class AppDelegate: NSObject,
                 controller.closeSurface(view, withConfirmation: false)
                 return true
             }
+            integration.onConversationReset = { surfaceID in
+                for view in BaseTerminalController.allLive.flatMap(\.allManagedSurfaces) {
+                    if view.id.uuidString.caseInsensitiveCompare(surfaceID) == .orderedSame {
+                        view.clearResumedAgentSession()
+                    }
+                }
+            }
             integration.availableAgents = {
                 ALAgentCatalog.installed().map { agent in
                     let slashCommands = AgentComposerSlashCommand.defaults(for: agent.id).map {

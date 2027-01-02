@@ -2608,6 +2608,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     override func focusedSurfaceDidChange(to: Ghostty.SurfaceView?) {
         super.focusedSurfaceDidChange(to: to)
+        workspaceHostView?.syncFocusedSurface(to)
 
         // The left vertical tab rail renders split titles inline and gives the
         // focused split extra layout priority. Split focus changes don't mutate
@@ -2738,8 +2739,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     /// Switches tabs in the current native tab group following the left rail's
     /// canonical visual order (when vertical tabs are active) rather than raw
-    /// `NSWindowTabGroup.windows` creation order. Works regardless of whether
-    /// focus is currently inside a terminal surface or a sidebar/overlay view.
+    /// `NSWindowTabGroup.windows` creation order, skipping tabs hidden inside
+    /// collapsed directory/sub-project groups for both previous/next cycling
+    /// and `⌘1…⌘9` navigation. Works regardless of whether focus is currently
+    /// inside a terminal surface or a sidebar/overlay view.
     @discardableResult
     func selectTab(
         tab: ghostty_action_goto_tab_e,
@@ -2748,37 +2751,43 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         guard let window,
               (!requireKeyWindow || window.isKeyWindow),
               let tabGroup = window.tabGroup else { return false }
-        let visualOrdered = usesVerticalTabs ? tabsModel?.visualOrderedWindows() : nil
         let selectedWindow = tabGroup.selectedWindow ?? window
-        let tabbedWindows: [NSWindow]
-        if let visualOrdered, visualOrdered.contains(where: { $0 == selectedWindow }) {
-            tabbedWindows = visualOrdered
+        let visualWindows: [NSWindow]
+        let navigableWindows: [NSWindow]
+        if usesVerticalTabs,
+           let orders = tabsModel?.navigationWindowOrders(),
+           orders.visual.contains(where: { $0 === selectedWindow }) {
+            visualWindows = orders.visual
+            navigableWindows = orders.navigable
         } else {
-            tabbedWindows = tabGroup.windows
+            visualWindows = tabGroup.windows
+            navigableWindows = tabGroup.windows
         }
-        guard tabbedWindows.count > 1 else { return false }
-        AdeckDaemonRailWorkspaceStore.shared.exitAdeckDaemonView(for: window)
+        guard visualWindows.count > 1 else { return false }
 
-        let tabIndex = tab.rawValue
-        let finalIndex: Int
-        if tabIndex <= 0 {
-            guard let selectedIndex = tabbedWindows.firstIndex(where: {
-                $0 == selectedWindow
-            }) else { return false }
-            if tabIndex == GHOSTTY_GOTO_TAB_PREVIOUS.rawValue {
-                finalIndex = (selectedIndex - 1 + tabbedWindows.count) % tabbedWindows.count
-            } else if tabIndex == GHOSTTY_GOTO_TAB_NEXT.rawValue {
-                finalIndex = (selectedIndex + 1) % tabbedWindows.count
-            } else if tabIndex == GHOSTTY_GOTO_TAB_LAST.rawValue {
-                finalIndex = tabbedWindows.count - 1
-            } else {
+        guard let targetWindow = TerminalTabNavigation.destination(
+            requested: tab.rawValue,
+            selected: selectedWindow,
+            visualOrder: visualWindows,
+            navigableOrder: navigableWindows,
+            isSame: { $0 === $1 }
+        ) else {
+            return false
+        }
+
+        if targetWindow === selectedWindow {
+            guard AdeckDaemonRailWorkspaceStore.shared.isPresentingAdeckDaemon(for: window) else {
                 return false
             }
-        } else {
-            finalIndex = min(Int(tabIndex - 1), tabbedWindows.count - 1)
+            AdeckDaemonRailWorkspaceStore.shared.exitAdeckDaemonView(for: window)
+            acknowledgeVisibleTabAlertsForViewing(assumingActiveApp: true)
+            tabsModel?.prepareForPresentation(selectedWindow: targetWindow)
+            focusTerminalForTabSwitch(in: targetWindow)
+            return true
         }
 
-        let targetWindow = tabbedWindows[finalIndex]
+        AdeckDaemonRailWorkspaceStore.shared.exitAdeckDaemonView(for: window)
+
         TabSwitchProfiler.shared.beginSwitch(
             source: .keyboardShortcut,
             targetWindowID: ObjectIdentifier(targetWindow)

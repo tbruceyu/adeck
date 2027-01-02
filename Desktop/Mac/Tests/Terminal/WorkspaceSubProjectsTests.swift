@@ -397,6 +397,34 @@ struct WorkspaceSubProjectsTests {
                 otherTab.id,
             ]
         )
+
+        // Collapsing only the App sub-project hides App's tabs while keeping
+        // the parent workspace's direct tabs and sibling Server sub-project.
+        let parentPath = WorkspaceProject.trimmedPath(for: workspace)
+        let appSubPath = WorkspaceProject.trimmedPath(for: appSub)
+        let appSubID = VerticalTabRail.subGroupID(host: nil, parentPath: parentPath, subPath: appSubPath)
+        let parentGroupID = VerticalTabRail.groupID(host: nil, path: parentPath)
+        let allTabs = [parentTab1, appTab1, otherTab, serverTab, parentTab2, appTab2]
+
+        let withoutAppSub = WindowTabsModel.visualOrder(
+            for: allTabs,
+            autoGroup: true,
+            excludingCollapsedGroupIDs: [appSubID]
+        )
+        #expect(withoutAppSub.map(\.id) == [parentTab1.id, parentTab2.id, serverTab.id, otherTab.id])
+        #expect(WindowTabsModel.shortcutIndex(for: appTab1, in: allTabs, autoGroup: true, excludingCollapsedGroupIDs: [appSubID]) == nil)
+        #expect(WindowTabsModel.shortcutIndex(for: serverTab, in: allTabs, autoGroup: true, excludingCollapsedGroupIDs: [appSubID]) == 3)
+        #expect(WindowTabsModel.shortcutIndex(for: otherTab, in: allTabs, autoGroup: true, excludingCollapsedGroupIDs: [appSubID]) == 4)
+
+        // Collapsing the parent workspace hides BOTH its direct tabs AND all
+        // nested sub-projects even when the sub-projects are not individually collapsed.
+        let withoutParent = WindowTabsModel.visualOrder(
+            for: allTabs,
+            autoGroup: true,
+            excludingCollapsedGroupIDs: [parentGroupID]
+        )
+        #expect(withoutParent.map(\.id) == [otherTab.id])
+        #expect(WindowTabsModel.shortcutIndex(for: otherTab, in: allTabs, autoGroup: true, excludingCollapsedGroupIDs: [parentGroupID]) == 1)
     }
 
     @MainActor

@@ -988,4 +988,100 @@ struct VisualAgentSessionTests {
         settings.splitPaneVisualAgentEnabled = false
         #expect(!ExperimentalFeaturesSettings.isSplitPaneVisualAgentEnabled(defaults: defaults))
     }
+
+    // MARK: - Conversation Reset (/clear, /new, /reset) & History Metadata Refresh
+
+    @Test("Streaming Visual Agent /clear resets messages and CLI session binding in place")
+    @MainActor
+    func streamingVisualAgentClearResetsConversationInPlace() {
+        let binding = VisualAgentStreamingSessionBinding(
+            sessionID: "visual-stream-clear-test",
+            agentID: ALAgentCatalog.agy.id,
+            sourceID: "agy",
+            displayName: "Antigravity",
+            workingDirectory: "/tmp/project",
+            cliSessionID: "conv-old-123",
+            title: "Previous Task"
+        )
+        let controller = VisualAgentStreamingSessionController(binding: binding)
+        controller.messages = [
+            AdeckDaemonMessage(
+                id: "m1",
+                runID: nil,
+                ordinal: 1,
+                role: .user,
+                content: "First question",
+                status: .final,
+                revision: 1,
+                clientOperationID: nil,
+                createdAt: "2027-01-01T14:00:00Z",
+                updatedAt: "2027-01-01T14:00:00Z",
+                activities: [],
+                usage: nil
+            ),
+            AdeckDaemonMessage(
+                id: "m2",
+                runID: nil,
+                ordinal: 2,
+                role: .assistant,
+                content: "First answer",
+                status: .final,
+                revision: 1,
+                clientOperationID: nil,
+                createdAt: "2027-01-01T14:00:05Z",
+                updatedAt: "2027-01-01T14:00:05Z",
+                activities: [],
+                usage: nil
+            ),
+        ]
+        #expect(!controller.turns.isEmpty)
+        #expect(controller.cliSessionID == "conv-old-123")
+
+        controller.sendPrompt("/clear")
+
+        #expect(controller.messages.isEmpty)
+        #expect(controller.turns.isEmpty)
+        #expect(controller.cliSessionID == nil)
+        #expect(controller.sessionTitle == nil)
+        #expect(!controller.isRunning)
+
+        #expect(!AgentOptimisticTurnReconciler.shouldCreateOptimisticTurn(trimmedText: "/clear", hasAttachments: false))
+        #expect(!AgentOptimisticTurnReconciler.shouldCreateOptimisticTurn(trimmedText: "/new", hasAttachments: false))
+        #expect(!AgentOptimisticTurnReconciler.shouldCreateOptimisticTurn(trimmedText: "/reset", hasAttachments: false))
+    }
+
+    @Test("History sidebar bumps metadata revision when live session swaps into history with unchanged count")
+    @MainActor
+    func historySidebarBumpsMetadataRevisionOnCountPreservingSwap() {
+        let model = AgentHistorySidebarModel(searchRunner: { _, _, _, _ in nil })
+        let source = AgentSessionRecord.source(forSessionSource: "agy")
+        let oldSession = AgentSessionRecord(
+            id: "conv-old",
+            source: source,
+            title: "Old task",
+            transcriptPath: "/tmp/conv-old/transcript_full.jsonl",
+            lastModified: Date(timeIntervalSince1970: 1_700_000_100),
+            isRunning: false
+        )
+        let newSession = AgentSessionRecord(
+            id: "conv-new",
+            source: source,
+            title: "New task",
+            transcriptPath: "/tmp/conv-new/transcript_full.jsonl",
+            lastModified: Date(timeIntervalSince1970: 1_700_000_200),
+            isRunning: false
+        )
+
+        // Initially oldSession is live (excluded from history); history has 1 item (newSession).
+        model.applyScannedSessions([oldSession, newSession], liveIDs: [oldSession.id])
+        #expect(model.historySessions.map(\.id) == [newSession.id])
+        let revBefore = model.historyMetadataRevision
+
+        // After /clear + next prompt, newSession becomes live and oldSession drops into history;
+        // historySessions.count stays 1, yet historyMetadataRevision MUST advance so previews/turns load.
+        model.applyScannedSessions([oldSession, newSession], liveIDs: [newSession.id])
+        #expect(model.historySessions.count == 1)
+        #expect(model.historySessions.map(\.id) == [oldSession.id])
+        #expect(model.historyMetadataRevision > revBefore)
+    }
 }

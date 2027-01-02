@@ -273,6 +273,10 @@ class TerminalWindow: NSWindow {
     override var canBecomeMain: Bool { return true }
 
     override func selectPreviousTab(_ sender: Any?) {
+        if let controller = terminalController, controller.usesVerticalTabs {
+            _ = controller.selectTab(tab: GHOSTTY_GOTO_TAB_PREVIOUS, requireKeyWindow: false)
+            return
+        }
         if terminalController?.selectTab(tab: GHOSTTY_GOTO_TAB_PREVIOUS, requireKeyWindow: false) == true {
             return
         }
@@ -280,6 +284,10 @@ class TerminalWindow: NSWindow {
     }
 
     override func selectNextTab(_ sender: Any?) {
+        if let controller = terminalController, controller.usesVerticalTabs {
+            _ = controller.selectTab(tab: GHOSTTY_GOTO_TAB_NEXT, requireKeyWindow: false)
+            return
+        }
         if terminalController?.selectTab(tab: GHOSTTY_GOTO_TAB_NEXT, requireKeyWindow: false) == true {
             return
         }
@@ -363,8 +371,13 @@ class TerminalWindow: NSWindow {
         if attachedSheet == nil,
            !hasActiveVisibleSurfaceResponder,
            let tabAction = Self.nonSurfaceTabNavigationAction(for: event),
-           terminalController?.selectTab(tab: tabAction) == true {
-            return true
+           let controller = terminalController {
+            if controller.selectTab(tab: tabAction) {
+                return true
+            }
+            if controller.usesVerticalTabs, (tabGroup?.windows.count ?? 0) > 1 {
+                return true
+            }
         }
         let railStore = AdeckDaemonRailWorkspaceStore.shared
         let isAdeckDaemonActive = railStore.isPresentingAdeckDaemon(for: self)

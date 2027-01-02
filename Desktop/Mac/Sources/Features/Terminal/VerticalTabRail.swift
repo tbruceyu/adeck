@@ -429,41 +429,141 @@ final class WindowTabsModel: ObservableObject {
         tabs.firstIndex { $0.id == tab.id }
     }
 
-    static func visualOrder(for tabs: [Tab], autoGroup: Bool) -> [Tab] {
-        autoGroup ? VerticalTabRail.groupedVisualOrder(for: tabs) : tabs
+    static func visualOrder(
+        for tabs: [Tab],
+        autoGroup: Bool,
+        excludingCollapsedGroupIDs collapsedGroupIDs: Set<String> = []
+    ) -> [Tab] {
+        autoGroup
+            ? VerticalTabRail.groupedVisualOrder(
+                for: tabs,
+                excludingCollapsedGroupIDs: collapsedGroupIDs
+            )
+            : tabs
     }
 
-    static func shortcutIndex(for tab: Tab, in tabs: [Tab], autoGroup: Bool) -> Int? {
-        guard let index = visualOrder(for: tabs, autoGroup: autoGroup).firstIndex(where: { $0.id == tab.id }),
+    static func shortcutIndex(
+        for tab: Tab,
+        in tabs: [Tab],
+        autoGroup: Bool,
+        excludingCollapsedGroupIDs collapsedGroupIDs: Set<String> = []
+    ) -> Int? {
+        guard let index = visualOrder(
+            for: tabs,
+            autoGroup: autoGroup,
+            excludingCollapsedGroupIDs: collapsedGroupIDs
+        ).firstIndex(where: { $0.id == tab.id }),
               index < 9 else { return nil }
         return index + 1
     }
 
-    func shortcutHint(for tab: Tab, autoGroup: Bool) -> String? {
-        shortcutHint(for: tab, in: tabs, autoGroup: autoGroup)
+    func shortcutHint(
+        for tab: Tab,
+        autoGroup: Bool,
+        excludingCollapsedGroupIDs collapsedGroupIDs: Set<String> = []
+    ) -> String? {
+        shortcutHint(
+            for: tab,
+            in: tabs,
+            autoGroup: autoGroup,
+            excludingCollapsedGroupIDs: collapsedGroupIDs
+        )
     }
 
-    func shortcutHint(for tab: Tab, in tabSnapshot: [Tab], autoGroup: Bool) -> String? {
-        guard let index = Self.shortcutIndex(for: tab, in: tabSnapshot, autoGroup: autoGroup),
-              let controller = window?.windowController as? TerminalController,
-              let shortcut = controller.ghostty.config.keyboardShortcut(for: "goto_tab:\(index)") else { return nil }
-        return "\(shortcut)"
+    func shortcutHint(
+        for tab: Tab,
+        in tabSnapshot: [Tab],
+        autoGroup: Bool,
+        excludingCollapsedGroupIDs collapsedGroupIDs: Set<String> = []
+    ) -> String? {
+        let orderedTabs = Self.visualOrder(
+            for: tabSnapshot,
+            autoGroup: autoGroup,
+            excludingCollapsedGroupIDs: collapsedGroupIDs
+        )
+        return shortcutHint(for: tab, inOrderedTabs: orderedTabs)
     }
 
-    func visualOrderedWindows() -> [NSWindow]? {
-        let canonicalTabs: [Tab]
+    func shortcutHint(for tab: Tab, inOrderedTabs orderedTabs: [Tab]) -> String? {
+        guard let index = orderedTabs.firstIndex(where: { $0.id == tab.id }),
+              let controller = window?.windowController as? TerminalController else { return nil }
+        if index < 9,
+           let shortcut = controller.ghostty.config.keyboardShortcut(for: "goto_tab:\(index + 1)") {
+            return "\(shortcut)"
+        }
+        if index == orderedTabs.count - 1,
+           let shortcut = controller.ghostty.config.keyboardShortcut(for: "last_tab") {
+            return "\(shortcut)"
+        }
+        return nil
+    }
+
+    private func freshCanonicalTabsForNavigation() -> [Tab] {
         if let store = resolveStore(materializeTabGroup: true) {
             store.ensureFreshTabsForNavigation()
             syncFromStore(store)
-            canonicalTabs = store.tabs
-        } else {
-            canonicalTabs = tabs
+            return store.tabs
         }
+        return tabs
+    }
+
+    func visualOrderedWindows(
+        excludingCollapsedGroupIDs collapsedGroupIDs: Set<String> = []
+    ) -> [NSWindow]? {
+        let canonicalTabs = freshCanonicalTabsForNavigation()
         let windows = Self.visualOrder(
             for: canonicalTabs,
-            autoGroup: verticalTabRailAutoGroupEnabled()
+            autoGroup: verticalTabRailAutoGroupEnabled(),
+            excludingCollapsedGroupIDs: collapsedGroupIDs
         ).map(\.window)
         return windows.isEmpty ? nil : windows
+    }
+
+    /// Returns both the full visual window order and the navigable (non-collapsed)
+    /// visual window order from one canonical snapshot so tab switching and
+    /// `⌘1…⌘9` ignore tabs hidden inside collapsed directory/sub-project groups.
+    func navigationWindowOrders(
+        sidebarExpanded: Bool? = nil,
+        collapsedGroupIDs: Set<String>? = nil
+    ) -> (visual: [NSWindow], navigable: [NSWindow])? {
+        let canonicalTabs = freshCanonicalTabsForNavigation()
+        let autoGroup = verticalTabRailAutoGroupEnabled()
+        let visualTabs = Self.visualOrder(for: canonicalTabs, autoGroup: autoGroup)
+        guard !visualTabs.isEmpty else { return nil }
+        let isSidebarExpanded = sidebarExpanded ?? LeftSidebarVisibility.shared.isExpanded
+        let resolvedCollapsed = collapsedGroupIDs ?? TabGroupCollapseStore.shared.collapsedGroupIDs
+        let effectiveCollapsed: Set<String> = (autoGroup && isSidebarExpanded) ? resolvedCollapsed : []
+        let navigableTabs = effectiveCollapsed.isEmpty
+            ? visualTabs
+            : Self.visualOrder(
+                for: canonicalTabs,
+                autoGroup: autoGroup,
+                excludingCollapsedGroupIDs: effectiveCollapsed
+            )
+        return (visual: visualTabs.map(\.window), navigable: navigableTabs.map(\.window))
+    }
+
+    /// Whether previous/next tab cycling from `selectedWindow` can switch to
+    /// another non-collapsed tab in the rail.
+    func canNavigateTabs(
+        from selectedWindow: NSWindow? = nil,
+        sidebarExpanded: Bool? = nil,
+        collapsedGroupIDs: Set<String>? = nil
+    ) -> Bool {
+        guard let orders = navigationWindowOrders(
+            sidebarExpanded: sidebarExpanded,
+            collapsedGroupIDs: collapsedGroupIDs
+        ) else {
+            return false
+        }
+        guard let active = selectedWindow ?? window?.tabGroup?.selectedWindow ?? window else {
+            return orders.navigable.count > 1
+        }
+        return TerminalTabNavigation.canCycleTabs(
+            selected: active,
+            navigableOrder: orders.navigable,
+            isSame: { $0 === $1 }
+        )
     }
 
     // MARK: Actions
@@ -2043,7 +2143,14 @@ private struct VerticalTabRailContent: View {
     private func shortcutHint(_ tab: WindowTabsModel.Tab) -> String? {
         guard commandKeyMonitor.isCommandHeld,
               isTabGroupKey else { return nil }
-        return model.shortcutHint(for: tab, autoGroup: autoGroup)
+        let collapsedIDs: Set<String> = (autoGroup && isExpanded)
+            ? groupCollapseStore.collapsedGroupIDs
+            : []
+        return model.shortcutHint(
+            for: tab,
+            autoGroup: autoGroup,
+            excludingCollapsedGroupIDs: collapsedIDs
+        )
     }
 
     private var isTabGroupKey: Bool {
@@ -2796,12 +2903,31 @@ extension VerticalTabRail {
         return result
     }
 
+    /// Canonical group ID shared between `buildHostSections` and
+    /// `groupedVisualOrder(for:excludingCollapsedGroupIDs:)` so collapse lookup
+    /// stays backed by a single source of truth.
+    static func groupID(host: String?, path: String) -> String {
+        let prefix = host ?? "\u{1}local"
+        return "\(prefix)\u{1}\(path.isEmpty ? "\u{1}ungrouped" : path)"
+    }
+
+    /// Canonical nested sub-project group ID shared between `buildHostSections`
+    /// and `groupedVisualOrder(for:excludingCollapsedGroupIDs:)`.
+    static func subGroupID(host: String?, parentPath: String, subPath: String) -> String {
+        let prefix = host ?? "\u{1}local"
+        return "\(prefix)\u{1}\(parentPath)\u{1}sub\u{1}\(subPath)"
+    }
+
     /// Flatten a list of tabs into the same top-to-bottom order the rail
     /// renders when auto-grouping is enabled: local section first, then remote
     /// hosts in first-appearance order; within each section, tabs are grouped
-    /// by working directory (also in first-appearance order).
+    /// by working directory (also in first-appearance order). When
+    /// `excludingCollapsedGroupIDs` is non-empty, tabs belonging to any
+    /// collapsed top-level group (including its nested sub-projects) or
+    /// collapsed sub-project group are omitted.
     static func groupedVisualOrder(
-        for tabs: [WindowTabsModel.Tab]
+        for tabs: [WindowTabsModel.Tab],
+        excludingCollapsedGroupIDs collapsedGroupIDs: Set<String> = []
     ) -> [WindowTabsModel.Tab] {
         var localTabs: [WindowTabsModel.Tab] = []
         var remoteOrder: [String] = []
@@ -2818,7 +2944,11 @@ extension VerticalTabRail {
             }
         }
 
-        func groupByPath(_ list: [WindowTabsModel.Tab], keys: [String]) -> [WindowTabsModel.Tab] {
+        func groupByPath(
+            _ list: [WindowTabsModel.Tab],
+            keys: [String],
+            host: String
+        ) -> [WindowTabsModel.Tab] {
             var order: [String] = []
             var buckets: [String: [WindowTabsModel.Tab]] = [:]
             for (tab, key) in zip(list, keys) {
@@ -2828,7 +2958,15 @@ extension VerticalTabRail {
                 }
                 buckets[key]?.append(tab)
             }
-            return order.flatMap { buckets[$0] ?? [] }
+            var ordered: [WindowTabsModel.Tab] = []
+            for key in order {
+                if !collapsedGroupIDs.isEmpty,
+                   collapsedGroupIDs.contains(groupID(host: host, path: key)) {
+                    continue
+                }
+                ordered.append(contentsOf: buckets[key] ?? [])
+            }
+            return ordered
         }
 
         let localAssignments = WorkspaceSubProjectGrouping.resolveAssignments(
@@ -2859,14 +2997,26 @@ extension VerticalTabRail {
 
         var result: [WindowTabsModel.Tab] = []
         for key in localOrder {
+            if !collapsedGroupIDs.isEmpty,
+               collapsedGroupIDs.contains(groupID(host: nil, path: key)) {
+                continue
+            }
             result.append(contentsOf: localDirectBuckets[key] ?? [])
             for subKey in localSubOrder[key] ?? [] {
+                if !collapsedGroupIDs.isEmpty,
+                   collapsedGroupIDs.contains(subGroupID(host: nil, parentPath: key, subPath: subKey)) {
+                    continue
+                }
                 result.append(contentsOf: localSubBuckets[key]?[subKey] ?? [])
             }
         }
         for host in remoteOrder {
             let hostTabs = remoteTabs[host] ?? []
-            result.append(contentsOf: groupByPath(hostTabs, keys: hostTabs.map { groupPath(for: $0) }))
+            result.append(contentsOf: groupByPath(
+                hostTabs,
+                keys: hostTabs.map { groupPath(for: $0) },
+                host: host
+            ))
         }
         return result
     }
@@ -3118,7 +3268,7 @@ extension VerticalTabRail {
                         subNSColor = VerticalTabRail.groupNSColor(for: subKey, host: host, usedSlots: &usedColorSlots)
                     }
                     subGroups.append(TabGroup(
-                        id: "\(prefix)\u{1}\(key)\u{1}sub\u{1}\(subKey)",
+                        id: VerticalTabRail.subGroupID(host: host, parentPath: key, subPath: subKey),
                         persistenceKey: subPersistenceKey,
                         label: groupCustomizations.name(for: subPersistenceKey) ?? subProject.name,
                         fullPath: subProject.displayPath,
@@ -3132,7 +3282,7 @@ extension VerticalTabRail {
                 }
 
                 groups.append(TabGroup(
-                    id: "\(prefix)\u{1}\(key.isEmpty ? "\u{1}ungrouped" : key)",
+                    id: VerticalTabRail.groupID(host: host, path: key),
                     persistenceKey: persistenceKey,
                     label: groupCustomizations.name(for: persistenceKey) ?? VerticalTabRail.groupLabel(for: key),
                     fullPath: key.isEmpty ? "" : key.abbreviatedPath,

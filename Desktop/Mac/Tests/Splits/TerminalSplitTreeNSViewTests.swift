@@ -718,13 +718,17 @@ struct TerminalSplitTreeNSViewTests {
         #expect(!hostView.isShowingVisualAgentCanvas)
         #expect(controller.isPaneShowingVisualAgent(surfaceA.id))
         #expect(!controller.isPaneShowingVisualAgent(surfaceB.id))
+        #expect(splitView.renderedVisualSessionSurfaceIDs == [surfaceA.id])
+        #expect(splitView.renderedLastFocusedSurfaceID == surfaceA.id)
         #expect(controller.isShowingVisualSession(forSurfaceID: surfaceA.id))
         #expect(!controller.isShowingVisualSession(forSurfaceID: surfaceB.id))
         #expect(controller.visualAgentTitlebarToggleMode == .canSwitchToTerminal)
         #expect(splitView.cachedLeafCount == 2)
         #expect(splitView.visibleDividerCount == 1)
 
-        // Both split panes can independently show visual views simultaneously.
+        // Both split panes can independently show visual views simultaneously,
+        // and the leaf host renders the new session synchronously without waiting
+        // for a sibling focus event (guards against Combine `@Published` willSet lag).
         controller.presentVisualAgentSession(
             record: recordB,
             workingDirectory: "/tmp",
@@ -734,14 +738,82 @@ struct TerminalSplitTreeNSViewTests {
         window.layoutIfNeeded()
         #expect(controller.isPaneShowingVisualAgent(surfaceA.id))
         #expect(controller.isPaneShowingVisualAgent(surfaceB.id))
+        #expect(splitView.renderedVisualSessionSurfaceIDs == [surfaceA.id, surfaceB.id])
+        #expect(controller.focusedSurface === surfaceB)
+        #expect(splitView.renderedLastFocusedSurfaceID == surfaceB.id)
 
-        // Dismissing pane A leaves pane B's visual session untouched.
+        // Dismissing pane A synchronously removes its visual overlay and leaves pane B intact.
         controller.dismissPaneVisualAgentSession(forSurfaceID: surfaceA.id, focusTerminal: false)
         #expect(!controller.isPaneShowingVisualAgent(surfaceA.id))
         #expect(controller.isPaneShowingVisualAgent(surfaceB.id))
+        #expect(splitView.renderedVisualSessionSurfaceIDs == [surfaceB.id])
 
         // Closing pane B from the split tree prunes its visual session automatically.
         controller.surfaceTree = SplitTree(view: surfaceA)
         #expect(controller.paneVisualAgentSessions.isEmpty)
+        #expect(splitView.renderedVisualSessionSurfaceIDs.isEmpty)
+    }
+
+    @Test func splitPaneFocusSyncsAcrossVisualDismissAndKeyboardNavigation() throws {
+        let delegate = try #require(NSApp.delegate as? AppDelegate)
+        let app = try #require(delegate.ghostty.app)
+        let controller = TerminalController(delegate.ghostty, withSurfaceTree: .init())
+        let window = try #require(controller.window)
+        window.isReleasedWhenClosed = false
+        window.setFrame(NSRect(x: 100, y: 100, width: 1200, height: 800), display: false)
+        defer { controller.close() }
+
+        let hostView = try #require(controller.workspaceHostView)
+        let splitView = try #require(hostView.activeSplitTreeNSView)
+
+        let surfaceA = Ghostty.SurfaceView(app)
+        let surfaceB = Ghostty.SurfaceView(app)
+        var tree = SplitTree(view: surfaceA)
+        tree = try tree.inserting(view: surfaceB, at: surfaceA, direction: .down)
+        controller.surfaceTree = tree
+        controller.focusedSurfaceDidChange(to: surfaceA)
+        window.layoutIfNeeded()
+
+        let recordB = AgentSessionRecord(
+            id: "session-focus-pane-b",
+            source: AgentSessionRecord.source(forSessionSource: "claude"),
+            title: "Pane B Focus",
+            transcriptPath: "",
+            lastModified: Date(),
+            isRunning: true,
+            liveSurfaceID: surfaceB.id.uuidString
+        )
+
+        // Switching unfocused pane B into Visual Agent focuses pane B and syncs leaf hosts.
+        controller.presentVisualAgentSession(
+            record: recordB,
+            workingDirectory: "/tmp",
+            targetSurfaceID: surfaceB.id,
+            experimentalSplitPaneEnabled: true
+        )
+        #expect(controller.focusedSurface === surfaceB)
+        #expect(splitView.renderedLastFocusedSurfaceID == surfaceB.id)
+        #expect(splitView.renderedVisualSessionSurfaceIDs == [surfaceB.id])
+
+        // Keyboard split navigation to terminal pane A updates controller + split leaf focus.
+        controller.focusSplitTarget(surfaceA, from: surfaceB)
+        #expect(controller.focusedSurface === surfaceA)
+        #expect(splitView.renderedLastFocusedSurfaceID == surfaceA.id)
+
+        // Keyboard split navigation back into Visual Agent pane B updates focus
+        // without handing firstResponder to the hidden backing terminal surface.
+        controller.focusSplitTarget(surfaceB, from: surfaceA)
+        #expect(controller.focusedSurface === surfaceB)
+        #expect(splitView.renderedLastFocusedSurfaceID == surfaceB.id)
+        #expect(window.firstResponder !== surfaceB)
+
+        // Returning pane B to Terminal while pane A was focused immediately clears
+        // its overlay and moves focus back to pane B.
+        controller.focusSplitTarget(surfaceA, from: surfaceB)
+        #expect(controller.focusedSurface === surfaceA)
+        controller.dismissPaneVisualAgentSession(forSurfaceID: surfaceB.id, focusTerminal: true)
+        #expect(splitView.renderedVisualSessionSurfaceIDs.isEmpty)
+        #expect(controller.focusedSurface === surfaceB)
+        #expect(splitView.renderedLastFocusedSurfaceID == surfaceB.id)
     }
 }

@@ -172,7 +172,9 @@ struct AgentSessionRecord: Identifiable, Equatable, Sendable {
     static func pendingLiveSurface(
         source: AgentSource,
         surfaceID: String,
-        lastModified: Date = Date()
+        lastModified: Date = Date(),
+        isRemote: Bool = false,
+        remoteEndpoint: RemoteWorkspaceEndpoint? = nil
     ) -> AgentSessionRecord {
         AgentSessionRecord(
             id: "\(livePendingIDPrefix)\(surfaceID)",
@@ -182,6 +184,8 @@ struct AgentSessionRecord: Identifiable, Equatable, Sendable {
             lastModified: lastModified,
             isRunning: false,
             titleIsSummary: false,
+            isRemote: isRemote,
+            remoteEndpoint: remoteEndpoint,
             liveSurfaceID: surfaceID
         )
     }
@@ -278,6 +282,91 @@ struct AgentSessionRecord: Identifiable, Equatable, Sendable {
             colorHex: nil
         )
     }
+    /// Returns `true` when this session record belongs to an AdeckDaemon Bot
+    /// execution (Coordinator turn or worker dispatch) rather than an
+    /// interactive CLI Agent session.
+    var isBotExecutionRecord: Bool {
+        isBotExecutionRecord(inDirectory: nil)
+    }
+
+    func isBotExecutionRecord(inDirectory directoryPath: String?) -> Bool {
+        AgentBotExecutionFilter.isBotExecution(
+            title: title,
+            defaultTitle: defaultTitle,
+            directoryPath: directoryPath,
+            transcriptPath: transcriptPath
+        )
+    }
+}
+
+/// Canonical macOS-side defensive filter identifying CLI sessions produced by
+/// AdeckDaemon Bot executions, matching `adeck-agent-core`'s
+/// `BotExecutionExclusionMatcher` and iOS's `RemoteAgent.isBotExecutionRecord`
+/// so stale local `index.sqlite` cache rows and remote SSH scans never surface
+/// Bot runs inside interactive Agent History Sessions.
+enum AgentBotExecutionFilter {
+    private static let coordinatorPromptPrefix = "you are adeckdaemon coordinator"
+
+    /// Returns `true` when `rawPath` points inside AdeckDaemon's internal
+    /// managed Bot directories (`~/.adeck/{daemon,daemon-debug}/{bot,runtime-homes,worktrees}`
+    /// or `~/.adeck/adeck-daemon/runtime-homes`), matching strict path segments so
+    /// user repos containing `"bot"` in their name are never excluded.
+    static func isBotManagedPath(_ rawPath: String?) -> Bool {
+        guard var trimmed = rawPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return false
+        }
+        if let hashIdx = trimmed.firstIndex(of: "#") {
+            trimmed = String(trimmed[..<hashIdx])
+        }
+        let components = trimmed
+            .split(separator: "/")
+            .map { $0.lowercased() }
+        guard components.count >= 3 else { return false }
+        for idx in 0...(components.count - 3) {
+            if components[idx] == ".adeck" {
+                let profile = components[idx + 1]
+                let leaf = components[idx + 2]
+                if (profile == "daemon" || profile == "daemon-debug"),
+                   (leaf == "bot" || leaf == "runtime-homes" || leaf == "worktrees") {
+                    return true
+                }
+                if profile == "adeck-daemon" && leaf == "runtime-homes" {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` when `rawText` starts with AdeckDaemon's Bot Coordinator
+    /// system preamble (`"You are AdeckDaemon Coordinator"`).
+    static func isBotCoordinatorPromptTitle(_ rawText: String?) -> Bool {
+        guard let trimmed = rawText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return false
+        }
+        return trimmed.lowercased().hasPrefix(coordinatorPromptPrefix)
+    }
+
+    static func isBotExecution(
+        title: String?,
+        defaultTitle: String? = nil,
+        preview: String? = nil,
+        directoryPath: String? = nil,
+        workspacePaths: [String] = [],
+        transcriptPath: String? = nil
+    ) -> Bool {
+        if isBotManagedPath(directoryPath) || isBotManagedPath(transcriptPath) {
+            return true
+        }
+        if workspacePaths.contains(where: { isBotManagedPath($0) }) {
+            return true
+        }
+        return isBotCoordinatorPromptTitle(title)
+            || isBotCoordinatorPromptTitle(defaultTitle)
+            || isBotCoordinatorPromptTitle(preview)
+    }
 }
 
 struct AgentSessionHistoryRecord: Identifiable, Equatable, Sendable {
@@ -286,6 +375,10 @@ struct AgentSessionHistoryRecord: Identifiable, Equatable, Sendable {
 
     var id: String {
         "\(record.source.id):\(record.id):\(record.transcriptPath)"
+    }
+
+    var isBotExecutionRecord: Bool {
+        record.isBotExecutionRecord(inDirectory: directoryPath)
     }
 
     var directoryURL: URL? {
@@ -329,6 +422,7 @@ enum AgentCommonProjectDirectories {
 
         for item in records {
             guard !Task.isCancelled else { return [] }
+            guard !item.isBotExecutionRecord else { continue }
             let rawPath = item.directoryPath
             let resolved: (path: String, normalized: String)?
             if let cached = resolvedCache[rawPath] {
@@ -1093,6 +1187,7 @@ enum AgentSessionScanner {
         filterEmptySessions: Bool = false,
         indexDatabase: AdeckIndexDatabase = .shared
     ) -> [AgentSessionRecord] {
+        guard !AgentBotExecutionFilter.isBotManagedPath(cwd) else { return [] }
         let keys = CwdMatch.equivalentNormalizedKeys(for: cwd)
         guard !keys.isEmpty else { return [] }
         if keys.count == 1, let only = keys.first {
@@ -1101,7 +1196,9 @@ enum AgentSessionScanner {
                 sourceID: source?.id,
                 limit: limit,
                 filterEmptySessions: filterEmptySessions
-            ).map(record(from:))
+            )
+            .map(record(from:))
+            .filter { !$0.isBotExecutionRecord(inDirectory: cwd) }
         }
         var mergedByID: [String: AgentSessionRecord] = [:]
         for key in keys {
@@ -1110,7 +1207,9 @@ enum AgentSessionScanner {
                 sourceID: source?.id,
                 limit: limit,
                 filterEmptySessions: filterEmptySessions
-            ).map(record(from:))
+            )
+            .map(record(from:))
+            .filter { !$0.isBotExecutionRecord(inDirectory: cwd) }
             for item in rows {
                 let dedupKey = "\(item.source.id):\(item.id)"
                 if let existing = mergedByID[dedupKey] {
@@ -1143,11 +1242,12 @@ enum AgentSessionScanner {
         limit: Int = 5000,
         indexDatabase: AdeckIndexDatabase = .shared
     ) -> [AgentSessionHistoryRecord] {
-        indexDatabase.loadAllCatalogHistory(limit: limit).map { row in
-            AgentSessionHistoryRecord(
+        indexDatabase.loadAllCatalogHistory(limit: limit).compactMap { row in
+            let item = AgentSessionHistoryRecord(
                 record: record(from: row),
                 directoryPath: row.directoryPath
             )
+            return item.isBotExecutionRecord ? nil : item
         }
     }
 
@@ -1161,12 +1261,14 @@ enum AgentSessionScanner {
         limit: Int = 40,
         indexDatabase: AdeckIndexDatabase = .shared
     ) -> [AgentSessionRecord] {
+        guard !AgentBotExecutionFilter.isBotManagedPath(cwd) else { return [] }
         let normalized = CwdMatch.normalize(cwd)
         if let provider = AgentRegistry.shared.agent(id: source.id)?.provider {
             if let rawScanned = provider.scanSessions(cwd: cwd, limit: limit) {
                 guard !Task.isCancelled else { return [] }
                 let scanned = rawScanned.filter {
-                    !indexDatabase.isSessionDeleted(sourceID: $0.source.id, sessionID: $0.id)
+                    !$0.isBotExecutionRecord(inDirectory: cwd)
+                        && !indexDatabase.isSessionDeleted(sourceID: $0.source.id, sessionID: $0.id)
                 }
                 if !normalized.isEmpty {
                     let catalogRows = scanned.map {
@@ -1215,6 +1317,7 @@ enum AgentSessionScanner {
         indexDatabase: AdeckIndexDatabase = .shared,
         bypassCache: Bool = false
     ) -> [AgentSessionRecord] {
+        guard !AgentBotExecutionFilter.isBotManagedPath(cwd) else { return [] }
         let normalized = CwdMatch.normalize(cwd)
         let usesSharedPipeline = providers == nil
             && indexDatabase === AdeckIndexDatabase.shared
@@ -1234,7 +1337,8 @@ enum AgentSessionScanner {
                 }
                 guard !Task.isCancelled else { return [] }
                 let scanned = rawScanned.filter {
-                    !indexDatabase.isSessionDeleted(sourceID: $0.source.id, sessionID: $0.id)
+                    !$0.isBotExecutionRecord(inDirectory: cwd)
+                        && !indexDatabase.isSessionDeleted(sourceID: $0.source.id, sessionID: $0.id)
                 }
 
                 var liveEligible: [AgentSessionRecord] = []
@@ -1344,10 +1448,11 @@ enum AgentSessionScanner {
             }
             guard !Task.isCancelled else { return [] }
             let scanned = rawScanned.filter {
-                !indexDatabase.isSessionDeleted(
-                    sourceID: $0.record.source.id,
-                    sessionID: $0.record.id
-                )
+                !$0.isBotExecutionRecord
+                    && !indexDatabase.isSessionDeleted(
+                        sourceID: $0.record.source.id,
+                        sessionID: $0.record.id
+                    )
             }
             liveScannedBySource[provider.source.id] = scanned
             let catalogRows = scanned.compactMap { item -> AdeckIndexDatabase.SessionCatalogRow? in
@@ -2140,6 +2245,11 @@ struct AgySessionProvider: SessionProvider {
         for row in rows {
             guard !Task.isCancelled else { return nil }
             guard row.nestingDepth == 0 && row.parentConversationId.isEmpty else { continue }
+            guard !AgentBotExecutionFilter.isBotExecution(
+                title: row.title,
+                preview: row.preview,
+                workspacePaths: row.workspacePaths
+            ) else { continue }
             let matchesCwd = row.workspacePaths.contains { path in
                 CwdMatch.matchesPrecomputed(
                     recorded: path,
@@ -2171,6 +2281,11 @@ struct AgySessionProvider: SessionProvider {
         for row in rows {
             guard !Task.isCancelled else { return nil }
             guard row.nestingDepth == 0 && row.parentConversationId.isEmpty else { continue }
+            guard !AgentBotExecutionFilter.isBotExecution(
+                title: row.title,
+                preview: row.preview,
+                workspacePaths: row.workspacePaths
+            ) else { continue }
             guard let directory = row.workspacePaths.first, !directory.isEmpty else { continue }
             guard let record = makeRecord(
                 from: row,

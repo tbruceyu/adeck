@@ -355,6 +355,10 @@ final class AgentHistorySidebarModel: ObservableObject {
     private(set) var liveSessionIDs: Set<String> = []
     /// Historical (non-running) sessions eligible for the "History Session" list.
     @Published private(set) var historySessions: [AgentSessionRecord] = []
+    /// Monotonic revision bumped whenever `historySessions` mutates (add, swap,
+    /// reorder, or `lastModified` change) so visible row previews and turn counts
+    /// refresh even when `historySessions.count` stays unchanged.
+    @Published private(set) var historyMetadataRevision: UInt64 = 0
     @Published private(set) var rowPreviews: [String: AgentSessionRowPreview] = [:]
     @Published private(set) var rowTurnCounts: [String: Int] = [:]
     @Published private(set) var didScan = false
@@ -471,12 +475,14 @@ final class AgentHistorySidebarModel: ObservableObject {
     nonisolated static func excludingRunningSessions(
         _ records: [AgentSessionRecord],
         liveSessionIDs: Set<String>,
-        currentAgentID: String?
+        currentAgentID: String?,
+        directoryPath: String? = nil
     ) -> [AgentSessionRecord] {
         records.filter { record in
             !record.isRunning
                 && !liveSessionIDs.contains(record.id)
                 && record.id != currentAgentID
+                && !record.isBotExecutionRecord(inDirectory: directoryPath)
         }
     }
 
@@ -825,8 +831,11 @@ final class AgentHistorySidebarModel: ObservableObject {
         let store = AgentSessionCustomTitleStore.shared
         let hooksEnabled = AgentHooksSettings.shared.isEnabled
         let liveIDs = hooksEnabled ? AdeckHUDManager.shared.liveSessionIDs() : []
-        let resolvedSessions = snapshot.sessions.map { raw in
+        let resolvedSessions = snapshot.sessions.compactMap { raw -> AgentSessionRecord? in
             let titled = store.applyingCustomTitle(to: raw)
+            guard !titled.isBotExecutionRecord(inDirectory: directoryURL?.path) else {
+                return nil
+            }
             let isRunning = hooksEnabled ? liveIDs.contains(titled.id) : false
             guard titled.isRunning != isRunning else { return titled }
             return AgentSessionRecord(
@@ -890,16 +899,18 @@ final class AgentHistorySidebarModel: ObservableObject {
             for record in cached.prefix(initialMetadataLimit) {
                 guard !Task.isCancelled else { break }
                 if !record.isRemote, !record.transcriptPath.isEmpty {
-                    let preview = AgentSessionPreviewCache.shared.preview(for: record)
-                    if !preview.isEmpty {
-                        previews[record.id] = preview
-                    }
                     let count = AgentSessionTurnCache.quickCount(for: record)
                     if count > 0 {
                         counts[record.id] = count
                     }
+                    let preview = AgentSessionPreviewCache.shared.preview(for: record)
+                    if !preview.isEmpty {
+                        previews[record.id] = preview
+                    }
+                    if !preview.isEmpty || count > 0 {
+                        mtimes[record.id] = record.lastModified.timeIntervalSince1970
+                    }
                 }
-                mtimes[record.id] = record.lastModified.timeIntervalSince1970
             }
             return (cached, previews, counts, mtimes)
         }
@@ -977,15 +988,17 @@ final class AgentHistorySidebarModel: ObservableObject {
             var mtimes: [String: TimeInterval] = [:]
             for record in missing {
                 guard !Task.isCancelled else { break }
-                let preview = AgentSessionPreviewCache.shared.preview(for: record)
-                if !preview.isEmpty {
-                    previews[record.id] = preview
-                }
                 let count = AgentSessionTurnCache.quickCount(for: record)
                 if count > 0 {
                     counts[record.id] = count
                 }
-                mtimes[record.id] = record.lastModified.timeIntervalSince1970
+                let preview = AgentSessionPreviewCache.shared.preview(for: record)
+                if !preview.isEmpty {
+                    previews[record.id] = preview
+                }
+                if !preview.isEmpty || count > 0 {
+                    mtimes[record.id] = record.lastModified.timeIntervalSince1970
+                }
             }
             return (previews, counts, mtimes)
         }
@@ -1115,8 +1128,8 @@ final class AgentHistorySidebarModel: ObservableObject {
                     cwd: endpoint.remotePath,
                     endpoint: endpoint
                 )
-                return entries.map { entry in
-                    AgentSessionRecord(
+                return entries.compactMap { entry -> AgentSessionRecord? in
+                    let record = AgentSessionRecord(
                         id: entry.sessionID,
                         source: AgentSessionRecord.source(forSessionSource: entry.sourceID),
                         title: entry.title,
@@ -1127,6 +1140,7 @@ final class AgentHistorySidebarModel: ObservableObject {
                         isRemote: true,
                         remoteEndpoint: endpoint
                     )
+                    return record.isBotExecutionRecord(inDirectory: endpoint.remotePath) ? nil : record
                 }
             }
             guard let cwd, !cwd.isEmpty else { return [] }
@@ -1205,11 +1219,13 @@ final class AgentHistorySidebarModel: ObservableObject {
         let nextHistory = Self.excludingRunningSessions(
             sessions,
             liveSessionIDs: liveSessionIDs,
-            currentAgentID: currentAgent?.id
+            currentAgentID: currentAgent?.id,
+            directoryPath: directoryURL?.path ?? remoteEndpoint?.remotePath
         )
         let changed = historySessions != nextHistory
         if changed {
             historySessions = nextHistory
+            historyMetadataRevision &+= 1
         }
         if pruneSelection {
             let validIDs = Set(nextHistory.map(\.id))
@@ -1564,6 +1580,16 @@ final class AgentHistorySidebarModel: ObservableObject {
             let isLocal = remoteEndpoint == nil
             let fgPID = foregroundPID ?? 0
             let currentSurfaceID = surfaceId
+            if let currentSurfaceID,
+               AdeckHUDManager.shared.isSurfaceConversationCleared(currentSurfaceID) {
+                cancelCurrentAgentLookup()
+                let pending = AgentSessionRecord.pendingLiveSurface(
+                    source: source,
+                    surfaceID: currentSurfaceID
+                )
+                currentAgent = AgentSessionCustomTitleStore.shared.applyingCustomTitle(to: pending)
+                return
+            }
             let hudRestored = currentSurfaceID.flatMap { AdeckHUDManager.shared.restoredSession(forSurfaceId: $0) }
             let surfaceRestored = surface?.restoredAgentSession
             let restoredAgentID = surfaceRestored?.agentID ?? hudRestored?.source
@@ -2653,7 +2679,7 @@ struct AgentHistoryPanel: View {
         .onChange(of: model.directoryPath) { _, _ in
             displayLimit = Self.initialPageSize
         }
-        .onChange(of: model.historySessions.count) { _, _ in
+        .onChange(of: model.historyMetadataRevision) { _, _ in
             if isViewportVisible, historyExpanded {
                 model.ensureMetadataLoaded(for: Array(model.filteredSessions.prefix(displayLimit)))
             }

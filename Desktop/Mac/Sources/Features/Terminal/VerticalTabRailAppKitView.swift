@@ -262,6 +262,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
     var adeckDaemonHostViewForTesting: NSView? { adeckDaemonSectionHost }
     var treeGuideSpansForTesting: [TreeGuideSpan] { tableView.treeGuideSpans }
     var treeGuideLineWidthForTesting: CGFloat { tableView.treeGuideLineWidth }
+    var projectsShortcutBadgeTextForTesting: String { projectsShortcutBadge.shortcut }
     var displayStorageKeyOverrideForTesting: String? {
         didSet {
             if displayStorageKeyOverrideForTesting != oldValue {
@@ -1749,6 +1750,16 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         }
 
         lastPresentingAdeckDaemon = suppressSelection
+        if shouldShowShortcutBadges() {
+            let navigableTabs = navigableTabsForShortcuts(
+                currentTabs: tabs,
+                autoGroup: verticalTabRailAutoGroupEnabled()
+            )
+            updateChromeShortcutBadges(
+                show: true,
+                canNavigateTabs: canNavigateTabs(in: tabs, navigableTabs: navigableTabs)
+            )
+        }
         guard !changedIndices.isEmpty || didChangeGuideActive else { return }
 
         selectionOnlyUpdateCount += 1
@@ -1806,7 +1817,14 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         updateSpinnerClockSubscription(for: currentTabs)
 
         let showShortcuts = shouldShowShortcutBadges()
-        updateChromeShortcutBadges(show: showShortcuts, tabCount: currentTabs.count)
+        let navigableTabs = navigableTabsForShortcuts(
+            currentTabs: currentTabs,
+            autoGroup: autoGroup
+        )
+        updateChromeShortcutBadges(
+            show: showShortcuts,
+            canNavigateTabs: canNavigateTabs(in: currentTabs, navigableTabs: navigableTabs)
+        )
         var newRows: [RowItem] = []
         var compactCardSpans: [GroupCardSpan] = []
         var treeGuideSpans: [TreeGuideSpan] = []
@@ -1824,6 +1842,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 autoGroup: autoGroup,
                 presentingSA: presentingSA,
                 showShortcuts: showShortcuts,
+                shortcutTabs: navigableTabs,
                 rows: &newRows,
                 cardSpans: &compactCardSpans,
                 barSpans: &compactBarSpans
@@ -1834,13 +1853,14 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                 currentTabs: currentTabs,
                 presentingSA: presentingSA,
                 showShortcuts: showShortcuts,
+                shortcutTabs: navigableTabs,
                 rows: &newRows,
                 treeGuideSpans: &treeGuideSpans
             )
             updateBranchSubscription(paths: branchPaths)
         } else {
             for (idx, tab) in currentTabs.enumerated() {
-                let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: false) : nil
+                let hint = showShortcuts ? model.shortcutHint(for: tab, inOrderedTabs: navigableTabs) : nil
                 let bottomPad: CGFloat = (idx < currentTabs.count - 1) ? AppKitTabRailMetrics.rowSpacing : 0
                 newRows.append(.tab(
                     tab: tab,
@@ -2041,6 +2061,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         currentTabs: [WindowTabsModel.Tab],
         presentingSA: Bool,
         showShortcuts: Bool,
+        shortcutTabs: [WindowTabsModel.Tab],
         rows newRows: inout [RowItem],
         treeGuideSpans: inout [TreeGuideSpan]
     ) -> [String] {
@@ -2098,7 +2119,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                             bottomPad = 2
                             groupTailInset = 2
                         }
-                        let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: true) : nil
+                        let hint = showShortcuts ? model.shortcutHint(for: tab, inOrderedTabs: shortcutTabs) : nil
                         directRows.append(newRows.count)
                         newRows.append(.tab(
                             tab: tab,
@@ -2153,7 +2174,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                             for (subTabIdx, tab) in sub.tabs.enumerated() {
                                 let isLastInSub = (subTabIdx == sub.tabs.count - 1)
                                 let bottomPad = isLastInSub ? subOuterTailPad : AppKitTabRailMetrics.rowSpacing
-                                let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: true) : nil
+                                let hint = showShortcuts ? model.shortcutHint(for: tab, inOrderedTabs: shortcutTabs) : nil
                                 subRows.append(newRows.count)
                                 newRows.append(.tab(
                                     tab: tab,
@@ -2244,6 +2265,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         autoGroup: Bool,
         presentingSA: Bool,
         showShortcuts: Bool,
+        shortcutTabs: [WindowTabsModel.Tab],
         rows newRows: inout [RowItem],
         cardSpans: inout [GroupCardSpan],
         barSpans: inout [CompactGroupBarSpan]
@@ -2261,7 +2283,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                         let isLastDirect = (idx == group.tabs.count - 1)
                         let topGap: CGFloat = isFirst ? groupTopGap : 0
                         let bottomGap: CGFloat = (!isLastDirect || !group.subGroups.isEmpty) ? 4 : 0
-                        let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: true) : nil
+                        let hint = showShortcuts ? model.shortcutHint(for: tab, inOrderedTabs: shortcutTabs) : nil
                         newRows.append(.compactTab(
                             tab: tab,
                             groupColor: groupColor,
@@ -2284,7 +2306,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                             let isLast = (tIdx == sub.tabs.count - 1)
                             let topGap: CGFloat = isFirst ? ((subStartsGroup ? groupTopGap : 0) + 2) : 0
                             let bottomGap: CGFloat = isLast ? (2 + (isLastSub ? 0 : 4)) : 3
-                            let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: true) : nil
+                            let hint = showShortcuts ? model.shortcutHint(for: tab, inOrderedTabs: shortcutTabs) : nil
                             newRows.append(.compactTab(
                                 tab: tab,
                                 groupColor: subColor,
@@ -2326,7 +2348,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         } else {
             let groupFirstRow = newRows.count
             for (idx, tab) in currentTabs.enumerated() {
-                let hint = showShortcuts ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: false) : nil
+                let hint = showShortcuts ? model.shortcutHint(for: tab, inOrderedTabs: shortcutTabs) : nil
                 newRows.append(.compactTab(
                     tab: tab,
                     groupColor: AppKitTabRailMetrics.accent,
@@ -2427,9 +2449,37 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         )
     }
 
-    private func updateChromeShortcutBadges(show: Bool, tabCount: Int) {
+    private func navigableTabsForShortcuts(
+        currentTabs: [WindowTabsModel.Tab],
+        autoGroup: Bool
+    ) -> [WindowTabsModel.Tab] {
+        let collapsedIDs: Set<String> = (autoGroup && isExpanded)
+            ? TabGroupCollapseStore.shared.collapsedGroupIDs
+            : []
+        return WindowTabsModel.visualOrder(
+            for: currentTabs,
+            autoGroup: autoGroup,
+            excludingCollapsedGroupIDs: collapsedIDs
+        )
+    }
+
+    private func canNavigateTabs(
+        in currentTabs: [WindowTabsModel.Tab],
+        navigableTabs: [WindowTabsModel.Tab]
+    ) -> Bool {
+        guard let selectedTab = currentTabs.first(where: \.isSelected) else {
+            return navigableTabs.count > 1
+        }
+        return TerminalTabNavigation.canCycleTabs(
+            selected: selectedTab,
+            navigableOrder: navigableTabs,
+            isSame: { $0.id == $1.id }
+        )
+    }
+
+    private func updateChromeShortcutBadges(show: Bool, canNavigateTabs: Bool) {
         let bindings = MainWindowCommandShortcutBindings.live(config: ghostty?.config)
-        let tabNavHint = (show && tabCount > 1) ? (bindings.tabNavigationPair ?? "") : ""
+        let tabNavHint = (show && canNavigateTabs) ? (bindings.tabNavigationPair ?? "") : ""
         let projectsBadgeChanged = (projectsShortcutBadge.shortcut != tabNavHint)
         projectsShortcutBadge.shortcut = tabNavHint
 
@@ -2453,7 +2503,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         }
     }
 
-    private func updateVisibleShortcutBadges(
+    func updateVisibleShortcutBadges(
         isCommandHeldOverride: Bool? = nil,
         activeKeyScopeOverride: CommandKeyMonitor.ActiveKeyScope? = nil
     ) {
@@ -2463,7 +2513,14 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         )
         let autoGroup = verticalTabRailAutoGroupEnabled()
         let currentTabs = model.tabs
-        updateChromeShortcutBadges(show: show, tabCount: currentTabs.count)
+        let navigableTabs = navigableTabsForShortcuts(
+            currentTabs: currentTabs,
+            autoGroup: autoGroup
+        )
+        updateChromeShortcutBadges(
+            show: show,
+            canNavigateTabs: canNavigateTabs(in: currentTabs, navigableTabs: navigableTabs)
+        )
         let visibleRange = tableView.rows(in: tableView.visibleRect)
         let visibleRows = visibleRange.length > 0
             ? (visibleRange.location..<(visibleRange.location + visibleRange.length))
@@ -2471,7 +2528,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
         for row in rows.indices {
             switch rows[row] {
             case let .tab(tab, groupColor, _, isIndented, isSubGroup, isSelectedVisual, insets):
-                let hint = show ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: autoGroup) : nil
+                let hint = show ? model.shortcutHint(for: tab, inOrderedTabs: navigableTabs) : nil
                 rows[row] = .tab(
                     tab: tab,
                     groupColor: groupColor,
@@ -2486,7 +2543,7 @@ final class VerticalTabRailAppKitView: NSView, NSTableViewDataSource, NSTableVie
                         .updateShortcutHint(hint)
                 }
             case let .compactTab(tab, groupColor, _, isSubGroup, isSelectedVisual, topGap, bottomGap):
-                let hint = show ? model.shortcutHint(for: tab, in: currentTabs, autoGroup: autoGroup) : nil
+                let hint = show ? model.shortcutHint(for: tab, inOrderedTabs: navigableTabs) : nil
                 rows[row] = .compactTab(
                     tab: tab,
                     groupColor: groupColor,

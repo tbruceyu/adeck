@@ -48,6 +48,14 @@ final class AppState {
     var sessions: [String: SessionSnapshot] = [:]
     @ObservationIgnored
     private(set) var restoredAgentSessions: [String: RestoredAgentSession] = [:]
+    /// Monotonic counter incremented whenever a terminal surface explicitly clears
+    /// or switches its active conversation in place (e.g. `/clear`, `/new`).
+    @ObservationIgnored
+    private(set) var conversationResetGenerationBySurface: [String: UInt64] = [:]
+    /// Surfaces whose live conversation was explicitly cleared via `/clear` (or
+    /// `/new` / `/reset`) and have not yet emitted a hook for the next session.
+    @ObservationIgnored
+    private(set) var clearedSurfaces: Set<String> = []
     @ObservationIgnored
     var completionPreviewHistory = CompletionPreviewHistory()
     @ObservationIgnored
@@ -1690,6 +1698,12 @@ final class AppState {
             executeEffect(effect, sessionId: sessionId)
         }
 
+        if let surfaceId = sessions[sessionId]?.adeckSurfaceId,
+           !surfaceId.isEmpty,
+           (normalizedEventName == "SessionStart" || normalizedEventName == "UserPromptSubmit") {
+            clearedSurfaces.remove(surfaceId)
+        }
+
         reconcileSupersededSameProcessSessions(
             for: sessionId,
             event: event,
@@ -1831,6 +1845,80 @@ final class AppState {
         refreshDerivedState()
     }
 
+    /// Returns the monotonic conversation reset/switch generation for `surfaceId`.
+    func conversationResetGeneration(forSurfaceId surfaceId: String) -> UInt64 {
+        guard !surfaceId.isEmpty else { return 0 }
+        return conversationResetGenerationBySurface[surfaceId] ?? 0
+    }
+
+    /// Returns `true` while `surfaceId` has been explicitly cleared (e.g. via
+    /// `/clear`) and has not yet emitted a hook for a fresh conversation.
+    func isSurfaceConversationCleared(_ surfaceId: String) -> Bool {
+        guard !surfaceId.isEmpty else { return false }
+        return clearedSurfaces.contains(surfaceId)
+    }
+
+    /// Clears the live conversation bound to `surfaceId` immediately after a
+    /// bare `/clear`, `/new`, or `/reset` command is delivered to its PTY.
+    ///
+    /// Local sessions are detached so the previous conversation drops cleanly
+    /// into History while the foreground CLI stays live for the next prompt.
+    /// Remote SSH sessions retain their surface registration (so remote discovery
+    /// stays connected) with all conversation history/preview fields wiped.
+    func resetConversationOnSurface(_ surfaceId: String) {
+        let trimmed = surfaceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        conversationResetGenerationBySurface[trimmed, default: 0] &+= 1
+        clearedSurfaces.insert(trimmed)
+        restoredAgentSessions.removeValue(forKey: trimmed)
+        programStatusStates.removeValue(forKey: trimmed)
+
+        let matchedIds = sessions.compactMap { key, session -> String? in
+            guard session.adeckSurfaceId?.caseInsensitiveCompare(trimmed) == .orderedSame else {
+                return nil
+            }
+            return key
+        }
+
+        for key in matchedIds {
+            guard var session = sessions[key] else { continue }
+            if session.isRemote {
+                drainPermissions(forSession: key, reason: "conversationReset")
+                drainQuestions(forSession: key, reason: "conversationReset")
+                terminalPromptQueues.removeValue(forKey: key)
+                detachTranscriptTailer(sessionId: key)
+                session.status = .idle
+                session.currentTool = nil
+                session.toolDescription = nil
+                session.currentToolUseId = nil
+                session.lastUserPrompt = nil
+                session.lastAssistantMessage = nil
+                session.recentMessages = []
+                session.transcriptPath = nil
+                session.providerSessionId = nil
+                session.sessionTitle = nil
+                session.sessionTitleSource = nil
+                session.customTitleSupersedesPrompt = false
+                session.totalToolCallCount = 0
+                session.subagents = [:]
+                session.stoppedSubagentIds = [:]
+                session.turnStartedAt = nil
+                session.turnEndedAt = nil
+                session.lastUserPromptAt = nil
+                session.interrupted = false
+                session.lastErrorMessage = nil
+                session.lastActivity = Date()
+                sessions[key] = session
+            } else {
+                removeSession(key)
+            }
+        }
+
+        scheduleSave()
+        refreshDerivedState()
+    }
+
     /// Remove any sessions bound to the given Adeck terminal surface. Called
     /// when that surface (split / tab / window) is torn down, so a finished
     /// agent's card leaves the Agent Status panel right away instead of
@@ -1839,6 +1927,9 @@ final class AppState {
     func removeSessions(forSurfaceId surfaceId: String) {
         guard !surfaceId.isEmpty else { return }
         programStatusStates.removeValue(forKey: surfaceId)
+        clearedSurfaces.remove(surfaceId)
+        conversationResetGenerationBySurface.removeValue(forKey: surfaceId)
+        restoredAgentSessions.removeValue(forKey: surfaceId)
         let ids = sessions.compactMap { key, session in
             session.adeckSurfaceId == surfaceId ? key : nil
         }
@@ -2284,11 +2375,18 @@ final class AppState {
                 || (switchedFromCursorSession?.isEmpty == false),
             sessions: sessions
         )
+        var removedAny = false
         for staleId in supersededIds {
             if !isTopLevelSwitchEvent, staleId != switchedFromCursorSession {
                 continue
             }
             removeSession(staleId)
+            removedAny = true
+        }
+        if removedAny, let surfaceId = incoming.adeckSurfaceId, !surfaceId.isEmpty {
+            conversationResetGenerationBySurface[surfaceId, default: 0] &+= 1
+            clearedSurfaces.remove(surfaceId)
+            restoredAgentSessions.removeValue(forKey: surfaceId)
         }
     }
 

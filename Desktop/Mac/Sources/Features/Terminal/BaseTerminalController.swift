@@ -32,6 +32,72 @@ enum TerminalTabNavigation {
         guard requested > 0 else { return nil }
         return min(Int(requested - 1), count - 1)
     }
+
+    /// Returns whether previous/next tab cycling from `selected` can reach a
+    /// different visible (non-collapsed) tab.
+    static func canCycleTabs<Element>(
+        selected: Element,
+        navigableOrder: [Element],
+        isSame: (Element, Element) -> Bool
+    ) -> Bool {
+        guard !navigableOrder.isEmpty else { return false }
+        if navigableOrder.count > 1 { return true }
+        return !navigableOrder.contains(where: { isSame($0, selected) })
+    }
+
+    /// Resolves the destination tab for previous/next/last/numeric (`⌘1…⌘9`)
+    /// navigation while skipping tabs hidden inside collapsed directory groups.
+    ///
+    /// - Parameters:
+    ///   - requested: Raw `ghostty_action_goto_tab_e` value.
+    ///   - selected: Currently active tab (which may itself be inside a
+    ///     collapsed group and thus absent from `navigableOrder`).
+    ///   - visualOrder: All tabs in canonical top-to-bottom visual order.
+    ///   - navigableOrder: Visible (non-collapsed) tabs in the same relative
+    ///     order as `visualOrder`.
+    ///   - isSame: Identity predicate matching two elements.
+    static func destination<Element>(
+        requested: Int32,
+        selected: Element,
+        visualOrder: [Element],
+        navigableOrder: [Element],
+        isSame: (Element, Element) -> Bool
+    ) -> Element? {
+        guard !navigableOrder.isEmpty else { return nil }
+
+        if requested == GHOSTTY_GOTO_TAB_PREVIOUS.rawValue
+            || requested == GHOSTTY_GOTO_TAB_NEXT.rawValue {
+            let step = (requested == GHOSTTY_GOTO_TAB_PREVIOUS.rawValue) ? -1 : 1
+            if let navIndex = navigableOrder.firstIndex(where: { isSame($0, selected) }) {
+                guard navigableOrder.count > 1 else { return nil }
+                let targetIndex = (navIndex + step + navigableOrder.count) % navigableOrder.count
+                return navigableOrder[targetIndex]
+            }
+            // The active tab lives inside a collapsed group: step outward from
+            // its position in the full visual order until we hit the nearest
+            // visible tab in the requested direction (wrapping around).
+            if let fullIndex = visualOrder.firstIndex(where: { isSame($0, selected) }),
+               visualOrder.count > 1 {
+                for offset in 1..<visualOrder.count {
+                    let candidateIndex =
+                        (fullIndex + step * offset + visualOrder.count) % visualOrder.count
+                    let candidate = visualOrder[candidateIndex]
+                    if navigableOrder.contains(where: { isSame($0, candidate) }) {
+                        return candidate
+                    }
+                }
+            }
+            return step < 0 ? navigableOrder.last : navigableOrder.first
+        }
+
+        if requested == GHOSTTY_GOTO_TAB_LAST.rawValue {
+            return navigableOrder.last
+        }
+
+        guard requested > 0 else { return nil }
+        let targetIndex = min(Int(requested - 1), navigableOrder.count - 1)
+        return navigableOrder[targetIndex]
+    }
 }
 
 enum TerminalShortcutFocusPolicy {
@@ -257,7 +323,8 @@ class BaseTerminalController: NSWindowController,
             guard paneVisualAgentSessions != oldValue else { return }
             if let window,
                let activeSurface = window.firstResponder as? Ghostty.SurfaceView,
-               paneVisualAgentSessions[activeSurface.id] != nil {
+               paneVisualAgentSessions[activeSurface.id] != nil
+                || (focusedSurface != nil && focusedSurface !== activeSurface) {
                 window.makeFirstResponder(window.contentView)
             }
             syncSurfaceTreeOcclusionState(forceRefreshIfVisible: true)
@@ -385,7 +452,7 @@ class BaseTerminalController: NSWindowController,
                 visualAgentPresentation = nil
             }
             if focusedSurface !== targetSurface {
-                focusedSurface = targetSurface
+                focusedSurfaceDidChange(to: targetSurface)
             }
             paneVisualAgentSessions[targetSurface.id] = next
             return
@@ -397,20 +464,57 @@ class BaseTerminalController: NSWindowController,
         visualAgentPresentation = .session(next)
     }
 
+    /// Rebinds an active Visual Agent session presentation in place when its
+    /// backing terminal switches or resets conversations (e.g. `/clear`, `/new`,
+    /// or `/resume`), keeping tab chrome and split-pane state synchronized.
+    func rebindVisualAgentSession(
+        _ updatedRecord: AgentSessionRecord,
+        forSurfaceID surfaceID: UUID? = nil
+    ) {
+        if let targetID = surfaceID ?? updatedRecord.boundLiveSurfaceID.flatMap(UUID.init(uuidString:)),
+           var paneBinding = paneVisualAgentSessions[targetID],
+           paneBinding.record != updatedRecord {
+            paneBinding.record = updatedRecord
+            paneVisualAgentSessions[targetID] = paneBinding
+        }
+        if case .session(var binding) = visualAgentPresentation {
+            let matchesSurface: Bool = {
+                if let lhs = binding.record.boundLiveSurfaceID,
+                   let rhs = updatedRecord.boundLiveSurfaceID {
+                    return lhs.caseInsensitiveCompare(rhs) == .orderedSame
+                }
+                if let targetID = surfaceID {
+                    return binding.record.boundLiveSurfaceID?
+                        .caseInsensitiveCompare(targetID.uuidString) == .orderedSame
+                }
+                return true
+            }()
+            if matchesSurface, binding.record != updatedRecord {
+                binding.record = updatedRecord
+                visualAgentPresentation = .session(binding)
+            }
+        }
+    }
+
     /// Returns a single split pane from its Visual Agent view back to its backing
     /// Terminal surface without disturbing sibling split panes.
     func dismissPaneVisualAgentSession(forSurfaceID surfaceID: UUID, focusTerminal: Bool = true) {
         guard paneVisualAgentSessions.removeValue(forKey: surfaceID) != nil else { return }
         guard focusTerminal else { return }
         guard let target = surfaceTree.first(where: { $0.id == surfaceID }) else { return }
+        let previousFocused = focusedSurface
         if focusedSurface !== target {
-            focusedSurface = target
+            focusedSurfaceDidChange(to: target)
         }
         if let window, window.isKeyWindow {
+            if let previousFocused, previousFocused !== target {
+                _ = previousFocused.resignFirstResponder()
+                previousFocused.focusDidChange(false)
+            }
             if window.firstResponder !== target {
                 window.makeFirstResponder(target)
             }
-            Ghostty.moveFocus(to: target)
+            Ghostty.moveFocus(to: target, from: previousFocused !== target ? previousFocused : nil)
         }
     }
 
@@ -475,17 +579,25 @@ class BaseTerminalController: NSWindowController,
             visualAgentPresentation = nil
         }
         let target = surface ?? focusedSurface ?? surfaceTree.root?.leftmostLeaf()
+        let previousFocused = focusedSurface
         if let target, paneVisualAgentSessions[target.id] != nil {
             paneVisualAgentSessions.removeValue(forKey: target.id)
+        }
+        if let target, focusedSurface !== target {
+            focusedSurfaceDidChange(to: target)
         }
         embeddedToolDeck?.selectTerminal(focusSurface: surface)
         syncSurfaceTreeOcclusionState(forceRefreshIfVisible: true)
 
         if let target, let window, window.isKeyWindow {
+            if let previousFocused, previousFocused !== target {
+                _ = previousFocused.resignFirstResponder()
+                previousFocused.focusDidChange(false)
+            }
             if window.firstResponder !== target {
                 window.makeFirstResponder(target)
             }
-            Ghostty.moveFocus(to: target)
+            Ghostty.moveFocus(to: target, from: previousFocused !== target ? previousFocused : nil)
         }
     }
 
@@ -530,6 +642,13 @@ class BaseTerminalController: NSWindowController,
             )
             if let fgSource = fgResolution?.source {
                 let source = AgentSessionRecord.source(forSessionSource: fgSource)
+                let surfaceUUID = surface.id.uuidString
+                if AdeckHUDManager.shared.isSurfaceConversationCleared(surfaceUUID) {
+                    return (
+                        AgentSessionRecord.pendingLiveSurface(source: source, surfaceID: surfaceUUID),
+                        fallbackCwd
+                    )
+                }
                 let foregroundProcesses: [Ghostty.Surface.ProcessIdentity] = {
                     guard let fgPID = model.foregroundPID, fgPID > 0 else { return [] }
                     return Ghostty.Surface.processIdentitiesByGroup([fgPID])[fgPID] ?? []
@@ -538,7 +657,7 @@ class BaseTerminalController: NSWindowController,
                 let restored = surface.restoredAgentSession
                 let fallback = CurrentAgentResolver.resolveForegroundFallbackRecord(
                     source: source,
-                    surfaceID: surface.id.uuidString,
+                    surfaceID: surfaceUUID,
                     extractedInvocation: extracted,
                     restoredAgentID: restored?.agentID,
                     restoredSessionID: restored?.sessionID,
@@ -1593,7 +1712,25 @@ class BaseTerminalController: NSWindowController,
             }
         }
 
-        focusedSurface = nextSurface
+        if focusedSurface !== nextSurface {
+            focusedSurfaceDidChange(to: nextSurface)
+        }
+
+        if isPaneShowingVisualAgent(nextSurface.id) {
+            // Never assign firstResponder to a backing terminal hidden behind
+            // its per-pane Visual Agent view; instead clear responder to the
+            // window content view so the destination pane's focus bridge claims
+            // keyboard focus cleanly once `isFocusedContainer` flips true.
+            if let previousSurface, previousSurface !== nextSurface {
+                _ = previousSurface.resignFirstResponder()
+                previousSurface.focusDidChange(false)
+            }
+            if let window, window.isKeyWindow, window.firstResponder !== window.contentView {
+                window.makeFirstResponder(window.contentView)
+            }
+            syncFocusToSurfaceTree()
+            return
+        }
 
         // Move focus to the next surface
         DispatchQueue.main.async {

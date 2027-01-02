@@ -141,7 +141,7 @@ struct TerminalSplitPaneContentView: View {
     let onStartNewSession: (VisualAgentSessionBinding) -> Void
 
     private var isFocusedPane: Bool {
-        lastFocusedSurface?.value === surfaceView
+        !isSplit || lastFocusedSurface?.value === surfaceView
     }
 
     var body: some View {
@@ -171,9 +171,16 @@ struct TerminalSplitPaneContentView: View {
                     isBootstrapping: visualBinding.isBootstrapping,
                     pendingInitialPrompt: visualBinding.pendingInitialPrompt,
                     initialPromptSkippedToken: visualBinding.initialPromptSkippedToken,
+                    isActive: !parentHiddenByOverlay,
+                    isFocusedContainer: isFocusedPane,
                     onOpenTerminal: onReturnToTerminal,
                     onStartNewSession: {
                         onStartNewSession(visualBinding)
+                    },
+                    onLiveSessionRebound: { [weak surfaceView] updatedRecord in
+                        guard let surfaceView else { return }
+                        (surfaceView.window?.windowController as? BaseTerminalController)?
+                            .rebindVisualAgentSession(updatedRecord, forSurfaceID: surfaceView.id)
                     },
                     onClose: onReturnToTerminal
                 )

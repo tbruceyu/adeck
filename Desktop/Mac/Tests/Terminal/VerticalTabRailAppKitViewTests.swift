@@ -967,4 +967,98 @@ struct VerticalTabRailAppKitViewTests {
         #expect(rail.treeGuideSpansForTesting.count == 2)
         #expect(rail.fullReloadCount == reloadsAfterInitial)
     }
+
+    @Test func collapsingGroupRenumbersVisibleShortcutBadgesAndUpdatesHeaderHint() async throws {
+        let savedAutoGroup = UserDefaults.standard.object(forKey: verticalTabRailAutoGroupKey)
+        let savedCollapsed = TabGroupCollapseStore.shared.collapsedGroupIDs
+        UserDefaults.standard.set(true, forKey: verticalTabRailAutoGroupKey)
+        for id in TabGroupCollapseStore.shared.collapsedGroupIDs {
+            TabGroupCollapseStore.shared.setCollapsed(false, for: id)
+        }
+        defer {
+            if let savedAutoGroup {
+                UserDefaults.standard.set(savedAutoGroup, forKey: verticalTabRailAutoGroupKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: verticalTabRailAutoGroupKey)
+            }
+            for id in TabGroupCollapseStore.shared.collapsedGroupIDs {
+                TabGroupCollapseStore.shared.setCollapsed(false, for: id)
+            }
+            for id in savedCollapsed {
+                TabGroupCollapseStore.shared.setCollapsed(true, for: id)
+            }
+        }
+
+        let (windowA, controllerA) = try makeTab(title: "Alpha", pwd: "/tmp/proj-badge-a")
+        let (windowB1, controllerB1) = try makeTab(title: "Beta1", pwd: "/tmp/proj-badge-b")
+        let (windowB2, controllerB2) = try makeTab(title: "Beta2", pwd: "/tmp/proj-badge-b")
+        let (windowC, controllerC) = try makeTab(title: "Gamma", pwd: "/tmp/proj-badge-c")
+        defer {
+            controllerC.close()
+            controllerB2.close()
+            controllerB1.close()
+            controllerA.close()
+        }
+
+        _ = windowA.addTabbedWindowSafely(windowB1, ordered: .above)
+        _ = windowB1.addTabbedWindowSafely(windowB2, ordered: .above)
+        _ = windowB2.addTabbedWindowSafely(windowC, ordered: .above)
+
+        let model = WindowTabsModel(window: windowA)
+        defer { model.prepareForWindowClose() }
+        model.rebuild(assumingSelected: windowA)
+
+        let delegate = try #require(NSApp.delegate as? AppDelegate)
+        let rail = VerticalTabRailAppKitView(model: model, ghostty: delegate.ghostty)
+        defer { rail.teardown() }
+        rail.frame = CGRect(x: 0, y: 0, width: 220, height: 600)
+        rail.layoutSubtreeIfNeeded()
+
+        let scope = CommandKeyMonitor.keyScope(for: windowA)
+        func tabShortcutHints() -> [(ObjectIdentifier, String?)] {
+            rail.rows.compactMap { row in
+                guard case let .tab(tab, _, shortcutHint, _, _, _, _) = row else { return nil }
+                return (tab.id, shortcutHint)
+            }
+        }
+
+        rail.updateVisibleShortcutBadges(isCommandHeldOverride: true, activeKeyScopeOverride: scope)
+        let initialHints = tabShortcutHints()
+        #expect(initialHints.count == 4)
+        #expect(initialHints[0].0 == ObjectIdentifier(windowA))
+        #expect(initialHints[3].0 == ObjectIdentifier(windowC))
+        let hint1 = initialHints[0].1
+        let hint2 = initialHints[1].1
+        let hint4 = initialHints[3].1
+        #expect(hint1 != nil)
+        #expect(hint2 != nil)
+        #expect(hint4 != nil)
+        #expect(hint2 != hint4)
+        #expect(!rail.projectsShortcutBadgeTextForTesting.isEmpty)
+
+        // Collapse middle group B: Gamma (windowC) must now receive hint2 (⌘2)
+        // rather than hint4 (⌘4).
+        let groupBID = VerticalTabRail.groupID(host: nil, path: "/tmp/proj-badge-b")
+        let groupCID = VerticalTabRail.groupID(host: nil, path: "/tmp/proj-badge-c")
+        TabGroupCollapseStore.shared.setCollapsed(true, for: groupBID)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        rail.updateVisibleShortcutBadges(isCommandHeldOverride: true, activeKeyScopeOverride: scope)
+
+        let afterCollapseB = tabShortcutHints()
+        #expect(afterCollapseB.map(\.0) == [ObjectIdentifier(windowA), ObjectIdentifier(windowC)])
+        #expect(afterCollapseB[0].1 == hint1)
+        #expect(afterCollapseB[1].1 == hint2)
+        #expect(!rail.projectsShortcutBadgeTextForTesting.isEmpty)
+
+        // Collapse group C as well so only the selected windowA remains visible:
+        // the Projects tab-cycling badge must hide because no other visible tab exists.
+        TabGroupCollapseStore.shared.setCollapsed(true, for: groupCID)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        rail.updateVisibleShortcutBadges(isCommandHeldOverride: true, activeKeyScopeOverride: scope)
+
+        let afterCollapseC = tabShortcutHints()
+        #expect(afterCollapseC.map(\.0) == [ObjectIdentifier(windowA)])
+        #expect(afterCollapseC[0].1 == hint1)
+        #expect(rail.projectsShortcutBadgeTextForTesting.isEmpty)
+    }
 }

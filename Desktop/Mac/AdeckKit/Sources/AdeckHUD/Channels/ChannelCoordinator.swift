@@ -102,6 +102,11 @@ final class ChannelCoordinator: ObservableObject {
     /// or process re-exec until the surface itself is closed.
     private var pinnedRemoteSurfaceIDs: Set<String> = []
     private var mobileSessionIDsBySurface: [String: String] = [:]
+    /// Last observed real provider/hook conversation ID per terminal surface so
+    /// in-place switches (`/clear`, `/new`, `/resume` typed directly in Terminal)
+    /// monotonically bump `conversationGenerationBySurface` for remote clients.
+    private var lastRealConversationIDBySurface: [String: String] = [:]
+    private var conversationGenerationBySurface: [String: UInt64] = [:]
     private var remoteRevision = 0
     private var lastRemoteSnapshot = Data()
     private var contextToken = ""
@@ -452,6 +457,32 @@ final class ChannelCoordinator: ObservableObject {
         let snapshots = Self.discoverLocalAgents(
             terminals: terminals,
             sessions: appState.sessions)
+        let activeOrPinnedSurfaces = Set(snapshots.map(\.surfaceID))
+            .union(liveTerminalSurfaceIDs)
+            .union(pendingRemoteLaunchTasks.keys)
+            .union(pinnedRemoteSurfaceIDs)
+        lastRealConversationIDBySurface = lastRealConversationIDBySurface.filter {
+            activeOrPinnedSurfaces.contains($0.key)
+        }
+        conversationGenerationBySurface = conversationGenerationBySurface.filter {
+            activeOrPinnedSurfaces.contains($0.key)
+        }
+        for snapshot in snapshots {
+            let hookSession = snapshot.hookSessionID.flatMap { appState.sessions[$0] }
+            let realID: String? = {
+                if let hookID = snapshot.hookSessionID, let hookSession {
+                    return hookSession.realProviderSessionId(sessionId: hookID)
+                }
+                return nil
+            }()
+            if let realID, !realID.isEmpty {
+                if let previous = lastRealConversationIDBySurface[snapshot.surfaceID],
+                   previous != realID {
+                    conversationGenerationBySurface[snapshot.surfaceID, default: 0] &+= 1
+                }
+                lastRealConversationIDBySurface[snapshot.surfaceID] = realID
+            }
+        }
         mobileSessionIDsBySurface = Self.remoteSessionBindings(
             for: snapshots,
             existing: mobileSessionIDsBySurface,
@@ -574,6 +605,23 @@ final class ChannelCoordinator: ObservableObject {
                 item["last_user_prompt"] = prompt
             }
             if let response = session?.lastAssistantMessage { item["last_assistant_message"] = response }
+            let resetGeneration = max(
+                conversationGenerationBySurface[agent.surfaceID] ?? 0,
+                appState?.conversationResetGeneration(forSurfaceId: agent.surfaceID) ?? 0
+            )
+            if resetGeneration > 0 {
+                item["conversation_generation"] = Int(resetGeneration)
+            }
+            let hasFreshHookConversation = session != nil && (
+                (session?.transcriptPath?.isEmpty == false)
+                    || (session?.lastUserPrompt?.isEmpty == false)
+                    || (session?.lastAssistantMessage?.isEmpty == false)
+                    || !(session?.recentMessages.isEmpty ?? true)
+            )
+            if appState?.isSurfaceConversationCleared(agent.surfaceID) == true,
+               !hasFreshHookConversation {
+                item["conversation_cleared"] = true
+            }
             for (k, v) in hostQueueSnapshotFields(for: agent) {
                 item[k] = v
             }
@@ -633,6 +681,28 @@ final class ChannelCoordinator: ObservableObject {
     func replayRemoteSnapshot() {
         lastRemoteSnapshot = Data()
         publishRemoteSnapshot()
+    }
+
+    /// Records an explicit in-place conversation reset (e.g. `/clear`, `/new`,
+    /// `/reset`) for `surfaceID` so remote clients and the local desktop host
+    /// drop stale conversation state immediately.
+    func noteConversationReset(
+        forSurfaceID surfaceID: String,
+        resetAppState: Bool = false,
+        refreshImmediately: Bool = true
+    ) {
+        guard !surfaceID.isEmpty else { return }
+        if resetAppState {
+            appState?.resetConversationOnSurface(surfaceID)
+        }
+        conversationGenerationBySurface[surfaceID, default: 0] &+= 1
+        lastRealConversationIDBySurface.removeValue(forKey: surfaceID)
+        integration.onConversationReset?(surfaceID)
+        if refreshImmediately {
+            refreshSnapshots()
+        } else {
+            scheduleSnapshotRefresh()
+        }
     }
 
     func performRemoteAction(

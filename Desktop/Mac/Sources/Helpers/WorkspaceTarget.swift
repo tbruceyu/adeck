@@ -537,7 +537,8 @@ enum RemoteWorkspaceFS {
         endpoint: RemoteWorkspaceEndpoint,
         limit: Int = 50
     ) -> [RemoteAgentSessionEntry] {
-        guard let sock = endpoint.resolvedControlSocketPath,
+        guard !AgentBotExecutionFilter.isBotManagedPath(cwd),
+              let sock = endpoint.resolvedControlSocketPath,
               !cwd.isEmpty,
               let py = AdeckDaemonAgentClient.fetchRemoteScanScriptSync(),
               !py.isEmpty else { return [] }
@@ -550,7 +551,13 @@ enum RemoteWorkspaceFS {
             timeout: 10
         )
         guard res.ok else { return [] }
-        return parseAgentSessionList(res.stdout)
+        return parseAgentSessionList(res.stdout).filter { entry in
+            !AgentBotExecutionFilter.isBotExecution(
+                title: entry.title,
+                directoryPath: cwd,
+                transcriptPath: entry.transcriptPath
+            )
+        }
     }
 
     static func parseAgentSessionList(_ data: Data) -> [RemoteAgentSessionEntry] {

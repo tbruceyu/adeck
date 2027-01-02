@@ -242,6 +242,9 @@ class SurfaceScrollView: NSView {
         needsLayout = true
         layoutSubtreeIfNeeded()
         surfaceView.ensureVisibleLayerAndRedraw()
+        if surfaceView.isFirstResponder, window?.isKeyWindow == true {
+            (window?.windowController as? BaseTerminalController)?.syncFocusToSurfaceTree()
+        }
     }
 
     /// Re-attaches `surfaceView` to `documentView` only if it became completely

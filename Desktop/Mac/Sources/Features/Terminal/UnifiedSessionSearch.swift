@@ -767,6 +767,7 @@ enum UnifiedSessionSearchEngine {
             if scope == .all || scope == .history {
                 let candidates = historyRecords.filter { hist in
                     !hist.record.isRunning
+                        && !hist.isBotExecutionRecord
                         && !excludingLiveSessionIDs.contains(hist.record.id)
                         && (agentFilterID == nil || hist.record.source.id == agentFilterID)
                         && (directoryFilterPath == nil || CwdMatch.matches(recorded: hist.directoryPath, target: directoryFilterPath!))

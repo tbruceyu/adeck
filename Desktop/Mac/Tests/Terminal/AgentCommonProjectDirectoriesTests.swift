@@ -96,6 +96,41 @@ struct AgentCommonProjectDirectoriesTests {
         #expect(ranked.last?.path == root.appendingPathComponent("workspace-0").path)
     }
 
+    @Test
+    func excludesBotWorkspacesAndCoordinatorExecutionsWhileKeepingUserBotNamedRepos() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let userBotRepo = root.appendingPathComponent("Projects/my-bot-app", isDirectory: true)
+        let daemonBotDir = root.appendingPathComponent(".adeck/daemon/bot/Assistant/Session1", isDirectory: true)
+        let daemonWorktreeDir = root.appendingPathComponent(".adeck/daemon/worktrees/wt-1", isDirectory: true)
+        try FileManager.default.createDirectory(at: userBotRepo, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: daemonBotDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: daemonWorktreeDir, withIntermediateDirectories: true)
+
+        let records: [AgentSessionHistoryRecord] = [
+            history(path: userBotRepo.path, modified: 100, id: "user-run"),
+            AgentSessionHistoryRecord(
+                record: AgentSessionRecord(
+                    id: "bot-coord",
+                    source: AgentSource(id: "agy", displayName: "Antigravity", colorHex: nil),
+                    title: "You are AdeckDaemon Coordinator for isolated session s1",
+                    transcriptPath: "/tmp/bot-coord.jsonl",
+                    lastModified: Date(timeIntervalSince1970: 200),
+                    isRunning: false
+                ),
+                directoryPath: userBotRepo.path
+            ),
+            history(path: daemonBotDir.path, modified: 300, id: "daemon-bot-ws"),
+            history(path: daemonWorktreeDir.path, modified: 400, id: "daemon-wt-ws"),
+        ]
+
+        let ranked = AgentCommonProjectDirectories.ranked(from: records)
+        #expect(ranked.count == 1)
+        #expect(ranked[0].path == userBotRepo.resolvingSymlinksInPath().path)
+        #expect(ranked[0].runCount == 1)
+    }
+
     private func history(path: String, modified: TimeInterval, id: String) -> AgentSessionHistoryRecord {
         AgentSessionHistoryRecord(
             record: AgentSessionRecord(

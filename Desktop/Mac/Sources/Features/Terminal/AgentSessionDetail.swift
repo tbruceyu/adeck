@@ -1335,7 +1335,7 @@ enum AgentOptimisticTurnReconciler {
     /// Bare single-token CLI control commands that operate on the TUI without
     /// appending a user prompt turn to the conversation transcript.
     private static let nonConversationalBareCommands: Set<String> = [
-        "/clear", "/compact", "/model", "/effort", "/permissions",
+        "/clear", "/new", "/reset", "/compact", "/model", "/effort", "/permissions",
         "/cost", "/status", "/help", "/exit", "/quit", "/resume",
         "/login", "/logout", "/mcp", "/doctor", "/init", "/config",
         "/settings", "/memory", "/vim", "/bug", "/fast",
@@ -2442,6 +2442,32 @@ enum AgentSessionTurnCache {
         let messages = AgentSessionScanner.conversation(for: record)
         let count = AgentConversationTurnBuilder.turnCount(messages: messages)
         persistTurnCount(count, for: record, indexDatabase: indexDatabase)
+        let preview = AgentSessionRowPreview(
+            userPrompt: AgentSessionPreviewCache.normalizeSingleLine(
+                messages.last(where: \.isUser)?.text
+            ),
+            assistantPreview: AgentSessionPreviewCache.normalizeSingleLine(
+                messages.last(where: { !$0.isUser })?.text
+            )
+        )
+        if !preview.isEmpty {
+            let targetPath = AgentSessionPreviewCache.resolvedFilePath(for: record.transcriptPath)
+            let size = ((try? FileManager.default.attributesOfItem(atPath: targetPath)[.size]) as? NSNumber)?.uint64Value ?? 0
+            indexDatabase.setSessionPreview(
+                preview,
+                forPath: record.transcriptPath,
+                mtime: record.lastModified.timeIntervalSince1970,
+                size: size
+            )
+            indexDatabase.updateCatalogMetadata(
+                sourceID: record.source.id,
+                sessionID: record.id,
+                lastModified: record.lastModified.timeIntervalSince1970,
+                turnCount: count,
+                previewUser: preview.userPrompt,
+                previewAssistant: preview.assistantPreview
+            )
+        }
         return count
     }
 
@@ -3828,6 +3854,7 @@ struct AgentSessionDetailView: View {
     var isFocusedContainer: Bool = true
     var onOpenTerminal: (() -> Void)? = nil
     var onStartNewSession: (() -> Void)? = nil
+    var onLiveSessionRebound: ((AgentSessionRecord) -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
@@ -3898,6 +3925,7 @@ struct AgentSessionDetailView: View {
     @State private var lazyToolFetchTasks: [String: Task<Void, Never>] = [:]
     @State private var isDrawerTransitionSettled: Bool
     @State private var rootRecord: AgentSessionRecord
+    @State private var observedResetGeneration: UInt64
     @State private var isClosingDrawer = false
     @State private var scrollToBottomTrigger = 0
     @State private var scrollToTurnID: String?
@@ -3972,6 +4000,7 @@ struct AgentSessionDetailView: View {
         isFocusedContainer: Bool = true,
         onOpenTerminal: (() -> Void)? = nil,
         onStartNewSession: (() -> Void)? = nil,
+        onLiveSessionRebound: ((AgentSessionRecord) -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.record = record
@@ -3991,8 +4020,14 @@ struct AgentSessionDetailView: View {
         self.isFocusedContainer = isFocusedContainer
         self.onOpenTerminal = onOpenTerminal
         self.onStartNewSession = onStartNewSession
+        self.onLiveSessionRebound = onLiveSessionRebound
         self.onClose = onClose
         _rootRecord = State(initialValue: record)
+        _observedResetGeneration = State(
+            initialValue: record.boundLiveSurfaceID.map {
+                AdeckHUDManager.shared.conversationResetGeneration(forSurfaceId: $0)
+            } ?? 0
+        )
         _pendingInitialScrollTurnID = State(initialValue: initialScrollToTurnID)
         let initialOptimistic = Self.makeInitialOptimisticTurn(from: pendingInitialPrompt)
         _optimisticTurns = State(initialValue: initialOptimistic.map { [$0] } ?? [])
@@ -4176,6 +4211,9 @@ struct AgentSessionDetailView: View {
                     },
                     onPromoteTerminalQueued: {
                         promoteTerminalQueuedPrompt(turnID: nil)
+                    },
+                    onConversationReset: {
+                        handleLiveConversationReset()
                     },
                     onMessageSent: {
                         followBox.state.beginProgrammaticScrollToBottom()
@@ -4398,14 +4436,15 @@ struct AgentSessionDetailView: View {
                     let switchingToDifferentSession = updated.id != rootRecord.id
                         && !(sameLiveSurface && (rootRecord.isSyntheticSessionID || rootRecord.transcriptPath.isEmpty))
                     if switchingToDifferentSession {
-                        imageLightbox = nil
-                        if !optimisticTurns.isEmpty {
-                            optimisticTurns = []
-                        }
-                        lastOptimisticInitialPrompt = nil
-                        responseRevealController.finishImmediately()
+                        resetLoadedTranscriptStateForSessionSwitch(
+                            keepOptimistic: false,
+                            markInitialLoadComplete: updated.transcriptPath.isEmpty
+                        )
                     }
                     rootRecord = updated
+                    if let sid = updated.boundLiveSurfaceID {
+                        observedResetGeneration = AdeckHUDManager.shared.conversationResetGeneration(forSurfaceId: sid)
+                    }
                     restartTranscriptUpdates()
                     requestLoad()
                     refreshLiveSessionState()
@@ -6651,63 +6690,213 @@ struct AgentSessionDetailView: View {
         }
     }
 
+    private func resetLoadedTranscriptStateForSessionSwitch(
+        keepOptimistic: Bool,
+        markInitialLoadComplete: Bool
+    ) {
+        loadGeneration &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+        loadPending = false
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        isLoadingEarlierTurns = false
+        loading = !markInitialLoadComplete
+        unsupportedFormat = false
+        detail = AgentSessionDetail(messages: [], tools: [], diffs: [])
+        conversationTurns = []
+        if !keepOptimistic {
+            optimisticTurns = []
+            lastOptimisticInitialPrompt = nil
+        }
+        subagentNodes = []
+        turnSubagentRuns = [:]
+        selectedSubagentID = nil
+        cachedReviewEntries = ConversationTurnReviewEntry.entries(from: effectiveConversationTurns)
+        reviewBox.setActiveRenderedIndex(nil)
+        conversationTurnNumbers = [:]
+        precomputedSessionDiffStats = (0, 0, 0)
+        contentSignature = 0
+        hasAutoScrolledToLatest = false
+        hasCompletedInitialLoad = markInitialLoadComplete
+        followBox.state.resetForNewTranscript()
+        syncFloatingIndicator()
+        programmaticScrollTask?.cancel()
+        programmaticScrollTask = nil
+        responseRevealController.finishImmediately()
+        visibleTurnLimit = Self.initialTurnBatch
+        expansionState = AgentPreviewExpansionState()
+        materializedImageURLs = [:]
+        imageLightbox = nil
+        copiedPromptTurnID = nil
+        copiedPromptResetTask?.cancel()
+        copiedPromptResetTask = nil
+        imageMaterializeTask?.cancel()
+        imageMaterializeTask = nil
+        linkPrewarmTask?.cancel()
+        linkPrewarmTask = nil
+        clearSearchState()
+        lastLiveActivityStamp = nil
+        conversationDocRevision &+= 1
+    }
+
+    private func handleLiveConversationReset() {
+        let resolvedSurfaceID: String? = {
+            if let existing = rootRecord.boundLiveSurfaceID, !existing.isEmpty {
+                return existing
+            }
+            if let liveSurface = AgentSessionActions.liveSurface(
+                agentID: rootRecord.source.id,
+                sessionID: rootRecord.id,
+                liveSurfaceID: nil
+            ) {
+                return liveSurface.id.uuidString
+            }
+            return nil
+        }()
+
+        if let surfaceID = resolvedSurfaceID {
+            if !AdeckHUDManager.shared.isSurfaceConversationCleared(surfaceID) {
+                AdeckHUDManager.shared.resetConversationOnSurface(surfaceID)
+            }
+            observedResetGeneration = AdeckHUDManager.shared.conversationResetGeneration(forSurfaceId: surfaceID)
+            let pending = AgentSessionRecord.pendingLiveSurface(
+                source: rootRecord.source,
+                surfaceID: surfaceID,
+                isRemote: rootRecord.isRemote,
+                remoteEndpoint: rootRecord.remoteEndpoint
+            )
+            rootRecord = pending
+            resetLoadedTranscriptStateForSessionSwitch(
+                keepOptimistic: false,
+                markInitialLoadComplete: true
+            )
+            onLiveSessionRebound?(pending)
+            restartTranscriptUpdates()
+            refreshLiveSessionState()
+            schedulePostSendRefresh()
+        } else {
+            resetLoadedTranscriptStateForSessionSwitch(
+                keepOptimistic: false,
+                markInitialLoadComplete: true
+            )
+            restartTranscriptUpdates()
+            refreshLiveSessionState()
+            schedulePostSendRefresh()
+        }
+    }
+
     private func refreshLiveSessionState() {
         guard isVisible else { return }
 
-        // Seamlessly upgrade a pending or pathless live surface record as soon
-        // as the running CLI emits a real provider session ID or rollout path.
-        if rootRecord.isSyntheticSessionID || rootRecord.transcriptPath.isEmpty {
-            if let surfaceID = rootRecord.boundLiveSurfaceID,
-               let hookRecord = AgentSessionActions.liveHookRecord(
-                   forSurfaceID: surfaceID,
-                   expectedSource: rootRecord.source
-               ) {
-                let cached = AgentSessionScanner.cachedSession(
-                    source: hookRecord.source,
-                    sessionID: hookRecord.id
-                )
-                let upgraded = CurrentAgentResolver.displayRecord(
-                    live: hookRecord,
-                    recorded: cached
-                ) ?? hookRecord
-                if upgraded.id != rootRecord.id
-                    || (!upgraded.transcriptPath.isEmpty && upgraded.transcriptPath != rootRecord.transcriptPath) {
-                    if !upgraded.isSyntheticSessionID,
-                       let liveSurface = AgentSessionActions.liveSurface(
-                           agentID: upgraded.source.id,
-                           sessionID: upgraded.id,
-                           liveSurfaceID: surfaceID
-                       ),
-                       let controller = liveSurface.window?.windowController as? BaseTerminalController,
-                       let pending = controller.pendingVisualAgentLaunch,
-                       pending.surfaceID == surfaceID {
-                        let remoteHostKey: String? = upgraded.isRemote
-                            ? (upgraded.remoteEndpoint?.hostKey ?? upgraded.remoteEndpoint?.displayHost ?? "remote")
-                            : nil
-                        AgentSessionLaunchProfileStore.shared.save(
-                            agentID: upgraded.source.id,
-                            sessionID: upgraded.id,
-                            permissionMode: pending.initialPermissionMode,
-                            launchArguments: pending.initialLaunchArguments,
-                            executableOverride: pending.initialExecutableOverride,
-                            remoteHostKey: remoteHostKey,
-                            mergeWithExisting: true
+        // Synchronize live-surface bindings across initial pending upgrades AND
+        // in-place conversation resets/switches (`/clear`, `/new`, `/resume`).
+        if let surfaceID = rootRecord.boundLiveSurfaceID, !surfaceID.isEmpty {
+            let currentResetGen = AdeckHUDManager.shared.conversationResetGeneration(forSurfaceId: surfaceID)
+            let didObserveReset = currentResetGen != observedResetGeneration
+            if didObserveReset {
+                observedResetGeneration = currentResetGen
+            }
+
+            if let hookRecord = AgentSessionActions.liveHookRecord(
+                forSurfaceID: surfaceID,
+                expectedSource: rootRecord.source
+            ) {
+                let isSyntheticDowngrade = hookRecord.isSyntheticOSC7501 && !rootRecord.isSyntheticSessionID
+                if !isSyntheticDowngrade {
+                    let cached = AgentSessionScanner.cachedSession(
+                        source: hookRecord.source,
+                        sessionID: hookRecord.id
+                    )
+                    let upgraded = CurrentAgentResolver.displayRecord(
+                        live: hookRecord,
+                        recorded: cached
+                    ) ?? hookRecord
+                    if upgraded.id != rootRecord.id
+                        || (!upgraded.transcriptPath.isEmpty && upgraded.transcriptPath != rootRecord.transcriptPath) {
+                        if !upgraded.isSyntheticSessionID,
+                           let liveSurface = AgentSessionActions.liveSurface(
+                               agentID: upgraded.source.id,
+                               sessionID: upgraded.id,
+                               liveSurfaceID: surfaceID
+                           ),
+                           let controller = liveSurface.window?.windowController as? BaseTerminalController,
+                           let pending = controller.pendingVisualAgentLaunch,
+                           pending.surfaceID == surfaceID {
+                            let remoteHostKey: String? = upgraded.isRemote
+                                ? (upgraded.remoteEndpoint?.hostKey ?? upgraded.remoteEndpoint?.displayHost ?? "remote")
+                                : nil
+                            AgentSessionLaunchProfileStore.shared.save(
+                                agentID: upgraded.source.id,
+                                sessionID: upgraded.id,
+                                permissionMode: pending.initialPermissionMode,
+                                launchArguments: pending.initialLaunchArguments,
+                                executableOverride: pending.initialExecutableOverride,
+                                remoteHostKey: remoteHostKey,
+                                mergeWithExisting: true
+                            )
+                        }
+                        let switchedFromRealSession = upgraded.id != rootRecord.id
+                            && (!rootRecord.isSyntheticSessionID || didObserveReset)
+                        if switchedFromRealSession {
+                            resetLoadedTranscriptStateForSessionSwitch(
+                                keepOptimistic: false,
+                                markInitialLoadComplete: upgraded.transcriptPath.isEmpty
+                            )
+                        }
+                        let rebound = upgraded.withLiveSurfaceID(surfaceID)
+                        rootRecord = rebound
+                        onLiveSessionRebound?(rebound)
+                        restartTranscriptUpdates()
+                        requestLoad()
+                    } else if didObserveReset {
+                        // In-place reset on a remote SSH session keeping the same hook key.
+                        resetLoadedTranscriptStateForSessionSwitch(
+                            keepOptimistic: false,
+                            markInitialLoadComplete: upgraded.transcriptPath.isEmpty
                         )
+                        restartTranscriptUpdates()
+                        requestLoad()
                     }
-                    rootRecord = upgraded.withLiveSurfaceID(surfaceID)
-                    restartTranscriptUpdates()
-                    requestLoad()
                 }
+            } else if (didObserveReset || AdeckHUDManager.shared.isSurfaceConversationCleared(surfaceID)),
+                      !rootRecord.isSyntheticSessionID {
+                let pending = AgentSessionRecord.pendingLiveSurface(
+                    source: rootRecord.source,
+                    surfaceID: surfaceID,
+                    isRemote: rootRecord.isRemote,
+                    remoteEndpoint: rootRecord.remoteEndpoint
+                )
+                rootRecord = pending
+                resetLoadedTranscriptStateForSessionSwitch(
+                    keepOptimistic: false,
+                    markInitialLoadComplete: true
+                )
+                onLiveSessionRebound?(pending)
+                restartTranscriptUpdates()
             } else if !rootRecord.isSyntheticSessionID,
+                      rootRecord.transcriptPath.isEmpty,
                       let cached = AgentSessionScanner.cachedSession(
                           source: rootRecord.source,
                           sessionID: rootRecord.id
                       ),
                       !cached.transcriptPath.isEmpty {
-                rootRecord = cached.withLiveSurfaceID(rootRecord.boundLiveSurfaceID, isRunning: rootRecord.isRunning)
+                let rebound = cached.withLiveSurfaceID(rootRecord.boundLiveSurfaceID, isRunning: rootRecord.isRunning)
+                rootRecord = rebound
+                onLiveSessionRebound?(rebound)
                 restartTranscriptUpdates()
                 requestLoad()
             }
+        } else if rootRecord.transcriptPath.isEmpty,
+                  !rootRecord.isSyntheticSessionID,
+                  let cached = AgentSessionScanner.cachedSession(
+                      source: rootRecord.source,
+                      sessionID: rootRecord.id
+                  ),
+                  !cached.transcriptPath.isEmpty {
+            rootRecord = cached.withLiveSurfaceID(rootRecord.boundLiveSurfaceID, isRunning: rootRecord.isRunning)
+            restartTranscriptUpdates()
+            requestLoad()
         }
 
         if let match = AgentSessionActions.liveSessionMatch(

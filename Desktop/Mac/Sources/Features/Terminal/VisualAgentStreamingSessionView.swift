@@ -89,6 +89,11 @@ final class VisualAgentStreamingSessionController: ObservableObject {
         let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        if AgentConversationResetCommand.isConversationResetCommand(trimmed) {
+            resetConversation()
+            return
+        }
+
         errorMessage = nil
         if sessionTitle == nil {
             let firstLine = trimmed
@@ -105,6 +110,33 @@ final class VisualAgentStreamingSessionController: ObservableObject {
             return
         }
         launchTurn(prompt: trimmed)
+    }
+
+    /// Clears the streaming visual conversation in place (e.g. `/clear`, `/new`,
+    /// `/reset`) and drops the prior CLI session binding so the next prompt
+    /// starts a fresh thread.
+    func resetConversation() {
+        let wasRunning = isRunning
+        queuedPrompts.removeAll()
+        activeTask?.cancel()
+        activeTask = nil
+        currentAssistantRunID = nil
+        messages = []
+        streamingText = nil
+        streamingActivities = []
+        streamingStatus = nil
+        latestUsage = nil
+        errorMessage = nil
+        cliSessionID = nil
+        sessionTitle = nil
+        isRunning = false
+        messageOrdinal = 0
+        if wasRunning {
+            let sid = sessionID
+            Task.detached(priority: .userInitiated) {
+                _ = try? await AdeckDaemonClient.shared.stopDirectAgentTurn(sessionID: sid)
+            }
+        }
     }
 
     func stopCurrentTurn() {

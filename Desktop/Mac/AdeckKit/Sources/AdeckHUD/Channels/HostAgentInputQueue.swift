@@ -337,7 +337,9 @@ extension ChannelCoordinator {
             return .rejected(code: "agent_input_rejected")
         }
 
-        if !isBusy {
+        if AgentConversationResetCommand.isConversationResetCommand(text) {
+            handleDeliveredConversationReset(forSurfaceID: agent.surfaceID, refreshImmediately: true)
+        } else if !isBusy {
             remoteSubmissionDeadlines[agent.sessionID] = now.addingTimeInterval(2)
         }
         let deliveryLabel: String
@@ -347,6 +349,23 @@ extension ChannelCoordinator {
             deliveryLabel = "submitted"
         }
         return .delivered(delivery: deliveryLabel)
+    }
+
+    private func handleDeliveredConversationReset(
+        forSurfaceID surfaceID: String,
+        refreshImmediately: Bool
+    ) {
+        guard !surfaceID.isEmpty else { return }
+        noteConversationReset(
+            forSurfaceID: surfaceID,
+            resetAppState: true,
+            refreshImmediately: refreshImmediately
+        )
+        NotificationCenter.default.post(
+            name: .agentSessionStateDidChange,
+            object: AdeckHUDManager.shared,
+            userInfo: [Notification.Name.agentSessionSurfaceIDsKey: [surfaceID]]
+        )
     }
 
     /// Local macOS convenience wrapper that resolves the live `ChannelAgentSnapshot`
@@ -602,7 +621,12 @@ extension ChannelCoordinator {
                     submitKey: submitKey
                 )
                 if delivered {
-                    if !isBusy {
+                    if AgentConversationResetCommand.isConversationResetCommand(popped.text) {
+                        handleDeliveredConversationReset(
+                            forSurfaceID: agent.surfaceID,
+                            refreshImmediately: false
+                        )
+                    } else if !isBusy {
                         remoteSubmissionDeadlines[agent.sessionID] = now.addingTimeInterval(2.5)
                     }
                     stateChanged = true

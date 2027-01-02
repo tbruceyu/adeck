@@ -220,6 +220,33 @@ public final class AdeckHUDManager {
         )
     }
 
+    /// Resets the live conversation state bound to `surfaceId` after a bare
+    /// `/clear`, `/new`, or `/reset` command is delivered to its backing PTY.
+    public func resetConversationOnSurface(_ surfaceId: String) {
+        guard !surfaceId.isEmpty else { return }
+        appState.resetConversationOnSurface(surfaceId)
+        ChannelCoordinator.shared.noteConversationReset(
+            forSurfaceID: surfaceId,
+            refreshImmediately: true
+        )
+        NotificationCenter.default.post(
+            name: .agentSessionStateDidChange,
+            object: self,
+            userInfo: [Notification.Name.agentSessionSurfaceIDsKey: [surfaceId]]
+        )
+    }
+
+    /// Monotonic reset/switch generation counter for `surfaceId`.
+    public func conversationResetGeneration(forSurfaceId surfaceId: String) -> UInt64 {
+        appState.conversationResetGeneration(forSurfaceId: surfaceId)
+    }
+
+    /// Returns `true` when `surfaceId` was explicitly cleared and has not yet
+    /// started a new hooked conversation.
+    public func isSurfaceConversationCleared(_ surfaceId: String) -> Bool {
+        appState.isSurfaceConversationCleared(surfaceId)
+    }
+
     @discardableResult
     public func dismissOverlayAndFlushHostQueue(surfaceID: String) -> ChannelRemoteActionOutcome {
         ChannelCoordinator.shared.dismissOverlayAndFlushHostQueue(forSurfaceID: surfaceID)

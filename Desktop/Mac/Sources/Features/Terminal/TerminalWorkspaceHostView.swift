@@ -436,7 +436,8 @@ final class TerminalWorkspaceHostView: NSView {
 
     private func syncPureCenterFastPath(
         controller: TerminalController,
-        treeOverride: SplitTree<Ghostty.SurfaceView>? = nil
+        treeOverride: SplitTree<Ghostty.SurfaceView>? = nil,
+        paneVisualSessionsOverride: [UUID: VisualAgentSessionBinding]? = nil
     ) {
         let tree = treeOverride ?? controller.surfaceTree
         let currentFocused = centerState.lastFocusedSurface?.value
@@ -461,11 +462,36 @@ final class TerminalWorkspaceHostView: NSView {
             tree: tree,
             lastFocusedSurface: centerState.lastFocusedSurface,
             isInteractiveResizing: centerState.isInteractiveResizing,
-            paneVisualSessions: controller.paneVisualAgentSessions
+            paneVisualSessions: paneVisualSessionsOverride ?? controller.paneVisualAgentSessions
         )
         syncRestorationPlaceholderOverlay(isRestoring: controller.terminalIsRestoring)
         layoutPureCenterSubtreeIfNeeded()
         needsLayout = true
+    }
+
+    /// Synchronizes split-pane focus, surface property bindings, and the shared
+    /// right sidebar when `TerminalController` updates `focusedSurface` outside
+    /// a terminal `becomeFirstResponder` notification (for example per-pane
+    /// Visual Agent switching or keyboard split navigation into a Visual Agent pane).
+    func syncFocusedSurface(_ surface: Ghostty.SurfaceView?) {
+        guard let controller else { return }
+        let resolved: Ghostty.SurfaceView? = {
+            if let surface, controller.surfaceTree.contains(surface) {
+                return surface
+            }
+            return nil
+        }()
+        guard centerState.lastFocusedSurface?.value !== resolved else { return }
+        centerState.lastFocusedSurface = resolved.map(Weak.init)
+        bindFocusedSurfaceProperties(resolved)
+        if !isToolDeckActive {
+            syncPureCenterFastPath(controller: controller)
+        }
+        notifyRightSidebarContextChanged(
+            surfaceOverride: resolved,
+            useSurfaceOverride: true
+        )
+        scheduleCommandShortcutBarRefreshIfVisible()
     }
 
     private func handleSplitPaneActivated(_ surface: Ghostty.SurfaceView) {
@@ -683,17 +709,31 @@ final class TerminalWorkspaceHostView: NSView {
             }
             .store(in: &cancellables)
 
+        // Note: Combine `@Published` emits in `willSet` before
+        // `controller.paneVisualAgentSessions` is mutated. Always consume
+        // `newSessions` directly rather than reading the stale stored property.
         controller.$paneVisualAgentSessions
-            .sink { [weak self] _ in
+            .sink { [weak self] newSessions in
                 guard let self, let controller = self.controller else { return }
+                var focusChanged = false
                 if let focused = controller.focusedSurface,
                    controller.surfaceTree.contains(focused),
                    self.centerState.lastFocusedSurface?.value !== focused {
                     self.centerState.lastFocusedSurface = Weak(focused)
                     self.bindFocusedSurfaceProperties(focused)
+                    focusChanged = true
                 }
                 if !self.isToolDeckActive {
-                    self.syncPureCenterFastPath(controller: controller)
+                    self.syncPureCenterFastPath(
+                        controller: controller,
+                        paneVisualSessionsOverride: newSessions
+                    )
+                }
+                if focusChanged {
+                    self.notifyRightSidebarContextChanged(
+                        surfaceOverride: self.centerState.lastFocusedSurface?.value,
+                        useSurfaceOverride: true
+                    )
                 }
                 self.scheduleCommandShortcutBarRefreshIfVisible()
             }
@@ -1450,9 +1490,16 @@ final class TerminalWorkspaceHostView: NSView {
             mode = .terminal
         }
 
+        let navigableTabCount: Int
+        if controller.usesVerticalTabs {
+            navigableTabCount = (controller.tabsModel?.canNavigateTabs(from: window) == true) ? 2 : 1
+        } else {
+            navigableTabCount = window?.tabGroup?.windows.count ?? 1
+        }
+
         return MainWindowCommandShortcutContext(
             mode: mode,
-            tabCount: window?.tabGroup?.windows.count ?? 1,
+            tabCount: navigableTabCount,
             splitCount: controller.surfaceTree.root?.leaves().count ?? 1,
             isSurfaceZoomed: controller.surfaceTree.zoomed != nil,
             hasOpenToolTabs: controller.embeddedToolDeck.hasOpenTabs,
@@ -1550,6 +1597,9 @@ private struct TerminalVisualAgentRootView: View {
                         selectedAgentID: VisualAgentPreferences.preferredAgentID(explicit: binding.record.source.id)
                     )
                     controller.presentVisualAgentCreation(draft)
+                },
+                onLiveSessionRebound: { updatedRecord in
+                    controller?.rebindVisualAgentSession(updatedRecord)
                 },
                 onClose: {
                     controller?.handleVisualAgentHeaderClose()

@@ -1407,4 +1407,75 @@ final class UpstreamStatusFixesTests: XCTestCase {
             "claude"
         )
     }
+
+    // MARK: - Conversation reset (/clear, /new, /reset) tracking
+
+    @MainActor
+    func testConversationResetCommandRecognitionAndSurfaceResetState() throws {
+        XCTAssertTrue(AgentConversationResetCommand.isConversationResetCommand("/clear"))
+        XCTAssertTrue(AgentConversationResetCommand.isConversationResetCommand("  /CLEAR  "))
+        XCTAssertTrue(AgentConversationResetCommand.isConversationResetCommand("/new"))
+        XCTAssertTrue(AgentConversationResetCommand.isConversationResetCommand("/reset"))
+        XCTAssertFalse(AgentConversationResetCommand.isConversationResetCommand("/clear cache"))
+        XCTAssertFalse(AgentConversationResetCommand.isConversationResetCommand("/compact"))
+        XCTAssertFalse(AgentConversationResetCommand.isConversationResetCommand("clear"))
+
+        let state = AppState()
+        let surfaceID = "SURF-CLEAR-1"
+        var local = SessionSnapshot(startTime: Date())
+        local.source = "google-antigravity"
+        local.status = .idle
+        local.adeckSurfaceId = surfaceID
+        local.transcriptPath = "/tmp/old/transcript_full.jsonl"
+        local.lastUserPrompt = "old prompt"
+        local.lastAssistantMessage = "old reply"
+        state.sessions["old-local"] = local
+
+        XCTAssertEqual(state.conversationResetGeneration(forSurfaceId: surfaceID), 0)
+        XCTAssertFalse(state.isSurfaceConversationCleared(surfaceID))
+
+        state.resetConversationOnSurface(surfaceID)
+
+        XCTAssertNil(state.sessions["old-local"])
+        XCTAssertEqual(state.conversationResetGeneration(forSurfaceId: surfaceID), 1)
+        XCTAssertTrue(state.isSurfaceConversationCleared(surfaceID))
+
+        // Remote SSH session retains its surface registration while wiping conversation fields.
+        let remoteSurfaceID = "SURF-CLEAR-REMOTE"
+        var remote = SessionSnapshot(startTime: Date())
+        remote.source = "claude"
+        remote.status = .running
+        remote.adeckSurfaceId = remoteSurfaceID
+        remote.remoteHostId = "host-1"
+        remote.transcriptPath = "/remote/old.jsonl"
+        remote.providerSessionId = "remote-old"
+        remote.lastUserPrompt = "remote prompt"
+        remote.lastAssistantMessage = "remote reply"
+        state.sessions["remote-old"] = remote
+
+        state.resetConversationOnSurface(remoteSurfaceID)
+
+        let clearedRemote = try XCTUnwrap(state.sessions["remote-old"])
+        XCTAssertEqual(clearedRemote.status, .idle)
+        XCTAssertNil(clearedRemote.transcriptPath)
+        XCTAssertNil(clearedRemote.providerSessionId)
+        XCTAssertNil(clearedRemote.lastUserPrompt)
+        XCTAssertNil(clearedRemote.lastAssistantMessage)
+        XCTAssertTrue(clearedRemote.recentMessages.isEmpty)
+        XCTAssertTrue(state.isSurfaceConversationCleared(remoteSurfaceID))
+        XCTAssertEqual(state.conversationResetGeneration(forSurfaceId: remoteSurfaceID), 1)
+
+        // Next real UserPromptSubmit on the surface clears the `clearedSurfaces` flag.
+        let nextPrompt = try JSONSerialization.data(withJSONObject: [
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "new-local",
+            "_source": "google-antigravity",
+            "_adeck_surface_id": surfaceID,
+            "cwd": "/tmp/repo",
+            "prompt": "brand new conversation",
+        ])
+        state.handleEvent(try XCTUnwrap(HookEvent(from: nextPrompt)))
+        XCTAssertFalse(state.isSurfaceConversationCleared(surfaceID))
+        XCTAssertNotNil(state.sessions["new-local"])
+    }
 }

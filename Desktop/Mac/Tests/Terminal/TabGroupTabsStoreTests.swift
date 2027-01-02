@@ -356,6 +356,140 @@ struct TabGroupTabsStoreTests {
         #expect(tabClaude.surfaceTitles.first?.title == expectedTitle)
     }
 
+    @Test func selectTabSkipsCollapsedGroupsAndCommandDigitsIgnoreCollapsedTabs() throws {
+        let savedAutoGroup = UserDefaults.standard.object(forKey: verticalTabRailAutoGroupKey)
+        let savedCollapsed = TabGroupCollapseStore.shared.collapsedGroupIDs
+        let savedSidebarExpanded = LeftSidebarVisibility.shared.isExpanded
+        UserDefaults.standard.set(true, forKey: verticalTabRailAutoGroupKey)
+        if !LeftSidebarVisibility.shared.isExpanded {
+            LeftSidebarVisibility.shared.expand()
+        }
+        for id in TabGroupCollapseStore.shared.collapsedGroupIDs {
+            TabGroupCollapseStore.shared.setCollapsed(false, for: id)
+        }
+        defer {
+            if let savedAutoGroup {
+                UserDefaults.standard.set(savedAutoGroup, forKey: verticalTabRailAutoGroupKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: verticalTabRailAutoGroupKey)
+            }
+            for id in TabGroupCollapseStore.shared.collapsedGroupIDs {
+                TabGroupCollapseStore.shared.setCollapsed(false, for: id)
+            }
+            for id in savedCollapsed {
+                TabGroupCollapseStore.shared.setCollapsed(true, for: id)
+            }
+            if LeftSidebarVisibility.shared.isExpanded != savedSidebarExpanded {
+                LeftSidebarVisibility.shared.toggle()
+            }
+        }
+
+        // Three groups: GroupA [A1], GroupB [B1, B2, B3], GroupC [C1, C2].
+        let (windowA1, controllerA1) = try makeLiveTabWindow(title: "GroupA")
+        let (windowB1, controllerB1) = try makeLiveTabWindow(title: "GroupB")
+        let (windowB2, controllerB2) = try makeLiveTabWindow(title: "GroupB")
+        let (windowB3, controllerB3) = try makeLiveTabWindow(title: "GroupB")
+        let (windowC1, controllerC1) = try makeLiveTabWindow(title: "GroupC")
+        let (windowC2, controllerC2) = try makeLiveTabWindow(title: "GroupC")
+        let controllers = [controllerA1, controllerB1, controllerB2, controllerB3, controllerC1, controllerC2]
+        defer {
+            for controller in controllers.reversed() {
+                controller.close()
+            }
+        }
+
+        guard controllerA1.usesVerticalTabs else { return }
+
+        _ = windowA1.addTabbedWindowSafely(windowB1, ordered: .above)
+        _ = windowB1.addTabbedWindowSafely(windowB2, ordered: .above)
+        _ = windowB2.addTabbedWindowSafely(windowB3, ordered: .above)
+        _ = windowB3.addTabbedWindowSafely(windowC1, ordered: .above)
+        _ = windowC1.addTabbedWindowSafely(windowC2, ordered: .above)
+
+        let groupAID = VerticalTabRail.groupID(host: nil, path: "/tmp/GroupA")
+        let groupBID = VerticalTabRail.groupID(host: nil, path: "/tmp/GroupB")
+        let groupCID = VerticalTabRail.groupID(host: nil, path: "/tmp/GroupC")
+
+        TabGroupCollapseStore.shared.setCollapsed(true, for: groupBID)
+
+        let orders = try #require(controllerA1.tabsModel?.navigationWindowOrders())
+        #expect(orders.visual.map(ObjectIdentifier.init) == [
+            ObjectIdentifier(windowA1),
+            ObjectIdentifier(windowB1),
+            ObjectIdentifier(windowB2),
+            ObjectIdentifier(windowB3),
+            ObjectIdentifier(windowC1),
+            ObjectIdentifier(windowC2),
+        ])
+        #expect(orders.navigable.map(ObjectIdentifier.init) == [
+            ObjectIdentifier(windowA1),
+            ObjectIdentifier(windowC1),
+            ObjectIdentifier(windowC2),
+        ])
+
+        // Compact rail displays all tiles without collapsible headers, so all
+        // tabs remain navigable while the left rail is collapsed to compact mode.
+        let compactOrders = try #require(controllerA1.tabsModel?.navigationWindowOrders(sidebarExpanded: false))
+        #expect(compactOrders.navigable.count == 6)
+
+        let tabGroup = try #require(windowA1.tabGroup)
+        tabGroup.selectedWindow = windowA1
+
+        // Next tab from A1 skips collapsed GroupB and lands on C1.
+        #expect(controllerA1.selectTab(tab: GHOSTTY_GOTO_TAB_NEXT, requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowC1)
+
+        // Previous tab from C1 skips collapsed GroupB and returns to A1.
+        #expect(controllerC1.selectTab(tab: GHOSTTY_GOTO_TAB_PREVIOUS, requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowA1)
+
+        // Cmd+2 ignores collapsed GroupB and jumps directly to C1; Cmd+3 goes to C2.
+        #expect(controllerA1.selectTab(tab: ghostty_action_goto_tab_e(rawValue: 2), requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowC1)
+        #expect(controllerC1.selectTab(tab: ghostty_action_goto_tab_e(rawValue: 3), requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowC2)
+        #expect(controllerC2.selectTab(tab: ghostty_action_goto_tab_e(rawValue: 1), requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowA1)
+
+        // Cmd+9 (last_tab) jumps to the last visible tab C2.
+        #expect(controllerA1.selectTab(tab: GHOSTTY_GOTO_TAB_LAST, requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowC2)
+
+        // When the currently selected tab is inside collapsed GroupB, Prev/Next
+        // jump outward to A1 / C1 instead of stepping through collapsed siblings.
+        tabGroup.selectedWindow = windowB2
+        #expect(controllerB2.selectTab(tab: GHOSTTY_GOTO_TAB_NEXT, requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowC1)
+
+        tabGroup.selectedWindow = windowB2
+        #expect(controllerB2.selectTab(tab: GHOSTTY_GOTO_TAB_PREVIOUS, requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowA1)
+
+        tabGroup.selectedWindow = windowB2
+        #expect(controllerB2.selectTab(tab: ghostty_action_goto_tab_e(rawValue: 2), requireKeyWindow: false))
+        #expect(tabGroup.selectedWindow === windowC1)
+
+        // Collapse GroupC as well: only A1 remains visible. Prev/Next/Cmd+2/Cmd+9
+        // from A1 must not enter collapsed groups, including via NSWindow.selectNextTab.
+        TabGroupCollapseStore.shared.setCollapsed(true, for: groupCID)
+        tabGroup.selectedWindow = windowA1
+        #expect(!controllerA1.selectTab(tab: GHOSTTY_GOTO_TAB_NEXT, requireKeyWindow: false))
+        #expect(!controllerA1.selectTab(tab: GHOSTTY_GOTO_TAB_PREVIOUS, requireKeyWindow: false))
+        #expect(!controllerA1.selectTab(tab: ghostty_action_goto_tab_e(rawValue: 2), requireKeyWindow: false))
+        #expect(!controllerA1.selectTab(tab: GHOSTTY_GOTO_TAB_LAST, requireKeyWindow: false))
+        windowA1.selectNextTab(nil)
+        #expect(tabGroup.selectedWindow === windowA1)
+        windowA1.selectPreviousTab(nil)
+        #expect(tabGroup.selectedWindow === windowA1)
+
+        // Collapse GroupA too (all groups collapsed): navigation must stay put.
+        TabGroupCollapseStore.shared.setCollapsed(true, for: groupAID)
+        #expect(!controllerA1.selectTab(tab: GHOSTTY_GOTO_TAB_NEXT, requireKeyWindow: false))
+        #expect(!controllerA1.selectTab(tab: ghostty_action_goto_tab_e(rawValue: 1), requireKeyWindow: false))
+        windowA1.selectNextTab(nil)
+        #expect(tabGroup.selectedWindow === windowA1)
+    }
+
     @Test func prepareSelectionSynchronouslyRefreshesClearedAlertsOnTargetTab() throws {
         let (windowA, controllerA) = try makeLiveTabWindow(title: "TabA")
         let (windowB, controllerB) = try makeLiveTabWindow(title: "TabB")
