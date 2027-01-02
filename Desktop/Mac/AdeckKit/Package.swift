@@ -18,7 +18,7 @@ private let hasPrivateCloudPackage = !forceOpenSource
 var packageDependencies: [Package.Dependency] = [
     // Sparkle — auto-update framework. Adeck also vendors Sparkle through
     // its Xcode project; SwiftPM dedupes the shared dependency.
-    .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.6.0"),
+    .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.2"),
     .package(url: "https://github.com/jpsim/Yams.git", from: "5.0.0"),
 ]
 
