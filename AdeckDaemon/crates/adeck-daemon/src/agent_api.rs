@@ -560,6 +560,13 @@ impl AgentCoreService {
         Arc::clone(&self.session_store)
     }
 
+    /// Discovers lightweight metadata for all local CLI Agent sessions across all
+    /// directories on this machine (zero turns/messages/diffs/tools), cached with
+    /// a short TTL and supporting conditional `known_signature` revalidation so
+    /// mobile clients can sync the full directory-grouped history index cheaply.
+    ///
+    /// Bot execution records matching `exclusion` (Bot `coordinator_cli_session_id`
+    /// / dispatch `cli_session_id`, AdeckDaemon-managed `bot`/`runtime-homes`/
     pub(crate) async fn cached_local_cli_sessions(
         &self,
         home_dir: PathBuf,
@@ -589,13 +596,6 @@ impl AgentCoreService {
         Ok(scanned)
     }
 
-    /// Discovers lightweight metadata for all local CLI Agent sessions across all
-    /// directories on this machine (zero turns/messages/diffs/tools), cached with
-    /// a short TTL and supporting conditional `known_signature` revalidation so
-    /// mobile clients can sync the full directory-grouped history index cheaply.
-    ///
-    /// Bot execution records matching `exclusion` (Bot `coordinator_cli_session_id`
-    /// / dispatch `cli_session_id`, AdeckDaemon-managed `bot`/`runtime-homes`/
     /// `worktrees` workspaces, or Coordinator prompt titles) are filtered out so
     /// they never pollute interactive Agent History Sessions.
     pub(crate) async fn load_local_history_index(
@@ -779,17 +779,10 @@ impl AgentCoreService {
             .map(ToString::to_string)
             .or_else(|| req.cwd.clone().filter(|s| !s.is_empty()));
 
-        let explicit_transcript = mounted_agent
+        let conversation_cleared = mounted_agent
             .as_ref()
-            .and_then(|a| a.get("transcript_path").and_then(Value::as_str))
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                req.transcript_path
-                    .as_deref()
-                    .filter(|tp| is_safe_requested_transcript_path(tp, &home_dir, &data_dir))
-                    .map(ToString::to_string)
-            });
+            .and_then(|a| a.get("conversation_cleared").and_then(Value::as_bool))
+            .unwrap_or(false);
 
         let explicit_provider_sid = mounted_agent
             .as_ref()
@@ -804,6 +797,27 @@ impl AgentCoreService {
                     })
             })
             .map(ToString::to_string);
+
+        let mounted_transcript = mounted_agent
+            .as_ref()
+            .and_then(|a| a.get("transcript_path").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let explicit_transcript = mounted_transcript.clone().or_else(|| {
+            // Never let a stale client-supplied `transcript_path` from an older
+            // snapshot leak old turns after a live session was cleared via `/clear`
+            // or already switched to a brand-new `provider_session_id`.
+            if mounted_agent.is_some()
+                && (conversation_cleared || explicit_provider_sid.is_some())
+            {
+                return None;
+            }
+            req.transcript_path
+                .as_deref()
+                .filter(|tp| is_safe_requested_transcript_path(tp, &home_dir, &data_dir))
+                .map(ToString::to_string)
+        });
 
         let mut live_pids: Vec<u32> = Vec::new();
         if let Some(ref agent) = mounted_agent {
@@ -828,12 +842,17 @@ impl AgentCoreService {
             .map(extract_live_tail_from_mounted_agent)
             .unwrap_or_default();
 
-        let store = Arc::clone(&self.session_store);
-        let req_session_id = req.session_id.clone();
-        let source_for_resolve = effective_source.clone();
-        let cwd_for_resolve = effective_cwd.clone();
-        let resolved = self
-            .run_blocking_bounded(move || {
+        let skip_cleared_resolution =
+            conversation_cleared && mounted_transcript.is_none() && explicit_provider_sid.is_none();
+
+        let resolved = if skip_cleared_resolution {
+            None
+        } else {
+            let store = Arc::clone(&self.session_store);
+            let req_session_id = req.session_id.clone();
+            let source_for_resolve = effective_source.clone();
+            let cwd_for_resolve = effective_cwd.clone();
+            self.run_blocking_bounded(move || {
                 resolve_local_agent_transcript_path(
                     &req_session_id,
                     source_for_resolve.as_deref(),
@@ -846,7 +865,8 @@ impl AgentCoreService {
                     &store,
                 )
             })
-            .await?;
+            .await?
+        };
 
         let max_turns_cap = if req.is_encrypted_device_rpc { 100 } else { 50 };
         let max_payload_bytes = if req.is_encrypted_device_rpc {
@@ -2634,21 +2654,29 @@ async fn scan_rollout_sessions(
     let limit = req.limit;
     let lookback_days = req.lookback_days;
     let store = Arc::clone(&ctx.agent_core.session_store);
+    let daemon_store = Arc::clone(&ctx.store);
+    let data_dir = ctx.config.data_dir.clone();
     let sessions: Vec<ScannedRolloutSession> = ctx
         .agent_core
         .run_blocking_bounded(move || {
+            let home = std::env::var("HOME")
+                .ok()
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let exclusion = BotExecutionExclusionFilter::from_store(&daemon_store, &data_dir, &home);
             let bases_slice = if bases.is_empty() {
                 None
             } else {
                 Some(bases.as_slice())
             };
-            project_catalog::scan_rollout_sessions(
+            project_catalog::scan_rollout_sessions_filtered(
                 &provider,
                 bases_slice,
                 cwd.as_deref(),
                 limit,
                 lookback_days,
                 &store,
+                Some(exclusion.as_matcher()),
             )
         })
         .await?;
@@ -3315,9 +3343,37 @@ async fn store_antigravity_summaries(
         });
 
     if req.include_all {
+        let daemon_store = Arc::clone(&ctx.store);
+        let data_dir = ctx.config.data_dir.clone();
         let rows = ctx
             .agent_core
-            .run_blocking_bounded(move || store.antigravity_all_summaries(&db_path))
+            .run_blocking_bounded(move || {
+                let raw = store.antigravity_all_summaries(&db_path)?;
+                let home = std::env::var("HOME")
+                    .ok()
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                let exclusion =
+                    BotExecutionExclusionFilter::from_store(&daemon_store, &data_dir, &home);
+                let mut excluded_ids: HashSet<String> = HashSet::new();
+                for row in &raw {
+                    if exclusion.matches_antigravity_row(row) {
+                        excluded_ids.insert(row.conversation_id.clone());
+                    }
+                }
+                if excluded_ids.is_empty() {
+                    return Some(raw);
+                }
+                Some(
+                    raw.into_iter()
+                        .filter(|row| {
+                            !excluded_ids.contains(&row.conversation_id)
+                                && (row.parent_conversation_id.is_empty()
+                                    || !excluded_ids.contains(&row.parent_conversation_id))
+                        })
+                        .collect(),
+                )
+            })
             .await?;
         return Ok(Json(json!({
             "ok": true,
@@ -3450,15 +3506,40 @@ async fn store_opencode_sessions(
     Json(req): Json<StoreOpenCodeSessionsRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let store = Arc::clone(&ctx.agent_core.session_store);
+    let daemon_store = Arc::clone(&ctx.store);
+    let data_dir = ctx.config.data_dir.clone();
     let rows = ctx
         .agent_core
         .run_blocking_bounded(move || {
+            let home = std::env::var("HOME")
+                .ok()
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let exclusion =
+                BotExecutionExclusionFilter::from_store(&daemon_store, &data_dir, &home);
+            if let Some(ref cwd) = req.cwd_normalized
+                && exclusion.is_managed_bot_path(cwd)
+            {
+                return Some(Vec::new());
+            }
             let db_path = req
                 .database_path
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .map(Path::new);
-            store.opencode_sessions(db_path, req.cwd_normalized.as_deref(), req.limit)
+            let raw = store.opencode_sessions(db_path, req.cwd_normalized.as_deref(), None)?;
+            let mut filtered: Vec<_> = raw
+                .into_iter()
+                .filter(|row| {
+                    !exclusion.matches(&row.id, &row.directory, &row.transcript_path, &row.title)
+                })
+                .collect();
+            if let Some(lim) = req.limit
+                && filtered.len() > lim
+            {
+                filtered.truncate(lim);
+            }
+            Some(filtered)
         })
         .await?;
     Ok(Json(json!({
@@ -3607,6 +3688,8 @@ async fn query_sessions_catalog(
 ) -> Result<Json<Value>, ApiError> {
     let req = body.map(|Json(r)| r).unwrap_or_default();
     let store = Arc::clone(&ctx.agent_core.session_store);
+    let daemon_store = Arc::clone(&ctx.store);
+    let data_dir = ctx.config.data_dir.clone();
     let sessions = ctx
         .agent_core
         .run_blocking_bounded(move || {
@@ -3614,13 +3697,16 @@ async fn query_sessions_catalog(
                 .ok()
                 .map(PathBuf::from)
                 .unwrap_or_default();
-            project_catalog::scan_provider_sessions(
+            let exclusion =
+                BotExecutionExclusionFilter::from_store(&daemon_store, &data_dir, &home);
+            project_catalog::scan_provider_sessions_filtered(
                 &home,
                 req.provider.as_deref(),
                 req.cwd.as_deref(),
                 req.limit,
                 req.after_epoch_secs,
                 &store,
+                Some(exclusion.as_matcher()),
             )
         })
         .await?;
@@ -4079,8 +4165,7 @@ pub struct LocalHistoryIndexRequest {
 /// executions so they are excluded from interactive Agent History Sessions.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BotExecutionExclusionFilter {
-    pub bot_cli_session_ids: HashSet<String>,
-    pub managed_roots: Vec<PathBuf>,
+    matcher: project_catalog::BotExecutionExclusionMatcher,
 }
 
 impl BotExecutionExclusionFilter {
@@ -4092,54 +4177,21 @@ impl BotExecutionExclusionFilter {
         let bot_cli_session_ids = store
             .list_bot_execution_cli_session_ids()
             .unwrap_or_default();
-        let mut managed_roots = Vec::new();
-        let mut push_root = |p: PathBuf| {
-            if !p.as_os_str().is_empty() {
-                if let Ok(canon) = std::fs::canonicalize(&p)
-                    && !managed_roots.contains(&canon)
-                {
-                    managed_roots.push(canon);
-                }
-                if !managed_roots.contains(&p) {
-                    managed_roots.push(p);
-                }
-            }
-        };
-
-        for sub in ["bot", "runtime-homes", "worktrees"] {
-            push_root(data_dir.join(sub));
-        }
-        if !home_dir.as_os_str().is_empty() {
-            for profile in ["daemon", "daemon-debug"] {
-                for sub in ["bot", "runtime-homes", "worktrees"] {
-                    push_root(home_dir.join(".adeck").join(profile).join(sub));
-                }
-            }
-            push_root(home_dir.join(".adeck").join("adeck-daemon").join("runtime-homes"));
-        }
-
         Self {
-            bot_cli_session_ids,
-            managed_roots,
+            matcher: project_catalog::BotExecutionExclusionMatcher::new(
+                bot_cli_session_ids,
+                data_dir,
+                home_dir,
+            ),
         }
     }
 
+    pub(crate) fn as_matcher(&self) -> &project_catalog::BotExecutionExclusionMatcher {
+        &self.matcher
+    }
+
     pub(crate) fn is_managed_bot_path(&self, raw: &str) -> bool {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let file_part = trimmed.split_once('#').map(|(p, _)| p).unwrap_or(trimmed);
-        let path = Path::new(file_part);
-        if self.managed_roots.iter().any(|root| path.starts_with(root)) {
-            return true;
-        }
-        if let Ok(canon) = std::fs::canonicalize(path)
-            && self.managed_roots.iter().any(|root| canon.starts_with(root))
-        {
-            return true;
-        }
-        has_adeck_bot_path_segments(path)
+        self.matcher.is_managed_bot_path(raw)
     }
 
     pub(crate) fn matches(
@@ -4149,45 +4201,16 @@ impl BotExecutionExclusionFilter {
         transcript_path: &str,
         title: &str,
     ) -> bool {
-        let sid = session_id.trim();
-        if !sid.is_empty() && self.bot_cli_session_ids.contains(sid) {
-            return true;
-        }
-        if self.is_managed_bot_path(workspace_path) || self.is_managed_bot_path(transcript_path) {
-            return true;
-        }
-        is_bot_coordinator_title(title)
+        self.matcher
+            .matches(session_id, workspace_path, transcript_path, title)
     }
-}
 
-fn has_adeck_bot_path_segments(path: &Path) -> bool {
-    let comps: Vec<String> = path
-        .components()
-        .filter_map(|c| match c {
-            std::path::Component::Normal(os) => Some(os.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
-        })
-        .collect();
-    for window in comps.windows(3) {
-        if window[0] == ".adeck" {
-            let is_daemon_profile = window[1] == "daemon" || window[1] == "daemon-debug";
-            let is_managed_leaf = matches!(
-                window[2].as_str(),
-                "bot" | "runtime-homes" | "worktrees"
-            );
-            if is_daemon_profile && is_managed_leaf {
-                return true;
-            }
-            if window[1] == "adeck-daemon" && window[2] == "runtime-homes" {
-                return true;
-            }
-        }
+    pub(crate) fn matches_antigravity_row(
+        &self,
+        row: &adeck_agent_core::session_store::AntigravitySummaryRow,
+    ) -> bool {
+        self.matcher.matches_antigravity_row(row)
     }
-    false
-}
-
-fn is_bot_coordinator_title(title: &str) -> bool {
-    adeck_agent_core::project_catalog::is_bot_coordinator_prompt_text(title)
 }
 
 fn truncate_chars(input: &str, max_chars: usize) -> String {
@@ -4354,43 +4377,52 @@ where
     }
 
     // 3. Live local process argv (`--resume <id>` or explicit `--continue` / `resume --last`).
-    for &pid in live_pids {
-        let Some(inv) = inspect_pid(pid) else {
-            continue;
-        };
-        let inv_agent = transcript_paths::canonical_transcript_provider(&inv.agent_id);
-        if let Some(ref expected) = canonical_source
-            && !inv_agent.is_empty()
-            && inv_agent != *expected
-        {
-            continue;
-        }
-        let target_agent = if !inv_agent.is_empty() {
-            inv_agent
-        } else {
-            canonical_source.clone().unwrap_or_default()
-        };
-        if target_agent.is_empty() {
-            continue;
-        }
-        if let Some(ref resumed_id) = inv.session_id_from_argv
-            && !is_synthetic_session_id(resumed_id)
-            && let Some(found) = transcript_paths::locate_underlying_cli_transcript(
-                &target_agent,
-                resumed_id,
-                cwd,
-                data_dir,
-                home_dir,
-            )
-        {
-            return Some((target_agent, found));
-        }
-        if inv.resumes_latest_session
-            && let Some(ws) = cwd.filter(|s| !s.is_empty())
-            && let Some((_sid, found)) =
-                transcript_paths::locate_latest_cli_transcript(&target_agent, ws, home_dir, store)
-        {
-            return Some((target_agent, found));
+    // Never fall back to startup `--resume <old-id>` argv once hooks have already reported a
+    // real active `explicit_provider_sid` (e.g. a brand-new conversation created via `/clear`
+    // whose transcript file has not been flushed to disk yet).
+    if explicit_provider_sid.is_none_or(is_synthetic_session_id) {
+        for &pid in live_pids {
+            let Some(inv) = inspect_pid(pid) else {
+                continue;
+            };
+            let inv_agent = transcript_paths::canonical_transcript_provider(&inv.agent_id);
+            if let Some(ref expected) = canonical_source
+                && !inv_agent.is_empty()
+                && inv_agent != *expected
+            {
+                continue;
+            }
+            let target_agent = if !inv_agent.is_empty() {
+                inv_agent
+            } else {
+                canonical_source.clone().unwrap_or_default()
+            };
+            if target_agent.is_empty() {
+                continue;
+            }
+            if let Some(ref resumed_id) = inv.session_id_from_argv
+                && !is_synthetic_session_id(resumed_id)
+                && let Some(found) = transcript_paths::locate_underlying_cli_transcript(
+                    &target_agent,
+                    resumed_id,
+                    cwd,
+                    data_dir,
+                    home_dir,
+                )
+            {
+                return Some((target_agent, found));
+            }
+            if inv.resumes_latest_session
+                && let Some(ws) = cwd.filter(|s| !s.is_empty())
+                && let Some((_sid, found)) = transcript_paths::locate_latest_cli_transcript(
+                    &target_agent,
+                    ws,
+                    home_dir,
+                    store,
+                )
+            {
+                return Some((target_agent, found));
+            }
         }
     }
 
@@ -5186,6 +5218,65 @@ mod tests {
         assert_eq!(older["total_turns"], 2);
         assert_eq!(older["start_turn_index"], 0);
         assert_eq!(older["has_more"], false);
+
+        // Switching to a brand-new provider session ID (e.g. via `/clear` on a resumed CLI)
+        // must NEVER fall back to the process's stale `--resume <old-id>` argv.
+        let after_switch = resolve_local_agent_transcript_path_with_pid_inspector(
+            "2CD686CB-9886-4673-979D-17DE3E913E5C",
+            Some("google-antigravity"),
+            Some("/Users/dev/Projects/picture_books"),
+            None,
+            Some("00000000-0000-0000-0000-00000000new1"),
+            &[96386],
+            &tmp.join("daemon"),
+            &tmp,
+            &store,
+            |_pid| {
+                Some(ExtractedAgentInvocation {
+                    agent_id: "agy".to_string(),
+                    executable_override: None,
+                    session_id_from_argv: Some("8f805087-da4b-4e30-b4fc-8baceeb51e21".to_string()),
+                    resumes_latest_session: false,
+                    safe_arguments: vec![],
+                    permission_mode: None,
+                })
+            },
+        );
+        assert!(
+            after_switch.is_none(),
+            "new provider_session_id with unflushed transcript must not fall back to stale --resume argv"
+        );
+
+        // Cleared live mounted agent must return empty turns even if the client still sent
+        // the pre-clear `transcript_path` in the request during the snapshot race window.
+        let cleared_detail = svc
+            .load_local_agent_detail(
+                LocalAgentDetailRequest {
+                    session_id: "2CD686CB-9886-4673-979D-17DE3E913E5C".to_string(),
+                    source: Some("google-antigravity".to_string()),
+                    cwd: Some("/Users/dev/Projects/picture_books".to_string()),
+                    transcript_path: Some(transcript.to_string_lossy().into_owned()),
+                    max_turns: Some(10),
+                    before_turn_index: None,
+                    is_encrypted_device_rpc: true,
+                },
+                Some(json!({
+                    "session_id": "2CD686CB-9886-4673-979D-17DE3E913E5C",
+                    "source": "google-antigravity",
+                    "cwd": "/Users/dev/Projects/picture_books",
+                    "status": "idle",
+                    "conversation_cleared": true,
+                    "conversation_generation": 1,
+                    "messages": [],
+                })),
+                13,
+                tmp.join("daemon"),
+                tmp.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cleared_detail["total_turns"], 0);
+        assert_eq!(cleared_detail["turns"].as_array().unwrap().len(), 0);
         let older_turns = older["turns"].as_array().unwrap();
         assert_eq!(older_turns.len(), 1);
         assert_eq!(older_turns[0]["prompt"], "帮我生成一本绘本");
@@ -5549,5 +5640,242 @@ mod tests {
         assert_eq!(swept, 1);
         assert!(state_cache.entries.contains_key(&("claude".into(), "/tmp/a.jsonl".into())));
         assert!(!state_cache.entries.contains_key(&("claude".into(), "/tmp/c.jsonl".into())));
+    }
+
+    #[tokio::test]
+    async fn daemon_store_and_rollout_endpoints_exclude_bot_executions() {
+        let dir = std::env::temp_dir().join(format!(
+            "adeck-daemon-bot-endpoints-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = EngineConfig::with_data_dir(dir.clone(), None, "claude".to_string());
+        let ctx = AppContext::initialize(cfg).unwrap();
+
+        // Register a Bot session in state.db whose coordinator_cli_session_id ran inside a user repo.
+        let user_repo = dir.join("Projects/my-bot-app");
+        let bot_ws = dir.join("bot/Assistant/Session1-270102-10_00_00");
+        std::fs::create_dir_all(&user_repo).unwrap();
+        std::fs::create_dir_all(&bot_ws).unwrap();
+        let user_repo_str = user_repo.to_string_lossy().to_string();
+        let bot_ws_str = bot_ws.to_string_lossy().to_string();
+
+        let (bot_sess, _) = ctx
+            .store
+            .resolve_or_create_session(
+                "mac:bot-endpoint-filter-test",
+                &[],
+                None,
+                adeck_daemon_core::ChannelKind::MacClient,
+                &json!({}),
+                Some("Bot Session"),
+                Some("local"),
+                Some(&user_repo_str),
+                None,
+            )
+            .unwrap();
+        ctx.store
+            .update_session_coordinator_cli_session_id(&bot_sess.id, Some("agy-bot-tracked"))
+            .unwrap();
+
+        let token = "test-bot-filter-token".to_string();
+        let app = crate::api::build_authenticated_tcp_router(ctx, token.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base_url = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. Antigravity summaries: include_all=true excludes Bot Coordinator preview,
+        //    summarized Coordinator preview, tracked CLI session ID, Bot child subagents,
+        //    and Bot-managed workspaces; explicit session_ids lookup remains unfiltered.
+        let agy_db = dir.join("conversation_summaries.db");
+        {
+            let conn = rusqlite::Connection::open(&agy_db).unwrap();
+            let user_uri = format!("[\"file://{user_repo_str}\"]");
+            let bot_uri = format!("[\"file://{bot_ws_str}\"]");
+            conn.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    preview TEXT NOT NULL DEFAULT '',
+                    last_modified_time TEXT NOT NULL DEFAULT '',
+                    workspace_uris TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT '',
+                    agent_name TEXT NOT NULL DEFAULT '',
+                    parent_conversation_id TEXT NOT NULL DEFAULT '',
+                    nesting_depth INTEGER NOT NULL DEFAULT 0,
+                    not_fully_idle INTEGER NOT NULL DEFAULT 0,
+                    killed INTEGER NOT NULL DEFAULT 0
+                );",
+            )
+            .unwrap();
+            for (id, title, preview, uri, parent, depth) in [
+                ("agy-user", "Fix tests", "Fix tests", user_uri.as_str(), "", 0),
+                ("agy-user-sub", "Subagent", "Search", user_uri.as_str(), "agy-user", 1),
+                (
+                    "agy-bot-preview",
+                    "",
+                    "You are AdeckDaemon Coordinator for isolated session s1",
+                    user_uri.as_str(),
+                    "",
+                    0,
+                ),
+                (
+                    "agy-bot-summary",
+                    "Daily summary",
+                    "You are AdeckDaemon Coordinator for isolated session s2",
+                    user_uri.as_str(),
+                    "",
+                    0,
+                ),
+                ("agy-bot-summary-sub", "Bot child", "Inspect", user_uri.as_str(), "agy-bot-summary", 1),
+                ("agy-bot-tracked", "Check CI", "Check CI", user_uri.as_str(), "", 0),
+                ("agy-bot-ws", "Normal title", "Hello", bot_uri.as_str(), "", 0),
+            ] {
+                conn.execute(
+                    "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, '2027-01-02 10:00:00+00:00', ?4, 'CASCADE_RUN_STATUS_IDLE', 'antigravity', ?5, ?6, 0, 0)",
+                    rusqlite::params![id, title, preview, uri, parent, depth],
+                )
+                .unwrap();
+            }
+        }
+
+        let agy_all: Value = client
+            .post(format!("{base_url}/v1/agent-core/store/antigravity/summaries"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "database_path": agy_db.to_string_lossy(),
+                "include_all": true,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let mut agy_ids: Vec<&str> = agy_all["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["conversation_id"].as_str())
+            .collect();
+        agy_ids.sort_unstable();
+        assert_eq!(agy_ids, vec!["agy-user", "agy-user-sub"]);
+
+        // Explicit by-ID lookup still resolves tracked Bot conversation metadata.
+        let agy_explicit: Value = client
+            .post(format!("{base_url}/v1/agent-core/store/antigravity/summaries"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "database_path": agy_db.to_string_lossy(),
+                "session_ids": ["agy-bot-tracked"],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(agy_explicit["summaries"]["agy-bot-tracked"]["title"], "Check CI");
+
+        // 2. OpenCode store listing excludes Bot executions before applying limit.
+        let oc_db = dir.join("opencode.db");
+        {
+            let conn = rusqlite::Connection::open(&oc_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    directory TEXT NOT NULL DEFAULT '',
+                    time_updated INTEGER NOT NULL DEFAULT 0,
+                    time_archived INTEGER
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session VALUES ('oc-bot-1', 'You are AdeckDaemon Coordinator for isolated session s1', ?1, 3000, NULL)",
+                [&user_repo_str],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session VALUES ('oc-bot-2', 'Workspace task', ?1, 2000, NULL)",
+                [&bot_ws_str],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session VALUES ('oc-user-1', 'Implement API', ?1, 1000, NULL)",
+                [&user_repo_str],
+            )
+            .unwrap();
+        }
+        let oc_res: Value = client
+            .post(format!("{base_url}/v1/agent-core/store/opencode/sessions"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "database_path": oc_db.to_string_lossy(),
+                "cwd_normalized": user_repo_str.to_lowercase(),
+                "limit": 1,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let oc_ids: Vec<&str> = oc_res["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert_eq!(oc_ids, vec!["oc-user-1"]);
+
+        // 3. Scan-rollouts excludes Bot Coordinator rollouts before applying limit.
+        let rollouts = dir.join("rollouts");
+        std::fs::create_dir_all(&rollouts).unwrap();
+        std::fs::write(
+            rollouts.join("rollout-2027-01-02T10-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl"),
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":{}}}}}\n{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"Fix parser\"}}]}}}}\n",
+                serde_json::to_string(&user_repo_str).unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            rollouts.join("rollout-2027-01-02T10-05-00-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl"),
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":{}}}}}\n{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"You are AdeckDaemon Coordinator for isolated session s9\"}}]}}}}\n",
+                serde_json::to_string(&user_repo_str).unwrap()
+            ),
+        )
+        .unwrap();
+        let rollout_res: Value = client
+            .post(format!("{base_url}/v1/agent-core/sessions/scan-rollouts"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "provider": "codex",
+                "bases": [rollouts.to_string_lossy()],
+                "cwd": user_repo_str,
+                "limit": 1,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let rollout_ids: Vec<&str> = rollout_res["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["session_id"].as_str())
+            .collect();
+        assert_eq!(rollout_ids, vec!["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1466,11 +1466,19 @@ pub fn scan_jsonl_bytes(bytes: &[u8], max_line_bytes: usize) -> ScanLinesResult 
 
 /// Read the bounded tail of a JSONL transcript file (or `<dir>/events.jsonl`)
 /// and scan complete lines via `scan_jsonl_bytes`.
+///
+/// When the primary tail window contains a long tool-heavy turn that pushed the
+/// latest user prompt (or assistant reply) further back in the file, walks
+/// backward in bounded chunks (up to 8 MiB) solely to backfill the missing
+/// preview fields without disturbing newer tail metadata or turn events.
 pub fn scan_jsonl_file_tail(
     path: &Path,
     tail_bytes: u64,
     max_line_bytes: usize,
 ) -> Option<ScanLinesResult> {
+    const BACKFILL_CHUNK_BYTES: u64 = 512 * 1024;
+    const MAX_BACKFILL_BYTES: u64 = 8 * 1024 * 1024;
+
     let target = if path.is_dir() {
         path.join("events.jsonl")
     } else {
@@ -1489,17 +1497,87 @@ pub fn scan_jsonl_file_tail(
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut data = Vec::with_capacity(read_bytes as usize + 1);
     file.read_to_end(&mut data).ok()?;
+    let mut primary_complete_start = offset;
     if offset > 0 {
         if let Some(first_nl) = data.iter().position(|&b| b == b'\n') {
+            primary_complete_start = offset + (first_nl as u64) + 1;
             data.drain(..=first_nl);
         } else {
+            primary_complete_start = file_size;
             data.clear();
         }
     }
     if !data.is_empty() && data.last() != Some(&b'\n') {
         data.push(b'\n');
     }
-    Some(scan_jsonl_bytes(&data, max_line_bytes))
+    let mut result = scan_jsonl_bytes(&data, max_line_bytes);
+
+    if tail_bytes >= 4096
+        && primary_complete_start > 0
+        && (result.delta.last_user_prompt.is_none() || result.delta.last_assistant_message.is_none())
+    {
+        let mut window_end = primary_complete_start;
+        let mut scanned_extra: u64 = 0;
+        let mut chunk_buf = Vec::new();
+
+        while window_end > 0
+            && scanned_extra < MAX_BACKFILL_BYTES
+            && (result.delta.last_user_prompt.is_none()
+                || result.delta.last_assistant_message.is_none())
+        {
+            let remaining_budget = MAX_BACKFILL_BYTES - scanned_extra;
+            let step = BACKFILL_CHUNK_BYTES.min(window_end).min(remaining_budget);
+            if step == 0 {
+                break;
+            }
+            let chunk_start = window_end - step;
+            if file.seek(SeekFrom::Start(chunk_start)).is_err() {
+                break;
+            }
+            chunk_buf.clear();
+            chunk_buf.resize(step as usize, 0);
+            if file.read_exact(&mut chunk_buf).is_err() {
+                break;
+            }
+            scanned_extra += step;
+
+            let (slice_start, next_window_end) = if chunk_start > 0 {
+                if let Some(first_nl) = chunk_buf.iter().position(|&b| b == b'\n') {
+                    (first_nl + 1, chunk_start + (first_nl as u64) + 1)
+                } else {
+                    // Single line longer than this chunk; continue scanning before it.
+                    window_end = chunk_start;
+                    continue;
+                }
+            } else {
+                (0, 0)
+            };
+
+            if slice_start < chunk_buf.len() {
+                let mut scan_slice = chunk_buf[slice_start..].to_vec();
+                if scan_slice.last() != Some(&b'\n') {
+                    scan_slice.push(b'\n');
+                }
+                let earlier = scan_jsonl_bytes(&scan_slice, max_line_bytes);
+                if result.delta.last_user_prompt.is_none()
+                    && earlier.delta.last_user_prompt.is_some()
+                {
+                    result.delta.last_user_prompt = earlier.delta.last_user_prompt;
+                }
+                if result.delta.last_assistant_message.is_none()
+                    && earlier.delta.last_assistant_message.is_some()
+                {
+                    result.delta.last_assistant_message = earlier.delta.last_assistant_message;
+                }
+            }
+            if next_window_end >= window_end {
+                break;
+            }
+            window_end = next_window_end;
+        }
+    }
+
+    Some(result)
 }
 
 // MARK: - Stateful File Tailer (for `adeck-daemon` SSE `tail-stream`)
@@ -2034,6 +2112,48 @@ mod tests {
             Some("claudeCustomTitle")
         );
         assert!(res.delta.title_updated_after_last_prompt);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scan_jsonl_file_tail_backfills_last_user_prompt_past_large_tool_tail() {
+        let tmp = std::env::temp_dir().join(format!(
+            "adeck-tail-backfill-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let file = tmp.join("transcript_full.jsonl");
+
+        let mut content = String::new();
+        content.push_str(
+            "{\"step_index\":1,\"source\":\"USER\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-26T10:00:00Z\",\"content\":\"Earlier prompt\"}\n",
+        );
+        content.push_str(
+            "{\"step_index\":2,\"source\":\"USER\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-26T10:05:00Z\",\"content\":\"Optimize sidebar project list style\"}\n",
+        );
+        // Emit >300 KB of tool/system output so USER_INPUT sits well outside a 192 KB tail window.
+        let tool_blob = "a".repeat(8_000);
+        for idx in 3..48 {
+            content.push_str(&format!(
+                "{{\"step_index\":{idx},\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"content\":\"{tool_blob}\"}}\n"
+            ));
+        }
+        content.push_str(
+            "{\"step_index\":49,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-26T10:06:00Z\",\"content\":\"Updated project list spacing and badge alignment.\"}\n",
+        );
+        std::fs::write(&file, content).unwrap();
+
+        let res = scan_jsonl_file_tail(&file, 192 * 1024, DEFAULT_MAX_LINE_BYTES).unwrap();
+        assert_eq!(
+            res.delta.last_user_prompt.as_deref(),
+            Some("Optimize sidebar project list style")
+        );
+        assert_eq!(
+            res.delta.last_assistant_message.as_deref(),
+            Some("Updated project list spacing and badge alignment.")
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

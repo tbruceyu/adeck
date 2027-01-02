@@ -58,6 +58,157 @@ pub fn is_bot_coordinator_prompt_text(raw: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
 }
 
+/// Returns `true` when `path` contains strict AdeckDaemon-managed Bot directory
+/// segments (`~/.adeck/{daemon,daemon-debug}/{bot,runtime-homes,worktrees}` or
+/// `~/.adeck/adeck-daemon/runtime-homes`), never substring-matching `"bot"` on
+/// user repository names.
+pub fn has_adeck_bot_path_segments(path: &Path) -> bool {
+    let comps: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(os) => Some(os.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for window in comps.windows(3) {
+        if window[0] == ".adeck" {
+            let is_daemon_profile = window[1] == "daemon" || window[1] == "daemon-debug";
+            let is_managed_leaf = matches!(
+                window[2].as_str(),
+                "bot" | "runtime-homes" | "worktrees"
+            );
+            if is_daemon_profile && is_managed_leaf {
+                return true;
+            }
+            if window[1] == "adeck-daemon" && window[2] == "runtime-homes" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Authoritative matcher identifying CLI sessions produced by AdeckDaemon Bot
+/// executions (Coordinator runs and worker dispatches) so they are excluded from
+/// interactive Agent History Session listings across all clients.
+#[derive(Debug, Clone, Default)]
+pub struct BotExecutionExclusionMatcher {
+    pub bot_cli_session_ids: HashSet<String>,
+    pub managed_roots: Vec<PathBuf>,
+}
+
+impl BotExecutionExclusionMatcher {
+    pub fn new(
+        bot_cli_session_ids: HashSet<String>,
+        data_dir: &Path,
+        home_dir: &Path,
+    ) -> Self {
+        let mut managed_roots = Vec::new();
+        let mut push_root = |p: PathBuf| {
+            if !p.as_os_str().is_empty() {
+                if let Ok(canon) = std::fs::canonicalize(&p)
+                    && !managed_roots.contains(&canon)
+                {
+                    managed_roots.push(canon);
+                }
+                if !managed_roots.contains(&p) {
+                    managed_roots.push(p);
+                }
+            }
+        };
+
+        for sub in ["bot", "runtime-homes", "worktrees"] {
+            push_root(data_dir.join(sub));
+        }
+        if !home_dir.as_os_str().is_empty() {
+            for profile in ["daemon", "daemon-debug"] {
+                for sub in ["bot", "runtime-homes", "worktrees"] {
+                    push_root(home_dir.join(".adeck").join(profile).join(sub));
+                }
+            }
+            push_root(home_dir.join(".adeck").join("adeck-daemon").join("runtime-homes"));
+        }
+
+        Self {
+            bot_cli_session_ids,
+            managed_roots,
+        }
+    }
+
+    pub fn is_managed_bot_path(&self, raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let file_part = trimmed.split_once('#').map(|(p, _)| p).unwrap_or(trimmed);
+        let path = Path::new(file_part);
+        if self.managed_roots.iter().any(|root| path.starts_with(root)) {
+            return true;
+        }
+        if let Ok(canon) = std::fs::canonicalize(path)
+            && self.managed_roots.iter().any(|root| canon.starts_with(root))
+        {
+            return true;
+        }
+        has_adeck_bot_path_segments(path)
+    }
+
+    pub fn matches_id_or_paths(
+        &self,
+        session_id: &str,
+        workspace_path: &str,
+        transcript_path: &str,
+    ) -> bool {
+        let sid = session_id.trim();
+        if !sid.is_empty() && self.bot_cli_session_ids.contains(sid) {
+            return true;
+        }
+        self.is_managed_bot_path(workspace_path) || self.is_managed_bot_path(transcript_path)
+    }
+
+    pub fn matches(
+        &self,
+        session_id: &str,
+        workspace_path: &str,
+        transcript_path: &str,
+        title: &str,
+    ) -> bool {
+        self.matches_id_or_paths(session_id, workspace_path, transcript_path)
+            || is_bot_coordinator_prompt_text(title)
+    }
+
+    /// Returns `true` when an Antigravity summary row represents a Bot execution
+    /// (by tracked CLI session ID, managed Bot workspace path, or Coordinator
+    /// prompt in `title`, `preview`, or `resolved_title`).
+    pub fn matches_antigravity_row(
+        &self,
+        row: &crate::session_store::AntigravitySummaryRow,
+    ) -> bool {
+        let sid = row.conversation_id.trim();
+        if !sid.is_empty() && self.bot_cli_session_ids.contains(sid) {
+            return true;
+        }
+        if row
+            .workspace_paths
+            .iter()
+            .any(|ws| self.is_managed_bot_path(ws))
+        {
+            return true;
+        }
+        row.title
+            .as_deref()
+            .is_some_and(is_bot_coordinator_prompt_text)
+            || row
+                .preview
+                .as_deref()
+                .is_some_and(is_bot_coordinator_prompt_text)
+            || row
+                .resolved_title
+                .as_deref()
+                .is_some_and(is_bot_coordinator_prompt_text)
+    }
+}
+
 impl DiscoveredCliSession {
     /// Stable external identifier used for deduplicated Cloud Vault upserts.
     pub fn vault_external_id(&self) -> String {
@@ -259,7 +410,12 @@ pub fn rank_project_directories(
 
     let mut aggregates: HashMap<String, Aggregate> = HashMap::new();
     for session in sessions {
-        if session.canonical_key.is_empty() || session.workspace_path.is_empty() {
+        if session.canonical_key.is_empty()
+            || session.workspace_path.is_empty()
+            || session.is_bot_coordinator
+            || has_adeck_bot_path_segments(Path::new(&session.workspace_path))
+            || has_adeck_bot_path_segments(Path::new(&session.transcript_path))
+        {
             continue;
         }
         let entry = aggregates
@@ -535,10 +691,6 @@ fn extract_claude_head_info(path: &Path) -> Option<(String, bool)> {
     cwd.map(|c| (c, first_user_is_bot.unwrap_or(false)))
 }
 
-fn extract_claude_head_cwd(path: &Path) -> Option<String> {
-    extract_claude_head_info(path).map(|(cwd, _)| cwd)
-}
-
 fn extract_claude_user_text(val: &Value) -> Option<String> {
     let content = val
         .get("message")
@@ -721,7 +873,15 @@ fn scan_agy_sessions(
             .as_deref()
             .and_then(clean_summary_title)
             .unwrap_or_else(|| short_session_fallback(&row.conversation_id));
-        let is_bot_coordinator = is_bot_coordinator_prompt_text(&title);
+        let is_bot_coordinator = is_bot_coordinator_prompt_text(&title)
+            || row
+                .title
+                .as_deref()
+                .is_some_and(is_bot_coordinator_prompt_text)
+            || row
+                .preview
+                .as_deref()
+                .is_some_and(is_bot_coordinator_prompt_text);
         out.push(DiscoveredCliSession {
             provider: "agy".to_string(),
             session_id: row.conversation_id,
@@ -951,6 +1111,28 @@ pub fn scan_rollout_sessions(
     lookback_days: Option<u32>,
     store: &AgentSessionStore,
 ) -> Vec<ScannedRolloutSession> {
+    scan_rollout_sessions_filtered(provider, bases, cwd, limit, lookback_days, store, None)
+}
+
+/// Scans Codex or TraeCli rollout transcripts while applying an optional
+/// `BotExecutionExclusionMatcher` BEFORE `scan_cap` and `limit` truncation so
+/// Bot executions never appear in interactive Agent History Sessions or crowd
+/// out real user sessions.
+pub fn scan_rollout_sessions_filtered(
+    provider: &str,
+    bases: Option<&[PathBuf]>,
+    cwd: Option<&str>,
+    limit: Option<usize>,
+    lookback_days: Option<u32>,
+    store: &AgentSessionStore,
+    exclusion: Option<&BotExecutionExclusionMatcher>,
+) -> Vec<ScannedRolloutSession> {
+    if let Some(ex) = exclusion
+        && let Some(target_cwd) = cwd
+        && ex.is_managed_bot_path(target_cwd)
+    {
+        return Vec::new();
+    }
     let canonical = match provider.trim().to_ascii_lowercase().as_str() {
         "traecli" | "trae" | "traecn" | "traex" | "trae-cli" => "traecli",
         _ => "codex",
@@ -1055,6 +1237,12 @@ pub fn scan_rollout_sessions(
         if parse_codex_rollout_subagent_meta_path(&path).is_some() {
             return;
         }
+        let path_str = path.to_string_lossy().into_owned();
+        if let Some(ex) = exclusion
+            && ex.matches_id_or_paths(&session_id, &recorded_cwd, &path_str)
+        {
+            return;
+        }
         if !seen_ids.insert(session_id.clone()) {
             return;
         }
@@ -1073,12 +1261,21 @@ pub fn scan_rollout_sessions(
         } else {
             (short_session_fallback(&session_id), false)
         };
+        if exclusion.is_some()
+            && (is_bot_coordinator_prompt_text(&title)
+                || (title_is_summary
+                    && extract_transcript_title(canonical, &path)
+                        .as_deref()
+                        .is_some_and(is_bot_coordinator_prompt_text)))
+        {
+            return;
+        }
 
         records.push(ScannedRolloutSession {
             session_id,
             title,
             title_is_summary,
-            transcript_path: path.to_string_lossy().into_owned(),
+            transcript_path: path_str,
             workspace_path: recorded_cwd,
             last_modified_secs,
         });
@@ -1287,9 +1484,34 @@ def clean_title(text):
     text = re.sub(r"\s+", " ", str(text)).strip()
     return text[:160]
 
+def is_bot_coordinator_text(text):
+    if not text:
+        return False
+    return str(text).strip().lower().startswith("you are adeckdaemon coordinator")
+
+def is_bot_managed_path(raw_path):
+    if not raw_path:
+        return False
+    file_part = str(raw_path).split('#', 1)[0].strip()
+    if not file_part:
+        return False
+    comps = [c.lower() for c in file_part.replace("\\", "/").split("/") if c]
+    for i in range(len(comps) - 2):
+        if comps[i] == ".adeck":
+            profile, leaf = comps[i + 1], comps[i + 2]
+            if profile in ("daemon", "daemon-debug") and leaf in ("bot", "runtime-homes", "worktrees"):
+                return True
+            if profile == "adeck-daemon" and leaf == "runtime-homes":
+                return True
+    return False
+
+if is_bot_managed_path(cwd):
+    sys.exit(0)
+
 def claude_meta(path):
     title = ""
-    is_summary = False
+    summary_title = ""
+    first_user_text = ""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             first_lines = []
@@ -1306,23 +1528,26 @@ def claude_meta(path):
             except Exception:
                 continue
             t = obj.get("type")
-            if t == "summary" and obj.get("summary"):
-                return clean_title(obj["summary"]), True
-            if t == "ai-title" and obj.get("aiTitle"):
-                return clean_title(obj["aiTitle"]), True
-            if t == "user" and not title:
+            if not summary_title and t == "summary" and obj.get("summary"):
+                summary_title = clean_title(obj["summary"])
+            if not summary_title and t == "ai-title" and obj.get("aiTitle"):
+                summary_title = clean_title(obj["aiTitle"])
+            if t == "user" and not first_user_text and not obj.get("isMeta") and not obj.get("isSidechain"):
                 msg = obj.get("message")
                 if isinstance(msg, dict):
                     content = msg.get("content")
                     if isinstance(content, str) and not content.startswith("<"):
-                        title = clean_title(content)
+                        first_user_text = clean_title(content)
                     elif isinstance(content, list):
                         for part in content:
                             if isinstance(part, dict) and part.get("type") == "text":
                                 txt = part.get("text", "")
                                 if txt and not txt.startswith("<"):
-                                    title = clean_title(txt)
+                                    first_user_text = clean_title(txt)
                                     break
+        if summary_title:
+            return summary_title, True, is_bot_coordinator_text(first_user_text) or is_bot_coordinator_text(summary_title)
+        title = first_user_text
         try:
             size = os.path.getsize(path)
             if size > 0:
@@ -1336,14 +1561,16 @@ def claude_meta(path):
                         except Exception:
                             continue
                         if obj.get("type") == "ai-title" and obj.get("aiTitle"):
-                            return clean_title(obj["aiTitle"]), True
+                            s = clean_title(obj["aiTitle"])
+                            return s, True, is_bot_coordinator_text(first_user_text) or is_bot_coordinator_text(s)
                         if obj.get("type") == "summary" and obj.get("summary"):
-                            return clean_title(obj["summary"]), True
+                            s = clean_title(obj["summary"])
+                            return s, True, is_bot_coordinator_text(first_user_text) or is_bot_coordinator_text(s)
         except OSError:
             pass
     except OSError:
         pass
-    return title, is_summary
+    return title, False, is_bot_coordinator_text(first_user_text) or is_bot_coordinator_text(title)
 
 # 1. Claude Code sessions
 encoded = re.sub(r"[^A-Za-z0-9-]", "-", cwd)
@@ -1364,9 +1591,17 @@ if os.path.isdir(claude_dir):
     except OSError:
         pass
     cand.sort(key=lambda x: x[0], reverse=True)
-    for mtime, sid, path in cand[:limit]:
-        title, is_summary = claude_meta(path)
+    matched_claude = 0
+    for mtime, sid, path in cand:
+        if matched_claude >= limit:
+            break
+        if is_bot_managed_path(path):
+            continue
+        title, is_summary, is_bot = claude_meta(path)
+        if is_bot:
+            continue
         results.append((mtime, "claude", sid, "1" if is_summary else "0", title or sid[:8], path))
+        matched_claude += 1
 
 # 2. Codex sessions
 codex_root = os.path.join(home, ".codex", "sessions")
@@ -1392,7 +1627,9 @@ if os.path.isdir(codex_root):
                 meta = json.loads(first)
                 payload = meta.get("payload") or {}
                 rec_cwd = payload.get("cwd") or ""
-                if not rec_cwd or os.path.realpath(os.path.expanduser(rec_cwd)) != cwd:
+                if not rec_cwd or is_bot_managed_path(rec_cwd) or is_bot_managed_path(path):
+                    continue
+                if os.path.realpath(os.path.expanduser(rec_cwd)) != cwd:
                     continue
                 sid = payload.get("id") or os.path.basename(path)[:-6]
                 title = ""
@@ -1409,6 +1646,8 @@ if os.path.isdir(codex_root):
                         if p2.get("type") == "user_message" and p2.get("message"):
                             title = clean_title(p2["message"])
                             break
+                if is_bot_coordinator_text(title):
+                    continue
                 results.append((mtime, "codex", sid, "0", title or sid[:8], path))
                 matched += 1
         except Exception:
@@ -1441,20 +1680,25 @@ if os.path.isfile(agy_db):
                     uris = json.loads(raw_uris or "[]")
                 except Exception:
                     uris = []
+                if is_bot_coordinator_text(title) or is_bot_coordinator_text(preview):
+                    continue
                 ws_match = False
+                has_bot_ws = False
                 for uri in uris:
                     if not isinstance(uri, str):
                         continue
                     ws_path = unquote(urlparse(uri).path) if uri.startswith("file://") else uri
+                    if is_bot_managed_path(ws_path):
+                        has_bot_ws = True
+                        break
                     if ws_path and os.path.realpath(os.path.expanduser(ws_path)) == cwd:
                         ws_match = True
-                        break
-                if not ws_match:
+                if has_bot_ws or not ws_match:
                     continue
                 logs_dir = os.path.join(agy_root, "brain", sid, ".system_generated", "logs")
                 full_tpath = os.path.join(logs_dir, "transcript_full.jsonl")
                 tpath = full_tpath if os.path.isfile(full_tpath) else os.path.join(logs_dir, "transcript.jsonl")
-                if not os.path.isfile(tpath):
+                if not os.path.isfile(tpath) or is_bot_managed_path(tpath):
                     continue
                 try:
                     mtime = os.path.getmtime(tpath)
@@ -1463,6 +1707,8 @@ if os.path.isfile(agy_db):
                 cleaned = clean_title(title)
                 is_sum = bool(cleaned and cleaned.lower() != "(untitled)")
                 label = cleaned if is_sum else (clean_title(preview) or sid[:8])
+                if is_bot_coordinator_text(label):
+                    continue
                 results.append((mtime, "agy", sid, "1" if is_sum else "0", label, tpath))
                 matched_agy += 1
         finally:
@@ -1490,6 +1736,28 @@ pub fn scan_provider_sessions(
     after_epoch_secs: Option<f64>,
     store: &AgentSessionStore,
 ) -> Vec<CatalogSessionRecord> {
+    scan_provider_sessions_filtered(home_dir, provider, cwd, limit, after_epoch_secs, store, None)
+}
+
+/// Scans CLI Agent sessions across providers while applying an optional
+/// `BotExecutionExclusionMatcher` BEFORE per-provider and final `limit`
+/// truncation so Bot execution runs are excluded cleanly without starving
+/// interactive user sessions.
+pub fn scan_provider_sessions_filtered(
+    home_dir: &Path,
+    provider: Option<&str>,
+    cwd: Option<&str>,
+    limit: Option<usize>,
+    after_epoch_secs: Option<f64>,
+    store: &AgentSessionStore,
+    exclusion: Option<&BotExecutionExclusionMatcher>,
+) -> Vec<CatalogSessionRecord> {
+    if let Some(ex) = exclusion
+        && let Some(target_cwd) = cwd
+        && ex.is_managed_bot_path(target_cwd)
+    {
+        return Vec::new();
+    }
     let normalized_provider = provider
         .map(crate::transcript_paths::canonical_transcript_provider)
         .filter(|s| !s.is_empty());
@@ -1510,9 +1778,25 @@ pub fn scan_provider_sessions(
     let mut out: Vec<CatalogSessionRecord> = Vec::new();
     for prov in providers {
         match prov {
-            "claude" => scan_claude_catalog(home_dir, cwd, limit, after_epoch_secs, store, &mut out),
+            "claude" => scan_claude_catalog(
+                home_dir,
+                cwd,
+                limit,
+                after_epoch_secs,
+                store,
+                exclusion,
+                &mut out,
+            ),
             "codex" | "traecli" => {
-                let rows = scan_rollout_sessions(prov, None, cwd, limit, None, store);
+                let rows = scan_rollout_sessions_filtered(
+                    prov,
+                    None,
+                    cwd,
+                    limit,
+                    None,
+                    store,
+                    exclusion,
+                );
                 for row in rows {
                     if let Some(after) = after_epoch_secs
                         && row.last_modified_secs < after
@@ -1530,13 +1814,39 @@ pub fn scan_provider_sessions(
                     });
                 }
             }
-            "agy" => scan_agy_catalog(home_dir, cwd, limit, after_epoch_secs, store, &mut out),
-            "cursor" => scan_cursor_catalog(home_dir, cwd, limit, after_epoch_secs, store, &mut out),
-            "gemini" => scan_gemini_catalog(home_dir, cwd, limit, after_epoch_secs, store, &mut out),
+            "agy" => scan_agy_catalog(
+                home_dir,
+                cwd,
+                limit,
+                after_epoch_secs,
+                store,
+                exclusion,
+                &mut out,
+            ),
+            "cursor" => scan_cursor_catalog(
+                home_dir,
+                cwd,
+                limit,
+                after_epoch_secs,
+                store,
+                exclusion,
+                &mut out,
+            ),
+            "gemini" => scan_gemini_catalog(
+                home_dir,
+                cwd,
+                limit,
+                after_epoch_secs,
+                store,
+                exclusion,
+                &mut out,
+            ),
             "opencode" => {
+                let query_limit = if exclusion.is_some() { None } else { limit };
                 let rows = store
-                    .opencode_sessions(None, cwd, limit)
+                    .opencode_sessions(None, cwd, query_limit)
                     .unwrap_or_default();
+                let mut matched = 0usize;
                 for row in rows {
                     let mtime = row.time_updated_ms as f64 / 1000.0;
                     if let Some(after) = after_epoch_secs
@@ -1550,6 +1860,11 @@ pub fn scan_provider_sessions(
                     } else {
                         short_session_fallback(&row.id)
                     };
+                    if let Some(ex) = exclusion
+                        && ex.matches(&row.id, &row.directory, &row.transcript_path, &title)
+                    {
+                        continue;
+                    }
                     out.push(CatalogSessionRecord {
                         provider: "opencode".to_string(),
                         session_id: row.id,
@@ -1559,6 +1874,12 @@ pub fn scan_provider_sessions(
                         workspace_path: row.directory,
                         last_modified_secs: mtime,
                     });
+                    matched += 1;
+                    if let Some(lim) = limit
+                        && matched >= lim
+                    {
+                        break;
+                    }
                 }
             }
             _ => {}
@@ -1585,6 +1906,7 @@ fn scan_claude_catalog(
     limit: Option<usize>,
     after_epoch_secs: Option<f64>,
     store: &AgentSessionStore,
+    exclusion: Option<&BotExecutionExclusionMatcher>,
     out: &mut Vec<CatalogSessionRecord>,
 ) {
     let projects_root = home_dir.join(".claude/projects");
@@ -1593,7 +1915,7 @@ fn scan_claude_catalog(
     }
 
     let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut candidates: Vec<(f64, String, PathBuf, String)> = Vec::new();
+    let mut candidates: Vec<(f64, String, PathBuf, String, Option<bool>)> = Vec::new();
 
     if let Some(target_cwd) = cwd.filter(|s| !s.trim().is_empty()) {
         for eq_path in equivalent_project_paths(target_cwd) {
@@ -1625,7 +1947,7 @@ fn scan_claude_catalog(
                 {
                     continue;
                 }
-                candidates.push((mtime, sid, path, eq_path.clone()));
+                candidates.push((mtime, sid, path, eq_path.clone(), None));
             }
         }
     } else if let Ok(project_dirs) = std::fs::read_dir(&projects_root) {
@@ -1661,23 +1983,25 @@ fn scan_claude_catalog(
                 {
                     continue;
                 }
-                let Some(raw_cwd) = extract_claude_head_cwd(&path) else {
+                let Some((raw_cwd, head_is_bot)) = extract_claude_head_info(&path) else {
                     continue;
                 };
-                candidates.push((mtime, sid, path, raw_cwd));
+                candidates.push((mtime, sid, path, raw_cwd, Some(head_is_bot)));
             }
         }
     }
 
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if let Some(lim) = limit
-        && candidates.len() > lim
-    {
-        candidates.truncate(lim);
-    }
 
-    for (mtime, sid, path, workspace_path) in candidates {
+    let mut matched = 0usize;
+    for (mtime, sid, path, workspace_path, head_is_bot_opt) in candidates {
         let path_str = path.to_string_lossy().into_owned();
+        if let Some(ex) = exclusion
+            && (head_is_bot_opt == Some(true)
+                || ex.matches_id_or_paths(&sid, &workspace_path, &path_str))
+        {
+            continue;
+        }
         let resolved = store.resolve_title(
             "claude",
             &sid,
@@ -1693,6 +2017,16 @@ fn scan_claude_catalog(
                 false,
             ),
         };
+        if exclusion.is_some() {
+            let first_user_is_bot = head_is_bot_opt.unwrap_or_else(|| {
+                extract_claude_head_info(&path)
+                    .map(|(_, is_bot)| is_bot)
+                    .unwrap_or(false)
+            });
+            if first_user_is_bot || is_bot_coordinator_prompt_text(&title) {
+                continue;
+            }
+        }
         out.push(CatalogSessionRecord {
             provider: "claude".to_string(),
             session_id: sid,
@@ -1702,6 +2036,12 @@ fn scan_claude_catalog(
             workspace_path,
             last_modified_secs: mtime,
         });
+        matched += 1;
+        if let Some(lim) = limit
+            && matched >= lim
+        {
+            break;
+        }
     }
 }
 
@@ -1711,6 +2051,7 @@ fn scan_agy_catalog(
     limit: Option<usize>,
     after_epoch_secs: Option<f64>,
     store: &AgentSessionStore,
+    exclusion: Option<&BotExecutionExclusionMatcher>,
     out: &mut Vec<CatalogSessionRecord>,
 ) {
     let base = home_dir.join(".gemini/antigravity-cli");
@@ -1725,6 +2066,11 @@ fn scan_agy_catalog(
     let mut matched = 0usize;
     for row in rows {
         if row.is_subagent || store.is_session_deleted("agy", &row.conversation_id) {
+            continue;
+        }
+        if let Some(ex) = exclusion
+            && ex.matches_antigravity_row(&row)
+        {
             continue;
         }
         let matched_ws = if let Some(ref keys) = target_keys {
@@ -1744,6 +2090,12 @@ fn scan_agy_catalog(
             .join(&row.conversation_id)
             .join(".system_generated/logs");
         let transcript = crate::transcript_paths::preferred_agy_transcript_path(&logs_dir);
+        let transcript_str = transcript.to_string_lossy().into_owned();
+        if let Some(ex) = exclusion
+            && ex.is_managed_bot_path(&transcript_str)
+        {
+            continue;
+        }
         let mtime = file_mtime_secs_f64(&transcript)
             .or(row.last_modified_secs)
             .unwrap_or(0.0);
@@ -1757,12 +2109,15 @@ fn scan_agy_catalog(
             .as_deref()
             .and_then(clean_summary_title)
             .unwrap_or_else(|| short_session_fallback(&row.conversation_id));
+        if exclusion.is_some() && is_bot_coordinator_prompt_text(&title) {
+            continue;
+        }
         out.push(CatalogSessionRecord {
             provider: "agy".to_string(),
             session_id: row.conversation_id,
             title,
             title_is_summary: row.title_is_summary,
-            transcript_path: transcript.to_string_lossy().into_owned(),
+            transcript_path: transcript_str,
             workspace_path: ws.clone(),
             last_modified_secs: mtime,
         });
@@ -1781,6 +2136,7 @@ fn scan_cursor_catalog(
     limit: Option<usize>,
     after_epoch_secs: Option<f64>,
     store: &AgentSessionStore,
+    exclusion: Option<&BotExecutionExclusionMatcher>,
     out: &mut Vec<CatalogSessionRecord>,
 ) {
     let projects_root = home_dir.join(".cursor/projects");
@@ -1849,24 +2205,35 @@ fn scan_cursor_catalog(
     }
 
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if let Some(lim) = limit
-        && candidates.len() > lim
-    {
-        candidates.truncate(lim);
-    }
 
+    let mut matched = 0usize;
     for (mtime, sid, path, workspace_path) in candidates {
+        let path_str = path.to_string_lossy().into_owned();
+        if let Some(ex) = exclusion
+            && ex.matches_id_or_paths(&sid, &workspace_path, &path_str)
+        {
+            continue;
+        }
         let title = extract_transcript_title("cursor", &path)
             .unwrap_or_else(|| short_session_fallback(&sid));
+        if exclusion.is_some() && is_bot_coordinator_prompt_text(&title) {
+            continue;
+        }
         out.push(CatalogSessionRecord {
             provider: "cursor".to_string(),
             session_id: sid,
             title,
             title_is_summary: false,
-            transcript_path: path.to_string_lossy().into_owned(),
+            transcript_path: path_str,
             workspace_path,
             last_modified_secs: mtime,
         });
+        matched += 1;
+        if let Some(lim) = limit
+            && matched >= lim
+        {
+            break;
+        }
     }
 }
 
@@ -1876,6 +2243,7 @@ fn scan_gemini_catalog(
     limit: Option<usize>,
     after_epoch_secs: Option<f64>,
     store: &AgentSessionStore,
+    exclusion: Option<&BotExecutionExclusionMatcher>,
     out: &mut Vec<CatalogSessionRecord>,
 ) {
     let tmp_root = home_dir.join(".gemini/tmp");
@@ -1931,13 +2299,12 @@ fn scan_gemini_catalog(
             if raw_cwd.is_empty() {
                 continue;
             }
-            if let Some(ref keys) = target_keys {
-                if !equivalent_project_keys(raw_cwd)
+            if let Some(ref keys) = target_keys
+                && !equivalent_project_keys(raw_cwd)
                     .iter()
                     .any(|k| keys.contains(k))
-                {
-                    continue;
-                }
+            {
+                continue;
             }
             matched_dirs.push((proj_dir, raw_cwd.to_string()));
         }
@@ -1979,24 +2346,35 @@ fn scan_gemini_catalog(
     }
 
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if let Some(lim) = limit
-        && candidates.len() > lim
-    {
-        candidates.truncate(lim);
-    }
 
+    let mut matched = 0usize;
     for (mtime, sid, path, workspace_path) in candidates {
+        let path_str = path.to_string_lossy().into_owned();
+        if let Some(ex) = exclusion
+            && ex.matches_id_or_paths(&sid, &workspace_path, &path_str)
+        {
+            continue;
+        }
         let title = extract_transcript_title("gemini", &path)
             .unwrap_or_else(|| short_session_fallback(&sid));
+        if exclusion.is_some() && is_bot_coordinator_prompt_text(&title) {
+            continue;
+        }
         out.push(CatalogSessionRecord {
             provider: "gemini".to_string(),
             session_id: sid,
             title,
             title_is_summary: false,
-            transcript_path: path.to_string_lossy().into_owned(),
+            transcript_path: path_str,
             workspace_path,
             last_modified_secs: mtime,
         });
+        matched += 1;
+        if let Some(lim) = limit
+            && matched >= lim
+        {
+            break;
+        }
     }
 }
 
@@ -2256,6 +2634,231 @@ mod tests {
         assert_eq!(doc.turn_timings.len(), 1);
         assert_eq!(doc.turn_timings[0].turn_id, "turn-1");
         assert!((doc.turn_timings[0].duration_secs.unwrap() - 5.4).abs() < 0.01);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn provider_catalog_and_rollout_scan_exclude_bot_executions_before_limit() {
+        let tmp = std::env::temp_dir().join(format!(
+            "adeck-bot-filter-catalog-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let user_repo = tmp.join("Projects/my-bot-app");
+        let bot_ws = tmp.join(".adeck/daemon/bot/Assistant/Session1-270101-18_00_00");
+        std::fs::create_dir_all(&user_repo).unwrap();
+        std::fs::create_dir_all(&bot_ws).unwrap();
+        let user_repo_str = user_repo.to_string_lossy().to_string();
+        let bot_ws_str = bot_ws.to_string_lossy().to_string();
+
+        // 1. Claude project directory with:
+        //    - Bot Coordinator session WITH an ai-title summary
+        //    - Bot session tracked by state.db session_id
+        //    - Normal user session in repo named "my-bot-app"
+        let claude_proj = tmp
+            .join(".claude/projects")
+            .join(claude_project_dir_encoded(&user_repo_str));
+        std::fs::create_dir_all(&claude_proj).unwrap();
+        std::fs::write(
+            claude_proj.join("claude-user-1.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u1\",\"cwd\":{},\"message\":{{\"role\":\"user\",\"content\":\"Refactor auth middleware\"}}}}\n",
+                serde_json::to_string(&user_repo_str).unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            claude_proj.join("claude-bot-summarized.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u2\",\"cwd\":{},\"message\":{{\"role\":\"user\",\"content\":\"You are AdeckDaemon Coordinator for isolated session s1\"}}}}\n{{\"type\":\"ai-title\",\"aiTitle\":\"Daily Health Check\"}}\n",
+                serde_json::to_string(&user_repo_str).unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            claude_proj.join("claude-bot-tracked.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"u3\",\"cwd\":{},\"message\":{{\"role\":\"user\",\"content\":\"Check open PRs\"}}}}\n",
+                serde_json::to_string(&user_repo_str).unwrap()
+            ),
+        )
+        .unwrap();
+
+        // 2. Antigravity conversation_summaries.db with:
+        //    - Bot Coordinator with untitled preview
+        //    - Bot Coordinator that later received a summary title
+        //    - Bot managed workspace row
+        //    - Normal user session in my-bot-app
+        let agy_root = tmp.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&agy_root).unwrap();
+        let agy_db = agy_root.join("conversation_summaries.db");
+        {
+            let conn = rusqlite::Connection::open(&agy_db).unwrap();
+            let user_uri = format!("[\"file://{user_repo_str}\"]");
+            let bot_uri = format!("[\"file://{bot_ws_str}\"]");
+            conn.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    preview TEXT NOT NULL DEFAULT '',
+                    last_modified_time TEXT NOT NULL DEFAULT '',
+                    workspace_uris TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT '',
+                    agent_name TEXT NOT NULL DEFAULT '',
+                    parent_conversation_id TEXT NOT NULL DEFAULT '',
+                    nesting_depth INTEGER NOT NULL DEFAULT 0,
+                    not_fully_idle INTEGER NOT NULL DEFAULT 0,
+                    killed INTEGER NOT NULL DEFAULT 0
+                );",
+            )
+            .unwrap();
+            for (id, title, preview, ts, uri) in [
+                (
+                    "agy-bot-preview",
+                    "",
+                    "You are AdeckDaemon Coordinator for isolated session s1",
+                    "2027-01-02 10:03:00+00:00",
+                    user_uri.as_str(),
+                ),
+                (
+                    "agy-bot-summarized",
+                    "Summarize release status",
+                    "You are AdeckDaemon Coordinator for isolated session s2",
+                    "2027-01-02 10:02:00+00:00",
+                    user_uri.as_str(),
+                ),
+                (
+                    "agy-bot-ws",
+                    "Normal-looking title",
+                    "Hello",
+                    "2027-01-02 10:01:00+00:00",
+                    bot_uri.as_str(),
+                ),
+                (
+                    "agy-user-1",
+                    "Fix sidebar shimmer",
+                    "Align sidebar Thinking shimmer",
+                    "2027-01-02 10:00:00+00:00",
+                    user_uri.as_str(),
+                ),
+            ] {
+                conn.execute(
+                    "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, ?4, ?5, 'CASCADE_RUN_STATUS_IDLE', 'antigravity', '', 0, 0, 0)",
+                    rusqlite::params![id, title, preview, ts, uri],
+                )
+                .unwrap();
+            }
+        }
+
+        // 3. Codex rollouts with a newer Bot run + an older normal user run, querying limit = 1.
+        let rollout_base = tmp.join("codex-sessions");
+        std::fs::create_dir_all(&rollout_base).unwrap();
+        std::fs::write(
+            rollout_base.join("rollout-2027-01-02T10-00-00-11111111-1111-1111-1111-111111111111.jsonl"),
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":{}}}}}\n{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"Implement feature\"}}]}}}}\n",
+                serde_json::to_string(&user_repo_str).unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            rollout_base.join("rollout-2027-01-02T10-05-00-22222222-2222-2222-2222-222222222222.jsonl"),
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":{}}}}}\n{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"You are AdeckDaemon Coordinator for isolated session s3\"}}]}}}}\n",
+                serde_json::to_string(&user_repo_str).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let mut tracked_ids = HashSet::new();
+        tracked_ids.insert("claude-bot-tracked".to_string());
+        let matcher = BotExecutionExclusionMatcher::new(tracked_ids, &tmp.join(".adeck/daemon"), &tmp);
+        let store = AgentSessionStore::new();
+
+        // Claude limit = 1 must still return the single interactive user session even though
+        // two Bot sessions sit alongside it.
+        let claude_rows = scan_provider_sessions_filtered(
+            &tmp,
+            Some("claude"),
+            Some(&user_repo_str),
+            Some(1),
+            None,
+            &store,
+            Some(&matcher),
+        );
+        assert_eq!(
+            claude_rows.iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(),
+            vec!["claude-user-1"]
+        );
+
+        // Antigravity limit = 1 must skip both newer Bot rows (preview & summarized) and return agy-user-1.
+        let agy_rows = scan_provider_sessions_filtered(
+            &tmp,
+            Some("agy"),
+            Some(&user_repo_str),
+            Some(1),
+            None,
+            &store,
+            Some(&matcher),
+        );
+        assert_eq!(
+            agy_rows.iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(),
+            vec!["agy-user-1"]
+        );
+
+        // Managed bot workspace itself returns empty.
+        assert!(
+            scan_provider_sessions_filtered(
+                &tmp,
+                None,
+                Some(&bot_ws_str),
+                Some(20),
+                None,
+                &store,
+                Some(&matcher),
+            )
+            .is_empty()
+        );
+
+        // Rollout scan with limit = 1 excludes the Bot Coordinator rollout and returns the user rollout.
+        let codex_rows = scan_rollout_sessions_filtered(
+            "codex",
+            Some(std::slice::from_ref(&rollout_base)),
+            Some(&user_repo_str),
+            Some(1),
+            None,
+            &store,
+            Some(&matcher),
+        );
+        assert_eq!(
+            codex_rows.iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(),
+            vec!["11111111-1111-1111-1111-111111111111"]
+        );
+
+        // rank_project_directories skips Bot managed directories and Coordinator sessions.
+        let ranked = rank_project_directories(
+            &[
+                mk_session("claude", "u1", &user_repo_str, 100),
+                DiscoveredCliSession {
+                    is_bot_coordinator: true,
+                    ..mk_session("agy", "b1", &user_repo_str, 200)
+                },
+                mk_session("claude", "b2", &bot_ws_str, 300),
+            ],
+            &[],
+            10,
+        );
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].path, user_repo_str);
+        assert_eq!(ranked[0].session_count, 1);
+
+        // Remote SSH scan script enforces the same Bot exclusion rules.
+        assert!(REMOTE_SSH_SESSION_SCAN_SCRIPT.contains("is_bot_managed_path"));
+        assert!(REMOTE_SSH_SESSION_SCAN_SCRIPT.contains("is_bot_coordinator_text"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

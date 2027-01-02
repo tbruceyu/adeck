@@ -155,7 +155,14 @@ impl AntigravityStreamDecoder {
             self.state.usage.output_tokens = output;
             self.state.usage.cache_write_tokens = cache_write;
             self.state.usage.reasoning_tokens = reasoning;
-            if !self.saw_step_usage && total_input > 0 {
+            if !self.saw_step_usage
+                && total_input > 0
+                && self
+                    .state
+                    .usage
+                    .context_window
+                    .is_none_or(|w| w == 0 || total_input <= w)
+            {
                 self.state.usage.last_turn_input_tokens = total_input;
                 self.state.usage.last_turn_cached_input_tokens = cache_read.unwrap_or(0);
             }
@@ -799,5 +806,21 @@ mod tests {
         assert_eq!(doc.messages[2].turn_id.as_deref(), Some("agy-step-2"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn result_usage_exceeding_context_window_does_not_masquerade_as_last_turn_context() {
+        let mut dec = AntigravityStreamDecoder::new();
+        let _ = dec.push_line(
+            r#"{"event":"result","result":{"conversation_id":"agy-huge","status":"SUCCESS","response":"Done.","usage":{"input_tokens":1445674,"cache_read_tokens":74071354,"output_tokens":425118,"context_window":1000000}}}"#,
+        );
+        let finished = Box::new(dec).finish("");
+        let usage = finished.usage.expect("expected usage");
+        assert_eq!(usage.input_tokens, 75_517_028);
+        assert_eq!(usage.context_window, Some(1_000_000));
+        assert_eq!(
+            usage.last_turn_input_tokens, 0,
+            "cumulative multi-step result totals larger than context_window must not populate last_turn_input_tokens"
+        );
     }
 }

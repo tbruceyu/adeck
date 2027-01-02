@@ -753,7 +753,26 @@ pub struct CursorTranscriptParser;
 
 impl TranscriptParser for CursorTranscriptParser {
     fn parse_token_usage(&self, path: &Path) -> Option<TokenUsage> {
-        ClaudeTranscriptParser::parse_claude_like_usage(path)
+        let mut usage = ClaudeTranscriptParser::parse_claude_like_usage(path).unwrap_or_default();
+        let path_str = path.to_string_lossy();
+        if let Some(db_path) = crate::cursor_store::store_db_path(&path_str, None)
+            && let Some(ctx) = crate::cursor_store::load_context_usage_from_db(&db_path)
+        {
+            if ctx.used_tokens > 0 {
+                usage.last_turn_input_tokens = ctx.used_tokens;
+                usage.last_turn_cached_input_tokens = 0;
+            }
+            if ctx.window_limit > 0 {
+                usage.context_window = Some(ctx.window_limit);
+            }
+            if usage.model.as_deref().is_none_or(str::is_empty)
+                && let Some(model) = ctx.last_used_model
+                && !model.is_empty()
+            {
+                usage.model = Some(model);
+            }
+        }
+        usage.has_data().then_some(usage)
     }
 
     fn parse_token_usage_turns(&self, path: &Path, fallback_epoch_secs: f64) -> Vec<UsageTurn> {
